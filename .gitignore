@@ -205,3 +205,21 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+# AgentZero specific
+# Data directories (exclude large video/image files)
+data/raw/
+data/processed/
+*.mp4
+*.avi
+*.mov
+
+# Training artifacts
+logs/
+checkpoints/
+output/
+runs/
+
+# Temporary files
+*.tmp
+.DS_Store
