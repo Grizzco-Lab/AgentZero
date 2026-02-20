@@ -1,0 +1,118 @@
+# Default configuration for AgentZero
+
+# Data paths
+data:
+  root: "data"
+  raw: "data/raw"
+  processed: "data/processed"
+  samples: "data/samples"
+
+# Video processing
+video:
+  fps: 30.0                    # Target FPS for processing
+  resize:
+    width: 640                 # Resize frames to this width
+    height: 360                # Resize frames to this height
+  normalize: true              # Normalize pixel values to [0, 1]
+  format: "RGB"                # Color format: RGB or BGR
+
+# Input data
+inputs:
+  # Controller stick ranges
+  stick_range: [-1.0, 1.0]     # Expected range for stick values
+  
+  # Button names (for validation)
+  buttons:
+    - "a"
+    - "b"
+    - "x"
+    - "y"
+    - "l"
+    - "r"
+    - "zl"
+    - "zr"
+    - "plus"
+    - "minus"
+    - "dpad_up"
+    - "dpad_down"
+    - "dpad_left"
+    - "dpad_right"
+  
+  # Stick names
+  sticks:
+    - "lstick_x"
+    - "lstick_y"
+    - "rstick_x"
+    - "rstick_y"
+
+# Time synchronization
+sync:
+  tolerance_ms: 50             # Max time difference for matching video/input
+  interpolate: true            # Interpolate inputs between timestamps
+
+# Dataset creation
+dataset:
+  train_split: 0.8             # Fraction of data for training
+  val_split: 0.1               # Fraction for validation
+  test_split: 0.1              # Fraction for testing
+  seed: 42                     # Random seed for reproducibility
+  frame_stack: 1               # Number of consecutive frames to stack
+
+# Model training
+training:
+  batch_size: 32
+  learning_rate: 0.001
+  epochs: 50
+  optimizer: "adam"
+  scheduler: "step"            # Learning rate scheduler: step, cosine, none
+  scheduler_params:
+    step_size: 10
+    gamma: 0.5
+  
+  # Early stopping
+  early_stopping:
+    enabled: true
+    patience: 10
+    min_delta: 0.0001
+
+# Model architecture
+model:
+  type: "cnn_policy"           # Model type: cnn_policy, temporal_policy
+  
+  # CNN parameters
+  cnn:
+    channels: [32, 64, 128]    # Conv layer channels
+    kernel_sizes: [5, 3, 3]    # Kernel sizes
+    strides: [2, 2, 2]         # Strides
+    use_batch_norm: true
+  
+  # Fully connected layers
+  fc:
+    hidden_dims: [256, 128]    # Hidden layer dimensions
+    dropout: 0.2
+  
+  # Temporal model parameters (if using temporal_policy)
+  temporal:
+    sequence_length: 8         # Number of frames in sequence
+    use_lstm: false            # Use LSTM instead of attention
+    hidden_size: 256
+
+# Evaluation
+evaluation:
+  metrics:
+    - "button_accuracy"        # Per-button accuracy
+    - "stick_mse"              # MSE for stick positions
+    - "action_entropy"         # Entropy of action distribution
+  
+  # Visualization
+  visualize:
+    enabled: true
+    num_samples: 10            # Number of samples to visualize
+
+# Logging
+logging:
+  level: "INFO"                # DEBUG, INFO, WARNING, ERROR
+  log_dir: "logs"
+  tensorboard: true            # Enable TensorBoard logging
+  checkpoint_dir: "checkpoints"
+  save_frequency: 5            # Save checkpoint every N epochs

@@ -1,0 +1,10 @@
+{
+  "run_id": "run_0001",
+  "game": "Splatoon 3",
+  "player": "demo",
+  "timestamp": "2026-02-19T00:00:00Z",
+  "duration_seconds": 10.0,
+  "fps": 30.0,
+  "resolution": [1920, 1080],
+  "notes": "Sample demonstration run for testing"
+}
