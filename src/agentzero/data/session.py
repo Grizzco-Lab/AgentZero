@@ -10,16 +10,20 @@ With "Record sound" on, a segment's file also has an Opus audio track that
 starts with the first frame, so audio time ``t`` lines up with video time
 ``t``.
 
-Two offsets, to be calibrated, map both streams onto the time the player saw
-the frame and pressed the buttons:
+Two offsets map both streams onto the time the player saw the frame and
+pressed the buttons:
 
 - ``controller_shift_ms`` is added to the Pi's report timestamps. Both
   machines sync to the same NTP server, so it defaults to 0.
-- ``video_delay_ms`` is the capture latency: the frame at video time ``t``
-  was on screen at ``t - video_delay_ms``.
+- ``video_delay_ms`` is the latency from input to the recorded frame (game,
+  display, capture card and, in older sessions, the studio's frame queue):
+  the frame at video time ``t`` shows the input from ``t - video_delay_ms``.
+  It differs per session; ``agentzero-calibrate`` measures it into
+  :data:`CALIBRATION_FILE`, which :func:`load_session` uses by default.
 """
 
 import json
+import os
 import subprocess
 from dataclasses import dataclass, fields
 from pathlib import Path
@@ -27,6 +31,32 @@ from pathlib import Path
 import numpy as np
 
 from agentzero.data.controller import ControllerLog, load_controller
+
+CALIBRATION_FILE = Path(
+    os.environ.get(
+        "AGENTZERO_CALIBRATION",
+        Path(__file__).resolve().parents[3] / "calibration.json",
+    )
+)
+"""Calibrated delays by session folder name, written by ``agentzero-calibrate``
+(``calibration.json`` at the repository root; override with
+``AGENTZERO_CALIBRATION``)."""
+
+
+def read_calibration() -> dict[str, dict]:
+    """The calibration cache, empty when there is none."""
+    if not CALIBRATION_FILE.is_file():
+        return {}
+    return json.loads(CALIBRATION_FILE.read_text())
+
+
+def calibrated_delay_ms(name: str) -> float | None:
+    """The calibrated ``video_delay_ms`` of a session folder, if it was
+    measured with ``high`` or ``medium`` confidence."""
+    result = read_calibration().get(name, {})
+    if result.get("confidence") in ("high", "medium"):
+        return result["video_delay_ms"]
+    return None
 
 
 @dataclass
@@ -202,24 +232,43 @@ class Session:
     """Video segments in recording order."""
     game_settings: GameSettings | None
     """The game's controller settings; None for older sessions."""
+    controller_shift_ms: float
+    """Shift the actions were aligned with."""
+    video_delay_ms: float
+    """Delay the actions were aligned with."""
 
     @property
     def name(self) -> str:
         """Folder name, the session's start time ``YYYY-MM-DD_HH-MM-SS``."""
         return self.path.name
 
+    def segment(self, file: str | None = None) -> Segment:
+        """The segment recorded to ``file`` (e.g. ``video-01.mkv``), or the
+        first one when ``file`` is None."""
+        for segment in self.segments:
+            if file is None or segment.video.name == file:
+                return segment
+        raise ValueError(f"{self.name} has no segment {file}")
+
 
 def load_session(
-    path: str | Path, controller_shift_ms: float = 0.0, video_delay_ms: float = 0.0
+    path: str | Path,
+    controller_shift_ms: float = 0.0,
+    video_delay_ms: float | None = None,
 ) -> Session:
     """Load a session folder and align its controller log to every frame.
 
     Args:
         path: session folder containing ``session.json``.
         controller_shift_ms: added to the Pi's report timestamps.
-        video_delay_ms: capture latency subtracted from frame times.
+        video_delay_ms: input-to-video latency subtracted from frame times.
+            None uses the session's calibrated delay from
+            :data:`CALIBRATION_FILE` (see :func:`calibrated_delay_ms`), or 0
+            when it has none.
     """
     path = Path(path)
+    if video_delay_ms is None:
+        video_delay_ms = calibrated_delay_ms(path.name) or 0.0
     info = json.loads((path / "session.json").read_text())
     controller = load_controller(path / info["controller"]["file"])
     segments = []
@@ -233,7 +282,15 @@ def load_session(
         segments.append(Segment(video, entry["start_unix_ms"], fps, has_audio, actions))
     settings = info.get("game_settings")
     game_settings = GameSettings(**settings) if settings is not None else None
-    return Session(path, info, controller, segments, game_settings)
+    return Session(
+        path,
+        info,
+        controller,
+        segments,
+        game_settings,
+        controller_shift_ms,
+        video_delay_ms,
+    )
 
 
 def find_sessions(root: str | Path) -> list[Path]:

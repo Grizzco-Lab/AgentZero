@@ -1,9 +1,11 @@
 """Shared fixtures: the recorded sessions, if present on this machine."""
 
+import json
 import os
 from pathlib import Path
 
 import pytest
+from torchcodec.decoders import VideoDecoder
 
 from agentzero.data.session import find_sessions
 
@@ -38,3 +40,15 @@ def sound_session_dir() -> Path:
     if not (SOUND_SESSION / "session.json").is_file():
         pytest.skip(f"no session at {SOUND_SESSION}")
     return SOUND_SESSION
+
+
+@pytest.fixture(scope="session")
+def sessions_by_height(session_dirs) -> dict[int, Path]:
+    """The first session folder recorded at each video height."""
+    found = {}
+    for path in session_dirs:
+        info = json.loads((path / "session.json").read_text())
+        video = path / info["video"]["segments"][0]["file"]
+        height = VideoDecoder(video, seek_mode="approximate").metadata.height
+        found.setdefault(height, path)
+    return found

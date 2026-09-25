@@ -45,30 +45,31 @@ IMU_REPORT_ID = 0x30
 """The only report id that carries IMU samples."""
 
 BUTTONS = (
-    ("Y", 3, 0x01),
-    ("X", 3, 0x02),
-    ("B", 3, 0x04),
-    ("A", 3, 0x08),
-    ("SR_R", 3, 0x10),
-    ("SL_R", 3, 0x20),
-    ("R", 3, 0x40),
-    ("ZR", 3, 0x80),
-    ("Minus", 4, 0x01),
-    ("Plus", 4, 0x02),
-    ("RStick", 4, 0x04),
-    ("LStick", 4, 0x08),
-    ("Home", 4, 0x10),
-    ("Capture", 4, 0x20),
-    ("Down", 5, 0x01),
-    ("Up", 5, 0x02),
-    ("Right", 5, 0x04),
-    ("Left", 5, 0x08),
-    ("SR_L", 5, 0x10),
-    ("SL_L", 5, 0x20),
-    ("L", 5, 0x40),
-    ("ZL", 5, 0x80),
+    ("y", 3, 0x01),
+    ("x", 3, 0x02),
+    ("b", 3, 0x04),
+    ("a", 3, 0x08),
+    ("sr_right", 3, 0x10),
+    ("sl_right", 3, 0x20),
+    ("r", 3, 0x40),
+    ("zr", 3, 0x80),
+    ("minus", 4, 0x01),
+    ("plus", 4, 0x02),
+    ("r_stick", 4, 0x04),
+    ("l_stick", 4, 0x08),
+    ("home", 4, 0x10),
+    ("capture", 4, 0x20),
+    ("down", 5, 0x01),
+    ("up", 5, 0x02),
+    ("right", 5, 0x04),
+    ("left", 5, 0x08),
+    ("sr_left", 5, 0x10),
+    ("sl_left", 5, 0x20),
+    ("l", 5, 0x40),
+    ("zl", 5, 0x80),
 )
-"""Button name, report byte and bit mask, in the order of button arrays."""
+"""Button name (as in procon-rs), report byte and bit mask, in the order of
+button arrays."""
 
 BUTTON_NAMES = tuple(name for name, _, _ in BUTTONS)
 """Names of the columns of button arrays."""

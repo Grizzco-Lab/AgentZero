@@ -44,6 +44,40 @@ recorded (written to `out/<session>.mp4`):
 uv run agentzero-overlay /home/cjr/DropboxRemote/SalmonRun/Dataset/2026-09-25_13-47-35
 ```
 
+## Inspecting labels frame by frame
+
+The inspector serves a page (on all interfaces, port 8765) showing one frame
+at 360p with its true actions drawn on it, a scrubber to seek, the three
+frames on each side and a table of their labels:
+
+```bash
+uv run agentzero-inspect /home/cjr/DropboxRemote/SalmonRun/Dataset/2026-09-25_11-26-22
+```
+
+Keys: Space play/pause at the segment's frame rate (0.25×, 0.5× or 1×), ←/→
+one frame, Shift+←/→ ten frames, R a random frame where something
+happens (a button changes or the gyro turns), Shift+R any random frame, G go
+to a frame number or a time (`12.5s`, `1:02.5`). The URL hash (`#n=123&delay=0`)
+keeps the view, so it can be reloaded or shared. The delay box starts at the
+session's calibrated delay; change it to check by eye that, say, a shot
+appears on the frame where ZR is first pressed. `--segment`,
+`--controller-shift-ms` and `--video-delay-ms` work as for the loader.
+
+Labels are JSON lines, one per video frame of a segment, and are also the
+format an IDM will write:
+
+```json
+{"frame": 12, "valid": true, "buttons": ["zr", "y"], "left_stick": [2048.0, 2101.5], "right_stick": [1990.0, 2048.0], "gyro_deg": [0.01, -0.35, 0.2]}
+```
+
+Buttons use procon-rs names (`y x b a sr_right sl_right r zr minus plus
+r_stick l_stick home capture down up right left sr_left sl_left l zl`), sticks
+are raw 12-bit, `gyro_deg` is the rotation over the frame. Export a segment's
+ground truth with `uv run agentzero-labels <session_dir> [--segment
+video-01.mkv] [-o out.jsonl]`, and compare predictions against it with
+`agentzero-inspect <session_dir> --predictions labels.jsonl`: truth and
+prediction appear side by side, differences in red.
+
 ## Data
 
 Sessions are recorded with
@@ -70,9 +104,27 @@ that captures the video. Each session folder `YYYY-MM-DD_HH-MM-SS/` holds:
 `agentzero.data` turns a session into one table per segment with, for every
 video frame: buttons pressed (at any / every report in the frame), mean raw
 stick positions, gyro rotation in degrees, mean acceleration in g and a mask
-for frames without reports. Two offsets for later calibration shift the
-streams: `controller_shift_ms` (added to Pi timestamps) and `video_delay_ms`
-(capture latency).
+for frames without reports. Two offsets shift the streams:
+`controller_shift_ms` (added to Pi timestamps, default 0 since both machines
+use NTP) and `video_delay_ms` (input-to-video latency).
+
+The delay differs per session: in older recordings the studio stamped frames
+on arrival, after a queue of varying length (about 410 ms in
+2026-09-25_11-26-22, 200 ms in 2026-09-25_13-06-16). Newer ones stamp the
+capture time but still include the game, display and capture card latency.
+`agentzero-calibrate` measures it: gyro aiming and the right stick turn the
+camera at once, so it cross-correlates the controller's rotation with the
+camera motion in the video (phase correlation between frames) and finds the
+lag, per 2000-frame window and signal, skipping menus:
+
+```bash
+uv run agentzero-calibrate --all /home/cjr/DropboxRemote/SalmonRun/Dataset
+```
+
+Results, with a confidence and the per-window numbers, go to
+`calibration.json` at the repository root. `load_session` uses a session's
+calibrated delay (if its confidence is high or medium) unless
+`video_delay_ms` is given.
 
 `ClipDataset` yields frames `[T, 3, H, W]` (uint8) with the same frames'
 actions. Frames default to 360p (640×360), small enough to train on yet

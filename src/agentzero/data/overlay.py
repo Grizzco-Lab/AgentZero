@@ -25,6 +25,17 @@ GYRO_FULL_SCALE_DPS = 300.0
 CHUNK = 64
 """Frames decoded at a time."""
 
+SHORT_NAMES = {
+    "sr_right": "SR-R",
+    "sl_right": "SL-R",
+    "r_stick": "RS",
+    "l_stick": "LS",
+    "capture": "CAP",
+    "sr_left": "SR-L",
+    "sl_left": "SL-L",
+}
+"""Button labels that would not fit their box."""
+
 
 def draw_actions(image: Image.Image, segment: Segment, index: int, title: str) -> None:
     """Draw the actions of frame ``index`` of ``segment`` onto ``image``."""
@@ -70,7 +81,7 @@ def draw_actions(image: Image.Image, segment: Segment, index: int, title: str) -
             draw.rectangle(rect, outline="gray")
         draw.text(
             ((rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2),
-            name,
+            SHORT_NAMES.get(name, name.upper()),
             "black" if pressed else "gray",
             font,
             anchor="mm",
@@ -137,7 +148,9 @@ def main() -> None:
     parser.add_argument("--height", type=int, default=HEIGHT, help="output height")
     parser.add_argument("--width", type=int, default=WIDTH, help="output width")
     parser.add_argument("--controller-shift-ms", type=float, default=0.0)
-    parser.add_argument("--video-delay-ms", type=float, default=0.0)
+    parser.add_argument(
+        "--video-delay-ms", type=float, help="default: the calibrated delay, or 0"
+    )
     args = parser.parse_args()
 
     session = load_session(args.session, args.controller_shift_ms, args.video_delay_ms)

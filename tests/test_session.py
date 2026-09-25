@@ -2,7 +2,6 @@
 
 import json
 import subprocess
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -70,18 +69,6 @@ def test_real_sessions(session_dirs):
             assert np.median(np.linalg.norm(valid, axis=1)) == pytest.approx(1, 0.1)
 
 
-@pytest.fixture(scope="module")
-def sessions_by_height(session_dirs) -> dict[int, Path]:
-    """The first session folder recorded at each video height."""
-    found = {}
-    for path in session_dirs:
-        info = json.loads((path / "session.json").read_text())
-        video = path / info["video"]["segments"][0]["file"]
-        height = VideoDecoder(video, seek_mode="approximate").metadata.height
-        found.setdefault(height, path)
-    return found
-
-
 def test_clip_dataset(sessions_by_height):
     if 360 not in sessions_by_height:
         pytest.skip("no 360p session")
@@ -137,7 +124,7 @@ def test_sound_session(sound_session_dir):
         assert item["audio"].dtype == torch.float32
 
 
-def test_game_settings(tmp_path):
+def test_game_settings(tmp_path, monkeypatch):
     settings = {
         "motion_controls": True,
         "motion_sensitivity": 1.5,
@@ -173,3 +160,13 @@ def test_game_settings(tmp_path):
     session = load_session(tmp_path)
     assert session.game_settings is None
     assert ClipDataset([session], clip_len=8)[0]["sensitivity"].isnan().all()
+
+    # The calibrated delay applies unless one is given, if it is confident
+    calibration = tmp_path / "calibration.json"
+    monkeypatch.setattr("agentzero.data.session.CALIBRATION_FILE", calibration)
+    assert load_session(tmp_path).video_delay_ms == 0
+    for confidence, expected in (("high", 400), ("low", 0)):
+        result = {"video_delay_ms": 400, "confidence": confidence}
+        calibration.write_text(json.dumps({tmp_path.name: result}))
+        assert load_session(tmp_path).video_delay_ms == expected
+    assert load_session(tmp_path, video_delay_ms=100).video_delay_ms == 100

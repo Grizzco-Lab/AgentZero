@@ -28,7 +28,7 @@ def make_report() -> np.ndarray:
 def test_parse_report():
     reports = make_report()[None]
     pressed = [BUTTON_NAMES[i] for i in np.nonzero(parse_buttons(reports)[0])[0]]
-    assert pressed == ["ZR", "Plus", "ZL"]
+    assert pressed == ["zr", "plus", "zl"]
     assert parse_sticks(reports)[0].tolist() == [0x123, 0x456, 0xFFF, 0x000]
     imu = parse_imu(reports)
     assert imu.shape == (1, 3, 6)

@@ -1,0 +1,41 @@
+"""Delay calibration on synthetic motion and on a gameplay session."""
+
+import numpy as np
+import pytest
+
+from agentzero.data.calibrate import calibrate, frame_motion, lag_correlation
+
+GAMEPLAY = "2026-09-25_11-26-22"
+"""A Salmon Run session whose delay was confirmed by eye at about 400 ms."""
+
+
+def test_synthetic_lag():
+    rng = np.random.default_rng(0)
+    # A smooth random texture seen through a window that moves every frame
+    texture = rng.normal(size=(400, 700))
+    texture = np.fft.ifft2(np.fft.fft2(texture) * np.hanning(400)[:, None]).real
+    frames, lag = 600, 12
+    velocity = rng.integers(-3, 4, size=(frames - 1, 2))
+    position = np.concatenate([[[100, 150]], 100 + np.cumsum(velocity, 0)])
+    position = np.clip(position, 0, [400 - 108, 700 - 224])
+    velocity = np.diff(position, axis=0)
+    gray = np.stack([texture[y : y + 108, x : x + 224] for x, y in position[:, ::-1]])
+
+    motion = frame_motion(gray)
+    # The picture moves against the window
+    np.testing.assert_array_equal(motion, -velocity[:, ::-1])
+
+    # The controller turns `lag` frames before the camera does
+    series = np.roll(motion[:, 0], -lag) + rng.normal(0, 0.5, len(motion))
+    estimate, corr = lag_correlation(series, motion[:, 0], np.ones(len(motion), bool))
+    assert abs(estimate - lag) < 0.5
+    assert corr > 0.5
+
+
+def test_gameplay_delay(session_dirs):
+    path = next((p for p in session_dirs if p.name == GAMEPLAY), None)
+    if path is None:
+        pytest.skip(f"no session {GAMEPLAY}")
+    result = calibrate(path, max_frames=4000)
+    assert 380 <= result["video_delay_ms"] <= 450
+    assert result["estimates"] >= 3
