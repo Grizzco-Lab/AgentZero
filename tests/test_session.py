@@ -1,12 +1,17 @@
 """Alignment of controller reports to video frames, synthetic and real."""
 
+import json
+import subprocess
+from pathlib import Path
+
 import numpy as np
 import pytest
 import torch
+from torchcodec.decoders import VideoDecoder
 
 from agentzero.data.controller import BUTTON_NAMES, ControllerLog
 from agentzero.data.dataset import ClipDataset, load_audio
-from agentzero.data.session import align, load_session
+from agentzero.data.session import GameSettings, align, load_session
 
 
 def make_log(time_ms: list[int], pressed: list[bool], gyro_dps: float) -> ControllerLog:
@@ -65,20 +70,52 @@ def test_real_sessions(session_dirs):
             assert np.median(np.linalg.norm(valid, axis=1)) == pytest.approx(1, 0.1)
 
 
-def test_clip_dataset(session_dirs):
-    sessions = [load_session(session_dirs[-1])]
-    dataset = ClipDataset(sessions, clip_len=16, height=144)
+@pytest.fixture(scope="module")
+def sessions_by_height(session_dirs) -> dict[int, Path]:
+    """The first session folder recorded at each video height."""
+    found = {}
+    for path in session_dirs:
+        info = json.loads((path / "session.json").read_text())
+        video = path / info["video"]["segments"][0]["file"]
+        height = VideoDecoder(video, seek_mode="approximate").metadata.height
+        found.setdefault(height, path)
+    return found
+
+
+def test_clip_dataset(sessions_by_height):
+    if 360 not in sessions_by_height:
+        pytest.skip("no 360p session")
+    sessions = [load_session(sessions_by_height[360])]
+    dataset = ClipDataset(sessions, clip_len=16)
     item = dataset[len(dataset) - 1]
-    assert item["frames"].shape == (16, 3, 144, 256)
+    assert item["frames"].shape == (16, 3, 360, 640)
     assert item["mask"].shape == (16,)
     assert item["buttons"].shape == (16, len(BUTTON_NAMES))
     segment = sessions[0].segments[0]
     assert len(dataset) == len(segment) - 16 + 1
+    # A 360p source is decoded as is, without any resize
+    raw = VideoDecoder(segment.video).get_frames_in_range(
+        len(segment) - 16, len(segment)
+    )
+    assert torch.equal(item["frames"], raw.data)
     # The decoder sees as many frames as ffprobe found timestamps
     assert dataset._decoders[0].metadata.num_frames == len(segment)
     assert "audio" not in item
     # Sessions without sound give no audio
     assert ClipDataset(sessions, clip_len=16, with_audio=True)[0]["audio"] is None
+    # Asking for more pixels than the source has is an error, not an upscale
+    with pytest.raises(ValueError, match="upscale"):
+        ClipDataset(sessions, clip_len=16, height=720, width=1280)[0]
+
+
+def test_clip_dataset_downscale(sessions_by_height):
+    larger = [h for h in sessions_by_height if h > 360]
+    if not larger:
+        pytest.skip("no session above 360p")
+    sessions = [load_session(sessions_by_height[h]) for h in larger]
+    dataset = ClipDataset(sessions, clip_len=16)
+    for index in (0, len(dataset) - 1):
+        assert dataset[index]["frames"].shape == (16, 3, 360, 640)
 
 
 def test_sound_session(sound_session_dir):
@@ -98,3 +135,41 @@ def test_sound_session(sound_session_dir):
         item = dataset[index]
         assert item["audio"].shape == (2, 48000)
         assert item["audio"].dtype == torch.float32
+
+
+def test_game_settings(tmp_path):
+    settings = {
+        "motion_controls": True,
+        "motion_sensitivity": 1.5,
+        "stick_sensitivity": -0.5,
+        "invert_y": False,
+        "invert_x": False,
+    }
+    info = {
+        "controller": {"dropped": 0, "file": "controller.bin", "frame_size": 80},
+        "game_settings": settings,
+        "video": {
+            "fps": 30,
+            "height": 360,
+            "segments": [{"file": "video-01.mkv", "start_unix_ms": 0}],
+        },
+    }
+    (tmp_path / "session.json").write_text(json.dumps(info))
+    (tmp_path / "controller.bin").touch()
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=30"]
+        + ["-t", "1", "-c:v", "libx264", str(tmp_path / "video-01.mkv")],
+        check=True,
+    )
+
+    session = load_session(tmp_path)
+    assert session.game_settings == GameSettings(**settings)
+    item = ClipDataset([session], clip_len=8)[0]
+    assert item["sensitivity"].tolist() == [1.5, -0.5]
+
+    # Older sessions have no settings
+    del info["game_settings"]
+    (tmp_path / "session.json").write_text(json.dumps(info))
+    session = load_session(tmp_path)
+    assert session.game_settings is None
+    assert ClipDataset([session], clip_len=8)[0]["sensitivity"].isnan().all()

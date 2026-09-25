@@ -16,24 +16,39 @@ from torchcodec.transforms import Resize
 
 from agentzero.data.session import Segment, Session
 
+HEIGHT = 360
+"""Default frame height: 360p keeps Splatoon's small, distant targets."""
+
+WIDTH = 640
+"""Default frame width (16:9 at :data:`HEIGHT`)."""
+
 
 def open_video(
     segment: Segment,
-    height: int,
-    width: int | None = None,
+    height: int = HEIGHT,
+    width: int = WIDTH,
     dimension_order: str = "NCHW",
 ) -> VideoDecoder:
-    """Open a segment's video, decoding frames resized to ``height`` pixels.
+    """Open a segment's video, decoding frames at ``height`` x ``width``.
 
-    ``width`` defaults to keeping the video's aspect ratio (rounded to even).
+    A video of exactly that size is decoded as is; a larger one is scaled
+    down while decoding.
+
+    Raises:
+        ValueError: if the video is smaller than the requested size, since
+            upscaling would only invent detail.
     """
-    if width is None:
-        probe = VideoDecoder(segment.video, seek_mode="approximate").metadata
-        width = 2 * round(height * probe.width / probe.height / 2)
+    source = VideoDecoder(segment.video, seek_mode="approximate").metadata
+    if source.height < height or source.width < width:
+        raise ValueError(
+            f"{segment.video} is {source.width}x{source.height}, smaller than "
+            f"the requested {width}x{height}; refusing to upscale"
+        )
+    same = (source.height, source.width) == (height, width)
     return VideoDecoder(
         segment.video,
         dimension_order=dimension_order,
-        transforms=[Resize((height, width))],
+        transforms=None if same else [Resize((height, width))],
     )
 
 
@@ -61,15 +76,17 @@ class ClipDataset(Dataset):
     With ``with_audio``, ``audio`` holds the float sound ``[channels,
     samples]`` over the clip's frames, zero-padded to ``T / fps`` seconds, or
     None when the segment has no sound (the default collate cannot batch
-    None, so mix only sessions recorded with sound).
+    None, so mix only sessions recorded with sound). ``sensitivity`` is the
+    game's ``[motion, stick]`` sensitivity, NaN when the session predates
+    ``game_settings``.
     """
 
     def __init__(
         self,
         sessions: Sequence[Session],
         clip_len: int = 64,
-        height: int = 144,
-        width: int | None = None,
+        height: int = HEIGHT,
+        width: int = WIDTH,
         stride: int = 1,
         with_audio: bool = False,
     ):
@@ -77,13 +94,22 @@ class ClipDataset(Dataset):
         Args:
             sessions: loaded sessions; their offsets set the alignment.
             clip_len: frames per clip.
-            height: frame height after resizing.
-            width: frame width; defaults to the video's aspect ratio
-                (16:9, so 256 for a height of 144).
+            height: frame height; larger videos are scaled down and smaller
+                ones rejected (see :func:`open_video`).
+            width: frame width.
             stride: frames between the starts of consecutive clips.
             with_audio: also return the sound over each clip.
         """
         self.segments = [seg for session in sessions for seg in session.segments]
+        self._sensitivity = [
+            torch.tensor(
+                [settings.motion_sensitivity, settings.stick_sensitivity]
+                if (settings := session.game_settings) is not None
+                else [torch.nan, torch.nan]
+            )
+            for session in sessions
+            for _ in session.segments
+        ]
         self.clip_len = clip_len
         self.height = height
         self.width = width
@@ -113,7 +139,7 @@ class ClipDataset(Dataset):
         stop = start + self.clip_len
         frames = self._decoders[k].get_frames_in_range(start, stop).data
         actions = segment.actions.window(start, stop)
-        item = {"frames": frames} | {
+        item = {"frames": frames, "sensitivity": self._sensitivity[k]} | {
             name: torch.from_numpy(array) for name, array in actions.items()
         }
         if self.with_audio:

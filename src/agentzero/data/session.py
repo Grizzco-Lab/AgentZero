@@ -172,6 +172,23 @@ class Segment:
 
 
 @dataclass
+class GameSettings:
+    """Splatoon 3's controller settings during a session, which scale gyro
+    and stick input into camera rotation."""
+
+    motion_controls: bool
+    """Whether the gyro aims."""
+    motion_sensitivity: float
+    """Gyro sensitivity, -5 to 5 in steps of 0.5."""
+    stick_sensitivity: float
+    """Right stick sensitivity, -5 to 5 in steps of 0.5."""
+    invert_y: bool
+    """Whether vertical aiming is inverted."""
+    invert_x: bool
+    """Whether horizontal aiming is inverted."""
+
+
+@dataclass
 class Session:
     """A recorded session: metadata, controller log and video segments."""
 
@@ -183,6 +200,8 @@ class Session:
     """All input reports of the session."""
     segments: list[Segment]
     """Video segments in recording order."""
+    game_settings: GameSettings | None
+    """The game's controller settings; None for older sessions."""
 
     @property
     def name(self) -> str:
@@ -212,7 +231,9 @@ def load_session(
         actions = align(controller, frame_time_ms, 1000 / fps, controller_shift_ms)
         has_audio = "audio_start_unix_ms" in entry
         segments.append(Segment(video, entry["start_unix_ms"], fps, has_audio, actions))
-    return Session(path, info, controller, segments)
+    settings = info.get("game_settings")
+    game_settings = GameSettings(**settings) if settings is not None else None
+    return Session(path, info, controller, segments, game_settings)
 
 
 def find_sessions(root: str | Path) -> list[Path]:

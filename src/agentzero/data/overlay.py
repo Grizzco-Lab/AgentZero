@@ -16,7 +16,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from agentzero.data.controller import BUTTON_NAMES
-from agentzero.data.dataset import open_video
+from agentzero.data.dataset import HEIGHT, WIDTH, open_video
 from agentzero.data.session import Segment, load_session
 
 GYRO_FULL_SCALE_DPS = 300.0
@@ -30,7 +30,7 @@ def draw_actions(image: Image.Image, segment: Segment, index: int, title: str) -
     """Draw the actions of frame ``index`` of ``segment`` onto ``image``."""
     actions = segment.actions
     w, h = image.size
-    s = h / 360
+    s = h / 360  # the layout below is sized for 360 pixels tall
     font = ImageFont.load_default(size=10 * s)
     draw = ImageDraw.Draw(image, "RGBA")
 
@@ -96,12 +96,13 @@ def draw_actions(image: Image.Image, segment: Segment, index: int, title: str) -
         )
 
 
-def render(segment: Segment, output: Path, height: int, title: str) -> None:
-    """Write ``segment`` with its actions drawn on every frame to ``output``."""
-    decoder = open_video(segment, height, dimension_order="NHWC")
+def render(
+    segment: Segment, output: Path, title: str, h: int = HEIGHT, w: int = WIDTH
+) -> None:
+    """Write ``segment`` with its actions drawn on every frame to ``output``,
+    at ``h`` x ``w`` pixels."""
+    decoder = open_video(segment, h, w, dimension_order="NHWC")
     frames = len(segment)
-    first = decoder.get_frames_in_range(0, 1).data[0]
-    h, w, _ = first.shape
     command = ["ffmpeg", "-v", "error", "-y"]
     command += ["-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}"]
     command += ["-r", str(segment.fps), "-i", "-"]
@@ -133,7 +134,8 @@ def main() -> None:
         help="output video (default out/<session>.mp4); with several "
         "segments each gets a -01, -02, ... suffix",
     )
-    parser.add_argument("--height", type=int, default=360, help="output height")
+    parser.add_argument("--height", type=int, default=HEIGHT, help="output height")
+    parser.add_argument("--width", type=int, default=WIDTH, help="output width")
     parser.add_argument("--controller-shift-ms", type=float, default=0.0)
     parser.add_argument("--video-delay-ms", type=float, default=0.0)
     args = parser.parse_args()
@@ -144,7 +146,7 @@ def main() -> None:
         if len(session.segments) > 1:
             output = output.with_stem(f"{output.stem}-{k:02d}")
         output.parent.mkdir(parents=True, exist_ok=True)
-        render(segment, output, args.height, f"{session.name} #{k}")
+        render(segment, output, f"{session.name} #{k}", args.height, args.width)
         print(output)
 
 
