@@ -1,0 +1,40 @@
+"""Shared fixtures: the recorded sessions, if present on this machine."""
+
+import os
+from pathlib import Path
+
+import pytest
+
+from agentzero.data.session import find_sessions
+
+DATASET = Path(
+    os.environ.get("AGENTZERO_DATASET", "/home/cjr/DropboxRemote/SalmonRun/Dataset")
+)
+"""Folder of recorded sessions; override with ``AGENTZERO_DATASET``."""
+
+SOUND_SESSION = Path(
+    os.environ.get(
+        "AGENTZERO_SOUND_SESSION",
+        "/tmp/claude-1000/-home-cjr-Developing-procon-rs/"
+        "ae38eb30-188d-52a4-b9b1-f1f946151cb1/scratchpad/rec/2026-09-25_13-52-21",
+    )
+)
+"""A session with a sound track and an empty ``controller.bin``; override
+with ``AGENTZERO_SOUND_SESSION``."""
+
+
+@pytest.fixture(scope="session")
+def session_dirs() -> list[Path]:
+    """Session folders of the dataset, skipping the test when there are none."""
+    dirs = find_sessions(DATASET) if DATASET.is_dir() else []
+    if not dirs:
+        pytest.skip(f"no sessions in {DATASET}")
+    return dirs
+
+
+@pytest.fixture(scope="session")
+def sound_session_dir() -> Path:
+    """The sound session folder, skipping the test when it is missing."""
+    if not (SOUND_SESSION / "session.json").is_file():
+        pytest.skip(f"no session at {SOUND_SESSION}")
+    return SOUND_SESSION

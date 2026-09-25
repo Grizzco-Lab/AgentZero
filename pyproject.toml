@@ -1,0 +1,37 @@
+[project]
+name = "agentzero"
+version = "0.1.0"
+description = "Inverse dynamics model for Splatoon 3 Salmon Run gameplay"
+readme = "README.md"
+authors = [
+    { name = "Jingrong Chen", email = "crazyboycjr@gmail.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "numpy>=2.5.3",
+    "pillow>=12.3.0",
+    "torch>=2.14.0",
+    "torchcodec>=0.16.0",
+]
+
+[project.scripts]
+agentzero-overlay = "agentzero.data.overlay:main"
+
+[build-system]
+requires = ["uv_build>=0.12.10,<0.13.0"]
+build-backend = "uv_build"
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu130" }
+torchcodec = { index = "pytorch-cu130" }
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+    "ruff>=0.16.9",
+]
