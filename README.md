@@ -48,17 +48,29 @@ uv run agentzero-overlay /home/cjr/DropboxRemote/SalmonRun/Dataset/2026-09-25_13
 
 The inspector serves a page (on all interfaces, port 8765) showing one frame
 at 360p with its true actions drawn on it, a scrubber to seek, the three
-frames on each side and a table of their labels:
+frames on each side, a table of their labels and the session's details. Give
+it a folder of sessions to start with a session picker (start time,
+duration, segments, video, sound, game settings, calibrated delay), or one
+session to open it directly:
 
 ```bash
+uv run agentzero-inspect /home/cjr/DropboxRemote/SalmonRun/Dataset
 uv run agentzero-inspect /home/cjr/DropboxRemote/SalmonRun/Dataset/2026-09-25_11-26-22
 ```
+
+It uses the procon-rs studio's stylesheet and View menu (Studio, Joy and
+Telemetry themes, Phone layout), remembered in the same browser storage, so
+a theme chosen in either tool applies to both. `web/studio.css` is a
+verbatim copy of `procon-rs/web/style.css`: re-copy it when the studio
+changes instead of editing it; inspector-only rules live in
+`web/inspector.css`.
 
 Keys: Space play/pause at the segment's frame rate (0.25×, 0.5× or 1×), ←/→
 one frame, Shift+←/→ ten frames, R a random frame where something
 happens (a button changes or the gyro turns), Shift+R any random frame, G go
-to a frame number or a time (`12.5s`, `1:02.5`). The URL hash (`#n=123&delay=0`)
-keeps the view, so it can be reloaded or shared. The delay box starts at the
+to a frame number or a time (`12.5s`, `1:02.5`). The URL hash
+(`#s=<session>&seg=video-01.mkv&n=123&delay=0`) keeps the view, so it can
+be reloaded, shared or left with Back. The delay box starts at the
 session's calibrated delay; change it to check by eye that, say, a shot
 appears on the frame where ZR is first pressed. `--segment`,
 `--controller-shift-ms` and `--video-delay-ms` work as for the loader.

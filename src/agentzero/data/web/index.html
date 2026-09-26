@@ -1,0 +1,820 @@
+<!doctype html>
+<html lang="en" data-theme="studio" data-layout="auto">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AgentZero Inspector</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=M+PLUS+Rounded+1c:wght@500;700;800&display=swap"
+    />
+    <link rel="stylesheet" href="studio.css" />
+    <link rel="stylesheet" href="inspector.css" />
+    <script>
+      // As in the studio (procon-rs/web/index.html): apply the saved view
+      // before first paint; ?theme= and ?layout= override it
+      (() => {
+        const params = new URLSearchParams(location.search);
+        const views = {
+          theme: ["studio", "joy", "telemetry"],
+          layout: ["auto", "phone"],
+        };
+        for (const [key, allowed] of Object.entries(views)) {
+          let value = params.get(key);
+          try {
+            value ??= localStorage.getItem(`procon-${key}`);
+          } catch {
+            // Storage may be refused; the default view applies
+          }
+          if (allowed.includes(value))
+            document.documentElement.dataset[key] = value;
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true">
+          <path
+            d="M7 6h10a5 5 0 0 1 4.9 6l-1.3 6.1a2.6 2.6 0 0 1-4.6 1.1L14 17h-4l-2 2.2a2.6 2.6 0 0 1-4.6-1.1L2.1 12A5 5 0 0 1 7 6z"
+          />
+          <circle class="brand-eye" cx="8" cy="11" r="1.6" />
+          <circle class="brand-eye" cx="16" cy="11" r="1.6" />
+        </svg>
+        <span class="brand-name">AgentZero <b>Inspector</b></span>
+      </div>
+      <div class="status-strip">
+        <select id="session-select" class="select" aria-label="Session">
+          <option value="">All sessions</option>
+        </select>
+        <span class="chip num" id="chip-position" hidden></span>
+        <span class="chip" id="chip-delay" data-level="off" hidden>
+          <span class="chip-dot"></span><span class="chip-text"></span>
+        </span>
+      </div>
+      <nav class="theme-picker" aria-label="View">
+        <span class="theme-picker-label">View</span>
+        <button type="button" data-pick="studio">Studio</button>
+        <button type="button" data-pick="joy">Joy</button>
+        <button type="button" data-pick="telemetry">Telemetry</button>
+        <button
+          type="button"
+          id="pick-phone"
+          title="Single-column phone layout"
+        >
+          Phone
+        </button>
+      </nav>
+    </header>
+
+    <main class="layout" id="picker" hidden>
+      <section class="panel p-sessions" aria-labelledby="h-sessions">
+        <header class="panel-head">
+          <h2 id="h-sessions">Sessions</h2>
+          <span class="panel-note" id="sessions-note">Loading…</span>
+        </header>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Started</th>
+                <th>Duration</th>
+                <th>Segments</th>
+                <th>Video</th>
+                <th>Reports</th>
+                <th>Game settings</th>
+                <th>Delay</th>
+              </tr>
+            </thead>
+            <tbody id="sessions"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <main class="layout" id="viewer" hidden>
+      <section class="panel p-frame" aria-labelledby="h-frame">
+        <header class="panel-head">
+          <h2 id="h-frame">Frame</h2>
+          <div class="controls">
+            <button type="button" class="btn btn-play" id="play" title="Space">
+              ▶ Play
+            </button>
+            <select class="select" id="speed" aria-label="Playback speed">
+              <option value="0.25">0.25×</option>
+              <option value="0.5">0.5×</option>
+              <option value="1" selected>1×</option>
+            </select>
+            <button type="button" class="btn" id="random-active" title="R">
+              Random active
+            </button>
+            <button type="button" class="btn" id="random-any" title="Shift+R">
+              Random
+            </button>
+            <button type="button" class="btn" id="goto" title="G">
+              Go to…
+            </button>
+          </div>
+        </header>
+        <div class="screen">
+          <canvas id="frame" width="640" height="360"></canvas>
+        </div>
+        <div class="scrubber" id="scrubber">
+          <div class="scrubber-track">
+            <div class="scrubber-fill" id="scrub-fill"></div>
+          </div>
+          <div class="scrubber-thumb" id="scrub-thumb"></div>
+          <div class="scrubber-bubble" id="scrub-bubble" hidden></div>
+        </div>
+      </section>
+
+      <section class="panel p-labels" aria-labelledby="h-labels">
+        <header class="panel-head">
+          <h2 id="h-labels">Labels</h2>
+          <label class="check" for="delay"
+            >video_delay_ms
+            <input
+              class="select num"
+              id="delay"
+              type="number"
+              step="1"
+              style="width: 90px"
+            />
+          </label>
+        </header>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Frame</th>
+                <th>Valid</th>
+                <th>Buttons</th>
+                <th>Left stick</th>
+                <th>Right stick</th>
+                <th>Gyro °</th>
+              </tr>
+            </thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </div>
+        <p class="panel-note keys">
+          <kbd>Space</kbd> play/pause · <kbd>←</kbd> <kbd>→</kbd> one frame ·
+          <kbd>Shift</kbd> ten · <kbd>R</kbd> random active frame (a button
+          changes or the gyro turns) · <kbd>Shift</kbd>+<kbd>R</kbd> random ·
+          <kbd>G</kbd> go to a frame or time (12.5s, 1:02.5).
+          <span id="pred-note" hidden
+            >Cells show truth over <span class="pred">prediction</span>; red
+            ones differ (buttons at all, sticks by more than
+            <span id="stick-tol"></span>, gyro by more than
+            <span id="gyro-tol"></span>°).</span
+          >
+        </p>
+      </section>
+
+      <section class="panel p-strip" aria-labelledby="h-strip">
+        <header class="panel-head">
+          <h2 id="h-strip">Neighbours</h2>
+          <span class="panel-note">updated while paused</span>
+        </header>
+        <div class="strip" id="strip"></div>
+      </section>
+
+      <section class="panel p-session" aria-labelledby="h-session">
+        <header class="panel-head">
+          <h2 id="h-session">Session</h2>
+          <select
+            class="select"
+            id="segment-select"
+            aria-label="Segment"
+          ></select>
+        </header>
+        <div class="tiles" id="session-tiles"></div>
+        <p class="panel-note" id="session-note"></p>
+      </section>
+    </main>
+
+    <script>
+      /** Stick difference (raw 12-bit units) that counts as a mismatch. */
+      const STICK_TOLERANCE = 256;
+      /** Gyro difference (degrees over the frame) that counts as a mismatch. */
+      const GYRO_TOLERANCE = 0.5;
+      /** Neighbours shown on each side of the current frame. */
+      const RADIUS = 3;
+      /** Frames requested ahead of the current one while playing. */
+      const PREFETCH = 45;
+      /** Frames per labels request. */
+      const LABEL_CHUNK = 64;
+      /** Wait after the last scrubber move before seeking, in ms. */
+      const SCRUB_DEBOUNCE_MS = 120;
+      /** Chip level for each calibration confidence. */
+      const LEVELS = { high: "good", medium: "warning", low: "critical" };
+
+      const $ = (id) => document.getElementById(id);
+      const root = document.documentElement;
+      const canvas = $("frame");
+      const context = canvas.getContext("2d");
+
+      let sessions = [];
+      /** Info of the open segment, or null in the picker. */
+      let info = null;
+      let frame = 0;
+      let delay = 0;
+      let playing = false;
+      /** Loaded frames with actions drawn, by frame number, for `delay`. */
+      let images = new Map();
+      /** Label chunks (promises of {truth, predictions}) by chunk index. */
+      let labelChunks = new Map();
+
+      // -------------------------------------------------- view picker
+
+      // As in the studio's app.js: remembered per browser under the same keys
+      function setView(key, value) {
+        root.dataset[key] = value;
+        try {
+          localStorage.setItem(`procon-${key}`, value);
+        } catch {
+          // Private windows may refuse storage; the choice applies until reload
+        }
+        markView();
+      }
+
+      function markView() {
+        for (const button of document.querySelectorAll("[data-pick]")) {
+          button.setAttribute(
+            "aria-pressed",
+            String(button.dataset.pick === root.dataset.theme),
+          );
+        }
+        $("pick-phone").setAttribute(
+          "aria-pressed",
+          String(root.dataset.layout === "phone"),
+        );
+      }
+
+      for (const button of document.querySelectorAll("[data-pick]")) {
+        button.addEventListener("click", () =>
+          setView("theme", button.dataset.pick),
+        );
+      }
+      $("pick-phone").addEventListener("click", () =>
+        setView("layout", root.dataset.layout === "phone" ? "auto" : "phone"),
+      );
+      markView();
+
+      // ------------------------------------------------------ helpers
+
+      function escape(text) {
+        return String(text).replace(
+          /[&<>"]/g,
+          (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c],
+        );
+      }
+
+      function clock(seconds) {
+        const minutes = Math.floor(seconds / 60);
+        return `${minutes}:${(seconds - 60 * minutes).toFixed(3).padStart(6, "0")}`;
+      }
+
+      function duration(ms) {
+        const s = Math.round(ms / 1000);
+        const h = Math.floor(s / 3600);
+        const m = Math.floor((s % 3600) / 60);
+        const rest = String(s % 60).padStart(2, "0");
+        return h
+          ? `${h}:${String(m).padStart(2, "0")}:${rest}`
+          : `${m}:${rest}`;
+      }
+
+      function started(summary) {
+        const date = new Date(summary.started_at_unix_ms);
+        return isNaN(date) ? summary.name : date.toLocaleString();
+      }
+
+      function delayText(calibration) {
+        if (!calibration || calibration.video_delay_ms === null)
+          return "not calibrated";
+        return `${Math.round(calibration.video_delay_ms)} ms · ${calibration.confidence}`;
+      }
+
+      function gameText(settings) {
+        if (!settings) return "–";
+        const parts = [
+          settings.motion_controls
+            ? `motion ${settings.motion_sensitivity}`
+            : "no motion",
+          `stick ${settings.stick_sensitivity}`,
+        ];
+        if (settings.invert_x) parts.push("invert x");
+        if (settings.invert_y) parts.push("invert y");
+        return parts.join(" · ");
+      }
+
+      /** An API URL for the open segment. */
+      function api(path, params = {}) {
+        const query = new URLSearchParams({
+          s: info.session,
+          seg: info.segment,
+          ...params,
+        });
+        return `/api/${path}?${query}`;
+      }
+
+      function writeHash() {
+        const hash = `#s=${encodeURIComponent(info.session)}&seg=${encodeURIComponent(info.segment)}&n=${frame}&delay=${delay}`;
+        history.replaceState(null, "", hash);
+      }
+
+      // -------------------------------------------------------- picker
+
+      async function loadSessions() {
+        const data = await (await fetch("/api/sessions")).json();
+        sessions = data.sessions;
+        const select = $("session-select");
+        for (const summary of sessions) {
+          select.add(new Option(summary.name, summary.name));
+        }
+        $("sessions-note").textContent =
+          `${sessions.length} session${sessions.length === 1 ? "" : "s"}`;
+        const body = $("sessions");
+        for (const summary of sessions) {
+          const tr = document.createElement("tr");
+          const level = LEVELS[summary.calibration?.confidence] ?? "";
+          const segments = summary.segments
+            .map(
+              (s) =>
+                `<button type="button" class="mode-toggle" data-seg="${escape(s.file)}">${escape(s.file)}${s.sound ? " ♪" : ""}</button>`,
+            )
+            .join("");
+          tr.innerHTML = `
+            <td>${escape(started(summary))}<br><span class="panel-note">${escape(summary.name)}</span></td>
+            <td>${duration(summary.stopped_at_unix_ms - summary.started_at_unix_ms)}</td>
+            <td><div class="segments">${segments}</div></td>
+            <td>${summary.height}p${Math.round(summary.fps)}${summary.sound ? " · sound" : ""}</td>
+            <td>${summary.controller_reports ?? "–"}</td>
+            <td>${escape(gameText(summary.game_settings))}</td>
+            <td class="level-${level}">${delayText(summary.calibration)}</td>`;
+          tr.onclick = (event) => {
+            const seg = event.target.dataset?.seg;
+            open(summary.name, seg ?? summary.segments[0]?.file);
+          };
+          body.append(tr);
+        }
+        return data.single;
+      }
+
+      /** Open a segment as a new history entry, so Back returns. */
+      function open(session, segment) {
+        location.hash = `s=${encodeURIComponent(session)}&seg=${encodeURIComponent(segment ?? "")}`;
+      }
+
+      function showPicker() {
+        pause();
+        info = null;
+        $("viewer").hidden = true;
+        $("picker").hidden = false;
+        $("chip-position").hidden = true;
+        $("chip-delay").hidden = true;
+        $("session-select").value = "";
+        document.title = "AgentZero Inspector";
+      }
+
+      // -------------------------------------------------------- viewer
+
+      /** Load a segment's info and show it at the hash's frame and delay. */
+      async function showSegment(session, segment, params) {
+        pause();
+        $("picker").hidden = true;
+        $("viewer").hidden = false;
+        $("session-select").value = session;
+        const chip = $("chip-position");
+        chip.hidden = false;
+        chip.textContent = `Loading ${session}…`;
+        const query = new URLSearchParams({ s: session });
+        if (segment) query.set("seg", segment);
+        const response = await fetch(`/api/info?${query}`);
+        if (!response.ok) {
+          chip.textContent = `Cannot open ${session}`;
+          return;
+        }
+        info = await response.json();
+        images = new Map();
+        labelChunks = new Map();
+        delay = params.has("delay")
+          ? parseFloat(params.get("delay")) || 0
+          : info.video_delay_ms;
+        document.title = `${info.session} · AgentZero Inspector`;
+        drawSession();
+        show(parseInt(params.get("n")) || 0);
+      }
+
+      function drawSession() {
+        const summary = info.summary;
+        const segmentSelect = $("segment-select");
+        segmentSelect.replaceChildren(
+          ...summary.segments.map(
+            (s) => new Option(s.file + (s.sound ? " ♪" : ""), s.file),
+          ),
+        );
+        segmentSelect.value = info.segment;
+        segmentSelect.hidden = summary.segments.length < 2;
+
+        const chip = $("chip-delay");
+        chip.hidden = false;
+        chip.dataset.level = LEVELS[info.calibration?.confidence] ?? "off";
+        chip.querySelector(".chip-text").textContent =
+          `delay ${delayText(info.calibration)}`;
+
+        const tile = (label, value, note) =>
+          `<div class="tile"><span class="tile-label">${label}</span><span class="tile-value num">${escape(value)}</span><span class="tile-note">${escape(note)}</span></div>`;
+        const calibration = info.calibration;
+        $("session-tiles").innerHTML = [
+          tile(
+            "Started",
+            new Date(summary.started_at_unix_ms).toLocaleTimeString(),
+            new Date(summary.started_at_unix_ms).toLocaleDateString(),
+          ),
+          tile(
+            "Duration",
+            duration(summary.stopped_at_unix_ms - summary.started_at_unix_ms),
+            `${summary.segments.length} segment(s)`,
+          ),
+          tile(
+            "Video",
+            `${summary.height}p${Math.round(info.fps)}`,
+            `${info.frames} frames · ${summary.sound ? "sound" : "no sound"}`,
+          ),
+          tile(
+            "Calibrated delay",
+            calibration?.video_delay_ms != null
+              ? `${Math.round(calibration.video_delay_ms)} ms`
+              : "–",
+            calibration
+              ? `${calibration.confidence} · spread ${calibration.spread_ms ?? "–"} ms`
+              : "not calibrated",
+          ),
+          tile(
+            "Reports",
+            summary.controller_reports ?? "–",
+            `shift ${info.controller_shift_ms} ms`,
+          ),
+          tile(
+            "Game settings",
+            summary.game_settings
+              ? `${summary.game_settings.motion_sensitivity} / ${summary.game_settings.stick_sensitivity}`
+              : "–",
+            summary.game_settings
+              ? gameText(summary.game_settings)
+              : "not recorded",
+          ),
+        ].join("");
+        $("session-note").textContent =
+          `1 frame = ${(1000 / info.fps).toFixed(1)} ms` +
+          (info.predictions ? " · with predictions" : "");
+        $("pred-note").hidden = !info.predictions;
+      }
+
+      function clamp(n) {
+        return Math.max(0, Math.min(info.frames - 1, n));
+      }
+
+      function frameUrl(n, overlay) {
+        return api("frame", { n, delay, overlay: overlay ? 1 : 0 });
+      }
+
+      /** The frame with actions drawn, loading it once. */
+      function image(n) {
+        if (!images.has(n)) {
+          const img = new Image();
+          img.loaded = new Promise((resolve) => {
+            img.onload = () => resolve(true);
+            img.onerror = () => resolve(false);
+          });
+          img.src = frameUrl(n, true);
+          images.set(n, img);
+        }
+        return images.get(n);
+      }
+
+      /** Request the next frames and forget those far away. */
+      function prefetch(n) {
+        for (let k = n; k < Math.min(info.frames, n + PREFETCH); k++) image(k);
+        for (const k of images.keys()) {
+          if (k < n - 2 * RADIUS || k > n + 2 * PREFETCH) images.delete(k);
+        }
+      }
+
+      /** Labels of frame n as [truth, prediction or undefined]. */
+      async function labels(n) {
+        const chunk = Math.floor(n / LABEL_CHUNK);
+        if (!labelChunks.has(chunk)) {
+          const start = chunk * LABEL_CHUNK;
+          const url = api("labels", {
+            start,
+            stop: start + LABEL_CHUNK,
+            delay,
+          });
+          labelChunks.set(
+            chunk,
+            fetch(url).then((response) => response.json()),
+          );
+        }
+        const data = await labelChunks.get(chunk);
+        const i = n - chunk * LABEL_CHUNK;
+        return [
+          data.truth[i],
+          data.predictions ? data.predictions[i] : undefined,
+        ];
+      }
+
+      function setDelay(value) {
+        delay = value;
+        images = new Map();
+        labelChunks = new Map();
+      }
+
+      function stick(v) {
+        return v ? `${v[0].toFixed(0)}, ${v[1].toFixed(0)}` : "";
+      }
+
+      function gyro(v) {
+        return v ? v.map((x) => x.toFixed(2)).join(", ") : "";
+      }
+
+      function summaryText(label) {
+        if (!label.valid) return "no reports";
+        const buttons = label.buttons.join(" ") || "–";
+        return `${buttons}<br>L ${stick(label.left_stick)}<br>R ${stick(label.right_stick)}<br>g ${gyro(label.gyro_deg)}`;
+      }
+
+      /** Whether truth and prediction differ in one column. */
+      function differs(key, truth, pred) {
+        if (!pred || !truth.valid) return false;
+        const a = truth[key];
+        const b = pred[key];
+        if (b === undefined) return false;
+        if (key === "buttons")
+          return [...a].sort().join() !== [...b].sort().join();
+        if (key === "valid") return a !== b;
+        const tolerance = key === "gyro_deg" ? GYRO_TOLERANCE : STICK_TOLERANCE;
+        return a.some((x, i) => Math.abs(x - b[i]) > tolerance);
+      }
+
+      function cell(key, truth, pred, format) {
+        const td = document.createElement("td");
+        if (differs(key, truth, pred)) td.className = "mismatch";
+        td.innerHTML = format(truth[key]);
+        if (pred !== undefined) {
+          const value = pred ? format(pred[key]) : "–";
+          td.innerHTML += `<div class="pred">${value}</div>`;
+        }
+        return td;
+      }
+
+      function drawScrubber(n) {
+        const percent = info.frames > 1 ? (100 * n) / (info.frames - 1) : 0;
+        $("scrub-fill").style.width = `${percent}%`;
+        $("scrub-thumb").style.left = `${percent}%`;
+      }
+
+      /** Show frame n: picture, position, table; the strip only if paused. */
+      async function show(n) {
+        frame = clamp(n);
+        const shown = frame;
+        const current = info;
+        writeHash();
+        $("chip-position").textContent =
+          `frame ${frame} / ${info.frames - 1} · ${clock(frame / info.fps)}`;
+        $("delay").value = delay;
+        drawScrubber(frame);
+        prefetch(frame);
+        if (!playing) drawStrip();
+
+        const img = image(frame);
+        const rows = await Promise.all(
+          Array.from({ length: 2 * RADIUS + 1 }, (_, i) => frame - RADIUS + i)
+            .filter((k) => k >= 0 && k < info.frames)
+            .map(labels),
+        );
+        const still = () => shown === frame && current === info;
+        if ((await img.loaded) && still()) {
+          context.drawImage(img, 0, 0, canvas.width, canvas.height);
+        }
+        if (still()) drawTable(rows);
+      }
+
+      function drawStrip() {
+        const strip = $("strip");
+        strip.replaceChildren();
+        for (let n = frame - RADIUS; n <= frame + RADIUS; n++) {
+          const figure = document.createElement("figure");
+          if (n >= 0 && n < info.frames) {
+            figure.innerHTML = `<img src="${frameUrl(n, false)}" alt="frame ${n}"><figcaption id="cap-${n}">${n}</figcaption>`;
+            figure.onclick = () => go(n);
+          }
+          if (n === frame) figure.className = "current";
+          strip.append(figure);
+        }
+      }
+
+      function drawTable(rows) {
+        const body = $("rows");
+        body.replaceChildren();
+        for (const [truth, pred] of rows) {
+          const caption = $(`cap-${truth.frame}`);
+          if (caption)
+            caption.innerHTML = `${truth.frame}: ${summaryText(truth)}`;
+          const tr = document.createElement("tr");
+          if (truth.frame === frame) tr.className = "current";
+          tr.onclick = () => go(truth.frame);
+          const number = document.createElement("td");
+          number.textContent = truth.frame;
+          tr.append(
+            number,
+            cell("valid", truth, pred, (v) =>
+              v === undefined ? "" : v ? "yes" : "no",
+            ),
+            cell("buttons", truth, pred, (v) => (v ? v.join(" ") || "–" : "")),
+            cell("left_stick", truth, pred, stick),
+            cell("right_stick", truth, pred, stick),
+            cell("gyro_deg", truth, pred, gyro),
+          );
+          body.append(tr);
+        }
+      }
+
+      /** Jump to frame n, pausing playback. */
+      function go(n) {
+        if (!info) return;
+        pause();
+        show(n);
+      }
+
+      // ------------------------------------------------------ playback
+
+      function play() {
+        if (playing || !info || frame >= info.frames - 1) return;
+        playing = true;
+        $("play").textContent = "❚❚ Pause";
+        const current = info;
+        let due = performance.now();
+        const step = async () => {
+          if (!playing || current !== info) return;
+          if (frame >= info.frames - 1) return toggle();
+          const next = frame + 1;
+          // Wait for the frame rather than skip it: timing stays checkable
+          await image(next).loaded;
+          if (!playing || current !== info) return;
+          show(next);
+          const interval = 1000 / (info.fps * parseFloat($("speed").value));
+          due = Math.max(due + interval, performance.now() - interval);
+          setTimeout(step, Math.max(0, due - performance.now()));
+        };
+        step();
+      }
+
+      function pause() {
+        if (!playing) return;
+        playing = false;
+        $("play").textContent = "▶ Play";
+      }
+
+      function toggle() {
+        if (!playing) return play();
+        pause();
+        show(frame);
+      }
+
+      // ------------------------------------------------------ scrubber
+
+      function setupScrubber() {
+        const scrubber = $("scrubber");
+        const bubble = $("scrub-bubble");
+        let timer = null;
+        let dragging = false;
+        const frameAt = (event) => {
+          const box = scrubber.getBoundingClientRect();
+          const x = (event.clientX - box.left) / box.width;
+          return clamp(
+            Math.round(Math.max(0, Math.min(1, x)) * (info.frames - 1)),
+          );
+        };
+        const preview = (n) => {
+          drawScrubber(n);
+          bubble.hidden = false;
+          bubble.style.left = `${(100 * n) / Math.max(1, info.frames - 1)}%`;
+          bubble.textContent = `${n} · ${clock(n / info.fps)}`;
+        };
+        scrubber.addEventListener("pointerdown", (event) => {
+          if (!info) return;
+          dragging = true;
+          scrubber.setPointerCapture(event.pointerId);
+          pause();
+          preview(frameAt(event));
+        });
+        scrubber.addEventListener("pointermove", (event) => {
+          if (!dragging) return;
+          const n = frameAt(event);
+          preview(n);
+          clearTimeout(timer);
+          timer = setTimeout(() => show(n), SCRUB_DEBOUNCE_MS);
+        });
+        scrubber.addEventListener("pointerup", (event) => {
+          if (!dragging) return;
+          dragging = false;
+          clearTimeout(timer);
+          bubble.hidden = true;
+          show(frameAt(event));
+        });
+      }
+
+      // ------------------------------------------------------- actions
+
+      async function random(active) {
+        if (!info) return;
+        const url = api("random", { delay, active: active ? 1 : 0 });
+        go((await (await fetch(url)).json()).frame);
+      }
+
+      /** Ask for a frame number or a time (12.5s, 1:02.5) and go there. */
+      function goTo() {
+        if (!info) return;
+        const text = prompt("Frame number, or time as 12.5s or 1:02.5");
+        if (!text) return;
+        const value = text.trim();
+        if (/^\d+$/.test(value)) return go(parseInt(value));
+        const parts = value.replace(/s$/, "").split(":").map(parseFloat);
+        if (parts.some(isNaN)) return;
+        const seconds = parts.reduce((total, part) => total * 60 + part, 0);
+        go(Math.round(seconds * info.fps));
+      }
+
+      document.addEventListener("keydown", (event) => {
+        const tag = event.target.tagName;
+        if (!info || tag === "INPUT" || tag === "SELECT") return;
+        if (event.ctrlKey || event.metaKey || event.altKey) return;
+        const step = event.shiftKey ? 10 : 1;
+        if (event.key === " ") toggle();
+        else if (event.key === "ArrowLeft") go(frame - step);
+        else if (event.key === "ArrowRight") go(frame + step);
+        else if (event.key.toLowerCase() === "r") random(!event.shiftKey);
+        else if (event.key.toLowerCase() === "g") goTo();
+        else return;
+        event.preventDefault();
+      });
+
+      $("delay").addEventListener("change", () => {
+        setDelay(parseFloat($("delay").value) || 0);
+        go(frame);
+      });
+      $("play").onclick = toggle;
+      $("random-active").onclick = () => random(true);
+      $("random-any").onclick = () => random(false);
+      $("goto").onclick = goTo;
+      $("session-select").onchange = (event) => {
+        const name = event.target.value;
+        if (!name) location.hash = "";
+        else
+          open(name, sessions.find((s) => s.name === name)?.segments[0]?.file);
+      };
+      $("segment-select").onchange = (event) =>
+        open(info.session, event.target.value);
+
+      /** Show what the hash names: a segment, or the picker. */
+      function route() {
+        const params = new URLSearchParams(location.hash.slice(1));
+        const session = params.get("s");
+        if (!session) return showPicker();
+        const segment = params.get("seg") || null;
+        const same =
+          info &&
+          info.session === session &&
+          (!segment || info.segment === segment);
+        if (!same) return showSegment(session, segment, params);
+        if (params.has("delay")) {
+          const value = parseFloat(params.get("delay")) || 0;
+          if (value !== delay) setDelay(value);
+        }
+        go(parseInt(params.get("n")) || 0);
+      }
+
+      window.addEventListener("hashchange", route);
+      setupScrubber();
+      $("stick-tol").textContent = STICK_TOLERANCE;
+      $("gyro-tol").textContent = GYRO_TOLERANCE;
+      loadSessions().then((single) => {
+        if (single && !location.hash) {
+          const only = sessions[0];
+          history.replaceState(
+            null,
+            "",
+            `#s=${encodeURIComponent(only.name)}&seg=${encodeURIComponent(only.segments[0]?.file ?? "")}`,
+          );
+        }
+        route();
+      });
+    </script>
+  </body>
+</html>
