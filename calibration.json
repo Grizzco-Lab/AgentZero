@@ -201,52 +201,57 @@
     "video_delay_ms": 205.0
   },
   "2026-09-25_14-05-24": {
-    "aiming": {
-      "aiming_s": 8.5,
-      "bursts": 14,
-      "confidence": "low",
-      "interval_ms": [
-        -166.7,
-        383.2
-      ],
-      "r2": 0.0344,
-      "spread_ms": 274.9,
-      "video_delay_ms": 209.9
-    },
-    "confidence": "none",
-    "era": "arrival stamps",
-    "events": {
-      "confidence": "low",
-      "events": 6,
-      "interval_ms": [
-        -72.5,
-        445.7
-      ],
-      "offset_ms": 33.0,
-      "presses": 11,
-      "snr": 7.1,
-      "spread_ms": 259.1,
-      "video_delay_ms": 186.6
-    },
-    "from": [],
-    "method": 5,
-    "setup": {
+    "computed": {
+      "aiming": {
+        "aiming_s": 8.5,
+        "bursts": 14,
+        "confidence": "low",
+        "interval_ms": [
+          -166.7,
+          383.2
+        ],
+        "r2": 0.0344,
+        "spread_ms": 274.9,
+        "video_delay_ms": 209.9
+      },
+      "confidence": "none",
       "era": "arrival stamps",
-      "interval_ms": [
-        145.0,
-        422.9
-      ],
-      "sessions": [
-        "2026-09-25_11-26-22",
-        "2026-09-25_11-52-07",
-        "2026-09-25_11-55-36",
-        "2026-09-25_13-06-16",
-        "2026-09-25_13-47-35"
-      ],
-      "spread_ms": 139.0,
-      "video_delay_ms": 284.0
+      "events": {
+        "confidence": "low",
+        "events": 6,
+        "interval_ms": [
+          -72.5,
+          445.7
+        ],
+        "offset_ms": 33.0,
+        "presses": 11,
+        "snr": 7.1,
+        "spread_ms": 259.1,
+        "video_delay_ms": 186.6
+      },
+      "from": [],
+      "method": 5,
+      "setup": {
+        "era": "arrival stamps",
+        "interval_ms": [
+          145.0,
+          422.9
+        ],
+        "sessions": [
+          "2026-09-25_11-26-22",
+          "2026-09-25_11-52-07",
+          "2026-09-25_11-55-36",
+          "2026-09-25_13-06-16",
+          "2026-09-25_13-47-35"
+        ],
+        "spread_ms": 139.0,
+        "video_delay_ms": 284.0
+      },
+      "source": "setup",
+      "spread_ms": null
     },
-    "source": "setup",
-    "spread_ms": null
+    "era": "arrival stamps",
+    "source": "manual",
+    "video_delay_ms": 200.0
   }
 }

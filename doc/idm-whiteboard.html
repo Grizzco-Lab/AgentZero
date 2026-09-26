@@ -1,0 +1,2073 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AgentZero IDM Whiteboard</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap"
+    />
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0f1216;
+        --panel: #161b21;
+        --inset: #1d232b;
+        --line: #2b333d;
+        --text: #e7eaef;
+        --muted: #9aa5b3;
+        --faint: #6b7686;
+        --video: #4d9bff;
+        --audio: #f0a93a;
+        --time: #2fb5a4;
+        --head: #e46f8e;
+        --video-bg: rgba(77, 155, 255, 0.12);
+        --audio-bg: rgba(240, 169, 58, 0.13);
+        --time-bg: rgba(47, 181, 164, 0.13);
+        --head-bg: rgba(228, 111, 142, 0.13);
+        --sans:
+          "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI",
+          sans-serif;
+        --code-bg: #161b22;
+        --code-line: #30363d;
+        --code-text: #e6edf3;
+        --tk-k: #ff7b72;
+        --tk-f: #d2a8ff;
+        --tk-s: #a5d6ff;
+        --tk-n: #79c0ff;
+        --tk-c: #8b949e;
+        --tk-v: #ffa657;
+        --mono:
+          "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+      }
+      @media (prefers-color-scheme: light) {
+        :root:not([data-theme="dark"]) {
+          color-scheme: light;
+          --bg: #f4f6f8;
+          --panel: #ffffff;
+          --inset: #eef1f5;
+          --line: #d7dde5;
+          --text: #121821;
+          --muted: #536072;
+          --faint: #7a8698;
+          --video: #1f6fe0;
+          --audio: #b86e00;
+          --time: #0f8a7b;
+          --head: #c23d62;
+          --video-bg: rgba(31, 111, 224, 0.09);
+          --audio-bg: rgba(184, 110, 0, 0.1);
+          --time-bg: rgba(15, 138, 123, 0.1);
+          --head-bg: rgba(194, 61, 98, 0.09);
+          --code-bg: #f6f8fa;
+          --code-line: #d0d7de;
+          --code-text: #1f2328;
+          --tk-k: #cf222e;
+          --tk-f: #8250df;
+          --tk-s: #0a3069;
+          --tk-n: #0550ae;
+          --tk-c: #6e7781;
+          --tk-v: #953800;
+        }
+      }
+      :root[data-theme="light"] {
+        color-scheme: light;
+        --bg: #f4f6f8;
+        --panel: #ffffff;
+        --inset: #eef1f5;
+        --line: #d7dde5;
+        --text: #121821;
+        --muted: #536072;
+        --faint: #7a8698;
+        --video: #1f6fe0;
+        --audio: #b86e00;
+        --time: #0f8a7b;
+        --head: #c23d62;
+        --video-bg: rgba(31, 111, 224, 0.09);
+        --audio-bg: rgba(184, 110, 0, 0.1);
+        --time-bg: rgba(15, 138, 123, 0.1);
+        --head-bg: rgba(194, 61, 98, 0.09);
+        --code-bg: #f6f8fa;
+        --code-line: #d0d7de;
+        --code-text: #1f2328;
+        --tk-k: #cf222e;
+        --tk-f: #8250df;
+        --tk-s: #0a3069;
+        --tk-n: #0550ae;
+        --tk-c: #6e7781;
+        --tk-v: #953800;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font: 15px/1.6 var(--sans);
+      }
+      .page {
+        max-width: 980px;
+        margin: 0 auto;
+        padding-inline: 20px;
+        padding-block: 36px 72px;
+        display: grid;
+        gap: 40px;
+      }
+      h1,
+      h2,
+      h3 {
+        text-wrap: balance;
+        line-height: 1.2;
+        margin: 0;
+      }
+      h1 {
+        font-size: clamp(28px, 4.2vw, 40px);
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+      h2 {
+        font-size: 22px;
+        font-weight: 650;
+        letter-spacing: -0.01em;
+      }
+      h3 {
+        font-size: 15px;
+        font-weight: 650;
+      }
+      p {
+        margin: 0;
+        max-width: 68ch;
+      }
+      .lede {
+        color: var(--muted);
+        font-size: 17px;
+      }
+      .eyebrow {
+        font: 600 11.5px/1 var(--mono);
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        color: var(--faint);
+      }
+      section {
+        display: grid;
+        gap: 16px;
+      }
+      code,
+      .mono {
+        font-family: var(--mono);
+        font-size: 0.9em;
+      }
+      code {
+        background: var(--inset);
+        padding: 1px 5px;
+        border-radius: 4px;
+      }
+      .board {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 18px;
+        overflow-x: auto;
+      }
+      .board svg {
+        display: block;
+        min-width: 880px;
+        width: 100%;
+        height: auto;
+      }
+      svg text {
+        font-family: var(--mono);
+        fill: var(--text);
+      }
+      .t-muted {
+        fill: var(--muted);
+      }
+      .t-faint {
+        fill: var(--faint);
+      }
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 18px;
+        font: 12.5px var(--mono);
+        color: var(--muted);
+      }
+      .legend span::before {
+        content: "";
+        display: inline-block;
+        width: 10px;
+        height: 10px;
+        border-radius: 3px;
+        margin-right: 6px;
+        vertical-align: -1px;
+        background: var(--c);
+      }
+      .cards {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+        gap: 14px;
+      }
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 16px;
+        display: grid;
+        gap: 8px;
+        align-content: start;
+      }
+      .card .tag {
+        font: 600 11px/1 var(--mono);
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--c);
+      }
+      .card p {
+        color: var(--muted);
+        font-size: 14px;
+      }
+      .card .shape {
+        font: 12.5px var(--mono);
+        color: var(--text);
+        background: var(--inset);
+        border-radius: 6px;
+        padding: 6px 8px;
+      }
+      .table-wrap {
+        overflow-x: auto;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--panel);
+      }
+      table {
+        border-collapse: collapse;
+        width: 100%;
+        min-width: 640px;
+        font-size: 14px;
+      }
+      th,
+      td {
+        text-align: left;
+        padding: 10px 14px;
+        border-bottom: 1px solid var(--line);
+        vertical-align: top;
+      }
+      th {
+        font: 600 11.5px var(--mono);
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--faint);
+      }
+      tr:last-child td {
+        border-bottom: 0;
+      }
+      td.num {
+        font-family: var(--mono);
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+      }
+      .calc {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+        gap: 18px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 18px;
+      }
+      .controls {
+        display: grid;
+        gap: 16px;
+        align-content: start;
+      }
+      .control {
+        display: grid;
+        gap: 6px;
+      }
+      .control label {
+        display: flex;
+        justify-content: space-between;
+        font-size: 13.5px;
+        color: var(--muted);
+      }
+      .control output {
+        font: 600 13.5px var(--mono);
+        color: var(--text);
+      }
+      input[type="range"] {
+        width: 100%;
+        accent-color: var(--time);
+      }
+      .seg {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .seg button {
+        font: 500 13px var(--sans);
+        color: var(--muted);
+        background: var(--inset);
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        padding: 5px 12px;
+        cursor: pointer;
+      }
+      .seg button[aria-pressed="true"] {
+        color: var(--text);
+        border-color: var(--time);
+        background: var(--time-bg);
+      }
+      .seg button:focus-visible,
+      input:focus-visible {
+        outline: 2px solid var(--time);
+        outline-offset: 2px;
+      }
+      .results {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+      }
+      .result {
+        background: var(--inset);
+        border-radius: 8px;
+        padding: 10px 12px;
+        display: grid;
+        gap: 2px;
+      }
+      .result .k {
+        font-size: 12.5px;
+        color: var(--muted);
+      }
+      .result .v {
+        font: 600 18px var(--mono);
+        font-variant-numeric: tabular-nums;
+      }
+      .result .n {
+        font-size: 12px;
+        color: var(--faint);
+      }
+      .result.bad .v {
+        color: var(--head);
+      }
+      .result.ok .v {
+        color: var(--time);
+      }
+      .verdict {
+        grid-column: 1 / -1;
+        font-size: 14px;
+        color: var(--muted);
+        border-left: 3px solid var(--c, var(--time));
+        padding: 2px 0 2px 12px;
+      }
+      .note {
+        font-size: 13px;
+        color: var(--faint);
+      }
+      .components {
+        display: grid;
+        gap: 14px;
+      }
+      .component {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 14px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 16px;
+      }
+      .component-text {
+        display: grid;
+        gap: 8px;
+        align-content: start;
+      }
+      .component-text .tag {
+        font: 600 11px/1 var(--mono);
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--c);
+      }
+      .component-text p {
+        color: var(--muted);
+        font-size: 14px;
+        max-width: 78ch;
+      }
+      .component-text .shape {
+        font: 12.5px var(--mono);
+        background: var(--inset);
+        border-radius: 6px;
+        padding: 6px 8px;
+      }
+      .component-code {
+        display: grid;
+        gap: 10px;
+        align-content: start;
+        min-width: 0;
+      }
+      .code-single {
+        max-width: 100%;
+      }
+      @media (max-width: 820px) {
+        .component {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
+      .code-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+        gap: 14px;
+      }
+      @media (max-width: 480px) {
+        .code-grid {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
+      figure.code {
+        margin: 0;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        overflow: hidden;
+        display: grid;
+      }
+      figure.code figcaption {
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 10px 14px;
+        border-bottom: 1px solid var(--line);
+        font-size: 13.5px;
+        font-weight: 600;
+      }
+      figure.code figcaption span {
+        font: 600 11px var(--mono);
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--c);
+        align-self: center;
+      }
+      pre code {
+        padding: 0;
+        background: none;
+        border-radius: 0;
+        font-size: inherit;
+      }
+      figure.code pre {
+        margin: 0;
+        padding: 12px 14px;
+        overflow-x: auto;
+        font: 12.5px/1.55 var(--mono);
+        color: var(--code-text);
+        background: var(--code-bg);
+      }
+      figure.code {
+        border-color: var(--code-line);
+      }
+      .tk-k {
+        color: var(--tk-k);
+      }
+      .tk-f {
+        color: var(--tk-f);
+      }
+      .tk-s {
+        color: var(--tk-s);
+      }
+      .tk-n {
+        color: var(--tk-n);
+      }
+      .tk-c {
+        color: var(--tk-c);
+      }
+      .tk-v {
+        color: var(--tk-v);
+      }
+      .cm {
+        color: var(--faint);
+      }
+      ul.plain {
+        margin: 0;
+        padding-left: 18px;
+        display: grid;
+        gap: 6px;
+        max-width: 70ch;
+      }
+      @media (max-width: 720px) {
+        .calc {
+          grid-template-columns: 1fr;
+        }
+      }
+      @media (max-width: 420px) {
+        .results {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="page">
+      <header style="display: grid; gap: 12px">
+        <span class="eyebrow">AgentZero · inverse dynamics model · v1</span>
+        <h1>AgentZero IDM Whiteboard</h1>
+        <p class="lede">
+          The IDM watches a stretch of Salmon Run footage and says what the
+          controller was doing at every frame. It is allowed to look at the
+          future: a ZR press only becomes visible 200–400 ms later, so the
+          evidence for frame <i>t</i> sits mostly in frames <i>t</i>+6 to
+          <i>t</i>+20. This page explains the v1 network, layer by layer (and
+          what changed from v0), and what it would cost to let it see a full
+          minute.
+        </p>
+      </header>
+
+      <section aria-labelledby="h-arch">
+        <span class="eyebrow">1 · the network</span>
+        <h2 id="h-arch">From 64 frames to 64 controller states</h2>
+        <div class="legend">
+          <span style="--c: var(--video)">video path (and cell motion)</span>
+          <span style="--c: var(--audio)">sound path (optional)</span>
+          <span style="--c: var(--time)">time model</span>
+          <span style="--c: var(--head)">outputs</span>
+        </div>
+        <div class="board">
+          <svg
+            viewBox="0 44 960 516"
+            role="img"
+            aria-label="IDM v1 architecture diagram"
+          >
+            <defs>
+              <marker
+                id="arrow"
+                viewBox="0 0 10 10"
+                refX="9"
+                refY="5"
+                markerWidth="7"
+                markerHeight="7"
+                orient="auto-start-reverse"
+              >
+                <path d="M0 0 L10 5 L0 10 z" fill="var(--muted)" />
+              </marker>
+            </defs>
+
+            <!-- input clip: stacked frames -->
+            <g>
+              <rect
+                x="30"
+                y="60"
+                width="130"
+                height="74"
+                rx="4"
+                fill="var(--inset)"
+                stroke="var(--line)"
+              />
+              <rect
+                x="24"
+                y="66"
+                width="130"
+                height="74"
+                rx="4"
+                fill="var(--inset)"
+                stroke="var(--line)"
+              />
+              <rect
+                x="18"
+                y="72"
+                width="130"
+                height="74"
+                rx="4"
+                fill="var(--video-bg)"
+                stroke="var(--video)"
+              />
+              <text
+                x="83"
+                y="106"
+                text-anchor="middle"
+                font-size="12"
+                font-weight="600"
+              >
+                64 frames
+              </text>
+              <text
+                x="83"
+                y="124"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                640×360 RGB
+              </text>
+              <text x="18" y="168" font-size="11" class="t-faint">
+                [64, 3, 360, 640]
+              </text>
+              <text x="18" y="184" font-size="11" class="t-faint">
+                ≈2.1 s at 30 fps
+              </text>
+            </g>
+
+            <!-- stem -->
+            <g>
+              <rect
+                x="200"
+                y="62"
+                width="150"
+                height="92"
+                rx="8"
+                fill="var(--video-bg)"
+                stroke="var(--video)"
+              />
+              <text
+                x="275"
+                y="88"
+                text-anchor="middle"
+                font-size="12.5"
+                font-weight="600"
+              >
+                Conv3d stem
+              </text>
+              <text
+                x="275"
+                y="106"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                RGB + frame diffs
+              </text>
+              <text
+                x="275"
+                y="122"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                5×7×7, sees t−2 … t+2
+              </text>
+              <text
+                x="275"
+                y="140"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                starts as a time diff
+              </text>
+            </g>
+
+            <!-- resnet -->
+            <g>
+              <rect
+                x="390"
+                y="62"
+                width="170"
+                height="92"
+                rx="8"
+                fill="var(--video-bg)"
+                stroke="var(--video)"
+              />
+              <text
+                x="475"
+                y="88"
+                text-anchor="middle"
+                font-size="12.5"
+                font-weight="600"
+              >
+                ResNet-18 stages 1–4
+              </text>
+              <text
+                x="475"
+                y="106"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                per frame, ImageNet init
+              </text>
+              <text
+                x="475"
+                y="122"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                → 512 × 12 × 20
+              </text>
+              <text
+                x="475"
+                y="140"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                what is where
+              </text>
+            </g>
+
+            <!-- attention pool -->
+            <g>
+              <rect
+                x="600"
+                y="62"
+                width="150"
+                height="92"
+                rx="8"
+                fill="var(--video-bg)"
+                stroke="var(--video)"
+              />
+              <text
+                x="675"
+                y="88"
+                text-anchor="middle"
+                font-size="12.5"
+                font-weight="600"
+              >
+                Grid pool
+              </text>
+              <text
+                x="675"
+                y="106"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                3×5 cells × 64
+              </text>
+              <text
+                x="675"
+                y="122"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                → 960 numbers
+              </text>
+              <text
+                x="675"
+                y="140"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                → 512-d per frame
+              </text>
+            </g>
+
+            <line
+              x1="150"
+              y1="108"
+              x2="196"
+              y2="108"
+              stroke="var(--muted)"
+              stroke-width="1.5"
+              marker-end="url(#arrow)"
+            />
+            <line
+              x1="350"
+              y1="108"
+              x2="386"
+              y2="108"
+              stroke="var(--muted)"
+              stroke-width="1.5"
+              marker-end="url(#arrow)"
+            />
+            <line
+              x1="560"
+              y1="108"
+              x2="596"
+              y2="108"
+              stroke="var(--muted)"
+              stroke-width="1.5"
+              marker-end="url(#arrow)"
+            />
+
+            <!-- sound path -->
+            <g>
+              <rect
+                x="18"
+                y="246"
+                width="130"
+                height="64"
+                rx="4"
+                fill="var(--audio-bg)"
+                stroke="var(--audio)"
+              />
+              <text
+                x="83"
+                y="272"
+                text-anchor="middle"
+                font-size="12"
+                font-weight="600"
+              >
+                sound track
+              </text>
+              <text
+                x="83"
+                y="290"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                48 kHz stereo
+              </text>
+              <rect
+                x="200"
+                y="238"
+                width="150"
+                height="80"
+                rx="8"
+                fill="var(--audio-bg)"
+                stroke="var(--audio)"
+              />
+              <text
+                x="275"
+                y="262"
+                text-anchor="middle"
+                font-size="12.5"
+                font-weight="600"
+              >
+                log-mel
+              </text>
+              <text
+                x="275"
+                y="280"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                64 bands · 10 ms hop
+              </text>
+              <text
+                x="275"
+                y="298"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                4 columns per frame
+              </text>
+              <rect
+                x="390"
+                y="238"
+                width="170"
+                height="80"
+                rx="8"
+                fill="var(--audio-bg)"
+                stroke="var(--audio)"
+              />
+              <text
+                x="475"
+                y="262"
+                text-anchor="middle"
+                font-size="12.5"
+                font-weight="600"
+              >
+                small MLP
+              </text>
+              <text
+                x="475"
+                y="280"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                64×4 → 512-d
+              </text>
+              <text
+                x="475"
+                y="298"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                or "no sound" vector
+              </text>
+              <line
+                x1="148"
+                y1="278"
+                x2="196"
+                y2="278"
+                stroke="var(--muted)"
+                stroke-width="1.5"
+                marker-end="url(#arrow)"
+              />
+              <line
+                x1="350"
+                y1="278"
+                x2="386"
+                y2="278"
+                stroke="var(--muted)"
+                stroke-width="1.5"
+                marker-end="url(#arrow)"
+              />
+            </g>
+
+            <!-- cell motion path -->
+            <g>
+              <rect
+                x="200"
+                y="178"
+                width="360"
+                height="50"
+                rx="8"
+                fill="var(--video-bg)"
+                stroke="var(--video)"
+                stroke-dasharray="4 3"
+              />
+              <text
+                x="380"
+                y="198"
+                text-anchor="middle"
+                font-size="12.5"
+                font-weight="600"
+              >
+                Cell motion → MLP
+              </text>
+              <text
+                x="380"
+                y="216"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                phase correlation vs frame t−1, 4×4 cells → 512-d
+              </text>
+              <path
+                d="M150 140 L175 140 L175 203 L196 203"
+                fill="none"
+                stroke="var(--muted)"
+                stroke-width="1.5"
+                marker-end="url(#arrow)"
+              />
+              <line
+                x1="560"
+                y1="203"
+                x2="657"
+                y2="203"
+                stroke="var(--video)"
+                stroke-width="1.5"
+                marker-end="url(#arrow)"
+              />
+            </g>
+
+            <!-- sum node -->
+            <g>
+              <circle
+                cx="675"
+                cy="210"
+                r="17"
+                fill="var(--panel)"
+                stroke="var(--text)"
+              />
+              <text
+                x="675"
+                y="215"
+                text-anchor="middle"
+                font-size="16"
+                font-weight="600"
+              >
+                +
+              </text>
+              <line
+                x1="675"
+                y1="154"
+                x2="675"
+                y2="190"
+                stroke="var(--muted)"
+                stroke-width="1.5"
+                marker-end="url(#arrow)"
+              />
+              <path
+                d="M560 278 L580 278 L580 218 L657 218"
+                fill="none"
+                stroke="var(--audio)"
+                stroke-width="1.5"
+                marker-end="url(#arrow)"
+              />
+              <text x="705" y="200" font-size="11" class="t-muted">
+                + position t
+              </text>
+              <text x="705" y="216" font-size="11" class="t-faint">
+                64 tokens × 512
+              </text>
+            </g>
+
+            <!-- transformer -->
+            <g>
+              <rect
+                x="600"
+                y="258"
+                width="150"
+                height="150"
+                rx="8"
+                fill="var(--time-bg)"
+                stroke="var(--time)"
+              />
+              <text
+                x="675"
+                y="284"
+                text-anchor="middle"
+                font-size="12.5"
+                font-weight="600"
+              >
+                Transformer ×4
+              </text>
+              <text
+                x="675"
+                y="304"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                bidirectional
+              </text>
+              <text
+                x="675"
+                y="320"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                8 heads · d 512
+              </text>
+              <g stroke="var(--time)" stroke-width="1" opacity="0.8">
+                <line x1="624" y1="366" x2="726" y2="344" />
+                <line x1="624" y1="344" x2="726" y2="366" />
+                <line x1="624" y1="344" x2="726" y2="344" />
+                <line x1="624" y1="366" x2="726" y2="366" />
+              </g>
+              <circle cx="624" cy="344" r="4" fill="var(--time)" />
+              <circle cx="624" cy="366" r="4" fill="var(--time)" />
+              <circle cx="726" cy="344" r="4" fill="var(--time)" />
+              <circle cx="726" cy="366" r="4" fill="var(--time)" />
+              <text
+                x="675"
+                y="396"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                attends to all 64
+              </text>
+              <line
+                x1="675"
+                y1="227"
+                x2="675"
+                y2="254"
+                stroke="var(--muted)"
+                stroke-width="1.5"
+                marker-end="url(#arrow)"
+              />
+            </g>
+
+            <!-- heads -->
+            <g>
+              <line
+                x1="750"
+                y1="333"
+                x2="786"
+                y2="333"
+                stroke="var(--muted)"
+                stroke-width="1.5"
+                marker-end="url(#arrow)"
+              />
+              <rect
+                x="790"
+                y="244"
+                width="152"
+                height="54"
+                rx="8"
+                fill="var(--head-bg)"
+                stroke="var(--head)"
+              />
+              <text
+                x="866"
+                y="266"
+                text-anchor="middle"
+                font-size="12"
+                font-weight="600"
+              >
+                buttons
+              </text>
+              <text
+                x="866"
+                y="284"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                22 on/off
+              </text>
+              <rect
+                x="790"
+                y="306"
+                width="152"
+                height="54"
+                rx="8"
+                fill="var(--head-bg)"
+                stroke="var(--head)"
+              />
+              <text
+                x="866"
+                y="328"
+                text-anchor="middle"
+                font-size="12"
+                font-weight="600"
+              >
+                sticks
+              </text>
+              <text
+                x="866"
+                y="346"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                4 axes × 11 bins
+              </text>
+              <rect
+                x="790"
+                y="368"
+                width="152"
+                height="54"
+                rx="8"
+                fill="var(--head-bg)"
+                stroke="var(--head)"
+              />
+              <text
+                x="866"
+                y="390"
+                text-anchor="middle"
+                font-size="12"
+                font-weight="600"
+              >
+                gyro
+              </text>
+              <text
+                x="866"
+                y="408"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                3 axes × 21 bins
+              </text>
+              <text x="790" y="446" font-size="11" class="t-faint">
+                for each of the 64 frames
+              </text>
+            </g>
+
+            <!-- time strip: why look ahead -->
+            <g transform="translate(18 470)">
+              <text x="0" y="0" font-size="11.5" font-weight="600">
+                Why the window looks ahead
+              </text>
+              <g transform="translate(0 16)">
+                <rect
+                  x="0"
+                  y="0"
+                  width="560"
+                  height="26"
+                  rx="4"
+                  fill="var(--inset)"
+                  stroke="var(--line)"
+                />
+                <rect x="274" y="0" width="12" height="26" fill="var(--head)" />
+                <rect
+                  x="358"
+                  y="0"
+                  width="112"
+                  height="26"
+                  fill="var(--video-bg)"
+                  stroke="var(--video)"
+                />
+                <text
+                  x="280"
+                  y="44"
+                  text-anchor="middle"
+                  font-size="11"
+                  class="t-muted"
+                >
+                  press at t
+                </text>
+                <text
+                  x="414"
+                  y="44"
+                  text-anchor="middle"
+                  font-size="11"
+                  class="t-muted"
+                >
+                  shows up t+6 … t+14
+                </text>
+                <text x="0" y="44" font-size="11" class="t-faint">t−32</text>
+                <text
+                  x="560"
+                  y="44"
+                  text-anchor="end"
+                  font-size="11"
+                  class="t-faint"
+                >
+                  t+31
+                </text>
+              </g>
+              <text x="600" y="30" font-size="11" class="t-muted">
+                calibrated delays: 200–410 ms
+              </text>
+              <text x="600" y="46" font-size="11" class="t-muted">
+                = 6–12 frames at 30 fps
+              </text>
+            </g>
+          </svg>
+        </div>
+        <p class="note">
+          About 12 million parameters in the frame encoder (ResNet-18, grid
+          pooling and projection) and about 13 million in the cell-motion MLP,
+          the time model and the heads. Shapes are per clip; training uses 4
+          clips at a time.
+        </p>
+      </section>
+
+      <section aria-labelledby="h-why">
+        <span class="eyebrow">2 · why each part is shaped like this</span>
+        <h2 id="h-why">What each layer is for</h2>
+        <div class="components">
+          <article class="component" style="--c: var(--video)">
+            <div class="component-text">
+              <span class="tag">Conv3d stem</span>
+              <h3>Motion first</h3>
+              <p>
+                Aiming shows up as the whole picture sliding, a jump as it
+                rising. Both are about change between frames, so the very first
+                layer looks at five frames at once. It starts as ResNet-18's
+                pretrained 7×7 filter copied over the five time steps (an I3D
+                "inflation"), so it begins as a good still-image filter. In v0
+                that start was symmetric in time and stayed so (after 1750 steps
+                only 5% of its weights told forward from backward), so it could
+                not see which way the picture moved. v1 gives it the difference
+                to the previous frame as three more input channels, starts it
+                with a time-difference component on top of the inflated filter,
+                and lets it learn at the full learning rate instead of the
+                pretrained layers' lower one.
+              </p>
+              <span class="shape">[6, 64, 360, 640] → [64, 64, 180, 320]</span>
+            </div>
+            <div class="component-code">
+              <figure class="code" style="--c: var(--video)">
+                <figcaption>
+                  Inflate the pretrained 2D filter into time, plus frame
+                  differences <span>Stem</span>
+                </figcaption>
+                <pre><code>resnet = torchvision.models.<span class="tk-f">resnet18</span>(weights=ResNet18_Weights.IMAGENET1K_V1)
+w = resnet.conv1.weight                              <span class="tk-c"># [64, 3, 7, 7]</span>
+stem = nn.<span class="tk-f">Conv3d</span>(<span class="tk-n">3</span> + <span class="tk-n">3</span>, <span class="tk-n">64</span>, kernel_size=(<span class="tk-n">5</span>, <span class="tk-n">7</span>, <span class="tk-n">7</span>), stride=(<span class="tk-n">1</span>, <span class="tk-n">2</span>, <span class="tk-n">2</span>),
+                 padding=(<span class="tk-n">2</span>, <span class="tk-n">3</span>, <span class="tk-n">3</span>), bias=<span class="tk-k">False</span>)      <span class="tk-c"># RGB + frame differences</span>
+c = torch.<span class="tk-f">linspace</span>(-<span class="tk-n">1</span>, <span class="tk-n">1</span>, <span class="tk-n">5</span>).<span class="tk-f">view</span>(<span class="tk-n">1</span>, <span class="tk-n">1</span>, <span class="tk-n">5</span>, <span class="tk-n">1</span>, <span class="tk-n">1</span>)     <span class="tk-c"># taps t-2 .. t+2</span>
+<span class="tk-k">with</span> torch.<span class="tk-f">no_grad</span>():
+    <span class="tk-c"># I3D inflation (w / 5 per tap: a still picture looks as before) plus a</span>
+    <span class="tk-c"># time difference of the same filter (0 on a still picture)</span>
+    stem.weight[:, :<span class="tk-n">3</span>] = w.<span class="tk-f">unsqueeze</span>(<span class="tk-n">2</span>) / <span class="tk-n">5</span> + <span class="tk-n">0.2</span> * c * w.<span class="tk-f">unsqueeze</span>(<span class="tk-n">2</span>)
+    stem.weight[:, <span class="tk-n">3</span>:, <span class="tk-n">2</span>] = <span class="tk-n">0.5</span> * w                  <span class="tk-c"># differences: middle tap</span>
+diff = torch.<span class="tk-f">zeros_like</span>(x)
+diff[:, :, <span class="tk-n">1</span>:] = (x[:, :, <span class="tk-n">1</span>:] - x[:, :, :-<span class="tk-n">1</span>]) * <span class="tk-n">4.0</span>  <span class="tk-c"># x: [B, 3, T, H, W] in 0..1</span>
+x = <span class="tk-f">stem</span>(torch.<span class="tk-f">cat</span>([(x - mean) / std, diff], <span class="tk-n">1</span>))     <span class="tk-c"># -&gt; [B, 64, T, 180, 320]</span>
+<span class="tk-c"># the stem learns at 3e-4 like the new parts, the ResNet stages at 1e-4</span></code></pre>
+              </figure>
+            </div>
+          </article>
+          <article class="component" style="--c: var(--video)">
+            <div class="component-text">
+              <span class="tag">ResNet-18</span>
+              <h3>What is where</h3>
+              <p>
+                Four stages shrink each frame to a 12×20 grid of 512 features:
+                ink, walls, the crosshair, Salmonids, the HUD. ImageNet weights
+                give it edges and textures for free, which matters with minutes
+                of data. It is run per frame, so its cost grows with the number
+                of frames.
+              </p>
+              <span class="shape">per frame → [512, 12, 20]</span>
+            </div>
+            <div class="component-code">
+              <figure class="code" style="--c: var(--video)">
+                <figcaption>
+                  ResNet-18 on every frame <span>Encoder</span>
+                </figcaption>
+                <pre><code>x = x.<span class="tk-f">transpose</span>(<span class="tk-n">1</span>, <span class="tk-n">2</span>).<span class="tk-f">flatten</span>(<span class="tk-n">0</span>, <span class="tk-n">1</span>)  <span class="tk-c"># [B*T, 64, 180, 320]</span>
+<span class="tk-v">self</span>.stages = nn.<span class="tk-f">ModuleList</span>([
+    nn.<span class="tk-f">Sequential</span>(resnet.bn1, resnet.relu, resnet.maxpool, resnet.layer1),
+    resnet.layer2, resnet.layer3, resnet.layer4])  <span class="tk-c"># BatchNorm frozen in eval</span>
+
+<span class="tk-k">def</span> <span class="tk-f">trunk</span>(<span class="tk-v">self</span>, x):                  <span class="tk-c"># the per-frame part</span>
+    <span class="tk-k">for</span> stage <span class="tk-k">in</span> <span class="tk-v">self</span>.stages:
+        x = <span class="tk-f">stage</span>(x)                 <span class="tk-c"># -&gt; [N, 512, 12, 20]</span>
+    <span class="tk-k">return</span> <span class="tk-v">self</span>.<span class="tk-f">pool</span>(x)              <span class="tk-c"># -&gt; [N, 960], next card</span>
+
+<span class="tk-c"># 32 frames at a time, recomputed in the backward pass (memory for compute)</span>
+pooled = [<span class="tk-f">checkpoint</span>(<span class="tk-v">self</span>.trunk, chunk, use_reentrant=<span class="tk-k">False</span>)
+          <span class="tk-k">for</span> chunk <span class="tk-k">in</span> x.<span class="tk-f">split</span>(<span class="tk-n">32</span>)]</code></pre>
+              </figure>
+            </div>
+          </article>
+          <article class="component" style="--c: var(--video)">
+            <div class="component-text">
+              <span class="tag">Grid pool</span>
+              <h3>Keep where things are</h3>
+              <p>
+                v0 let a learned query weigh the 240 cells and kept one 512-d
+                summary per frame: good for "is the character a squid", but it
+                threw away where things were, so two neighbouring frames could
+                not be compared to see the view slide. v1 averages the 12×20 map
+                into a 3×5 grid, keeps 64 learned channels per cell and projects
+                the 960 numbers to the frame's 512-d token. Still one token per
+                frame, so the time model stays cheap.
+              </p>
+              <span class="shape">[512, 12, 20] → [15 × 64] → [512]</span>
+            </div>
+            <div class="component-code">
+              <figure class="code" style="--c: var(--video)">
+                <figcaption>
+                  A coarse grid instead of one summary
+                  <span>Grid pool</span>
+                </figcaption>
+                <pre><code><span class="tk-k">class</span> <span class="tk-f">GridPool</span>(nn.Module):           <span class="tk-c"># FrameEncoder.pool</span>
+    <span class="tk-v">self</span>.cells = nn.<span class="tk-f">AdaptiveAvgPool2d</span>((<span class="tk-n">3</span>, <span class="tk-n">5</span>))    <span class="tk-c"># 4 x 4 cells of the 12 x 20 map</span>
+    <span class="tk-v">self</span>.reduce = nn.<span class="tk-f">Conv2d</span>(<span class="tk-n">512</span>, <span class="tk-n">64</span>, <span class="tk-n">1</span>)          <span class="tk-c"># 64 learned channels per cell</span>
+    <span class="tk-v">self</span>.norm = nn.<span class="tk-f">LayerNorm</span>(<span class="tk-n">3</span> * <span class="tk-n">5</span> * <span class="tk-n">64</span>)
+
+    <span class="tk-k">def</span> <span class="tk-f">forward</span>(<span class="tk-v">self</span>, x):                        <span class="tk-c"># [N, 512, 12, 20]</span>
+        <span class="tk-k">return</span> <span class="tk-v">self</span>.<span class="tk-f">norm</span>(<span class="tk-v">self</span>.<span class="tk-f">reduce</span>(<span class="tk-v">self</span>.<span class="tk-f">cells</span>(x)).<span class="tk-f">flatten</span>(<span class="tk-n">1</span>))  <span class="tk-c"># [N, 960]</span>
+
+tokens = <span class="tk-v">self</span>.<span class="tk-f">project</span>(torch.<span class="tk-f">cat</span>(pooled)).<span class="tk-f">view</span>(B, T, <span class="tk-n">512</span>)  <span class="tk-c"># nn.Linear(960, 512)</span></code></pre>
+              </figure>
+            </div>
+          </article>
+          <article class="component" style="--c: var(--video)">
+            <div class="component-text">
+              <span class="tag">Cell motion</span>
+              <h3>How far the view slid</h3>
+              <p>
+                A gyro turn moves the picture by less than a pixel per frame at
+                640 wide, below what the ResNet's 32-pixel cells resolve. So
+                each frame also gets a plain measurement: phase correlation with
+                the previous frame in each cell of a 4×4 grid, the same method
+                the delay calibration uses. It has no weights and costs almost
+                nothing on the GPU; a small MLP turns the 32 numbers into a
+                512-d vector added to the frame's token. A linear fit on these
+                numbers alone predicts the held-out pitch and yaw at r ≈ 0.59,
+                against 0.03–0.16 for v0's frame features.
+              </p>
+              <span class="shape"
+                >2 frames → [4 × 4 × (dx, dy)] → [512], added</span
+              >
+            </div>
+            <div class="component-code">
+              <figure class="code" style="--c: var(--video)">
+                <figcaption>
+                  Phase correlation per cell, frame t against t−1
+                  <span>Cell motion</span>
+                </figcaption>
+                <pre><code>grey = frames.<span class="tk-f">float</span>().<span class="tk-f">mean</span>(<span class="tk-n">2</span>)                        <span class="tk-c"># [B, T, 360, 640]</span>
+cells = grey.<span class="tk-f">view</span>(B, T, <span class="tk-n">4</span>, <span class="tk-n">90</span>, <span class="tk-n">4</span>, <span class="tk-n">160</span>).<span class="tk-f">transpose</span>(<span class="tk-n">3</span>, <span class="tk-n">4</span>) * hann  <span class="tk-c"># 90 x 160 each</span>
+spectra = torch.fft.<span class="tk-f">rfft2</span>(cells)
+cross = spectra[:, <span class="tk-n">1</span>:] * spectra[:, :-<span class="tk-n">1</span>].<span class="tk-f">conj</span>()          <span class="tk-c"># frame t against t-1</span>
+corr = torch.fft.<span class="tk-f">irfft2</span>(cross / (cross.<span class="tk-f">abs</span>() + <span class="tk-n">1e-9</span>), s=(<span class="tk-n">90</span>, <span class="tk-n">160</span>))
+y, x = <span class="tk-f">unravel</span>(corr.<span class="tk-f">flatten</span>(-<span class="tk-n">2</span>).<span class="tk-f">argmax</span>(-<span class="tk-n">1</span>))              <span class="tk-c"># peak = the shift</span>
+shift = <span class="tk-f">wrap</span>(x, y) + <span class="tk-f">parabola_refine</span>(corr, x, y)         <span class="tk-c"># sub-pixel, [B, T-1, 32]</span>
+motion = torch.<span class="tk-f">cat</span>([<span class="tk-f">zeros</span>(B, <span class="tk-n">1</span>, <span class="tk-n">32</span>), shift.<span class="tk-f">clamp</span>(-<span class="tk-n">20</span>, <span class="tk-n">20</span>)], <span class="tk-n">1</span>)  <span class="tk-c"># no gradient</span>
+
+<span class="tk-v">self</span>.flow = <span class="tk-f">FlowEncoder</span>(...)         <span class="tk-c"># IDM.flow: CellMotion, then</span>
+<span class="tk-v">self</span>.mlp = nn.<span class="tk-f">Sequential</span>(nn.<span class="tk-f">Linear</span>(<span class="tk-n">32</span>, <span class="tk-n">512</span>), nn.<span class="tk-f">GELU</span>(), nn.<span class="tk-f">Linear</span>(<span class="tk-n">512</span>, <span class="tk-n">512</span>))
+tokens = tokens + <span class="tk-v">self</span>.<span class="tk-f">mlp</span>(motion / <span class="tk-n">5</span>)                   <span class="tk-c"># [B, T, 512]</span></code></pre>
+              </figure>
+            </div>
+          </article>
+          <article class="component" style="--c: var(--audio)">
+            <div class="component-text">
+              <span class="tag">Sound</span>
+              <h3>Same space, added</h3>
+              <p>
+                Each frame's 33 ms of sound becomes a small mel spectrogram (64
+                pitch bands × 4 time steps), and an MLP turns it into a 512-d
+                vector that is added to that frame's video vector. After the
+                addition, one token carries both; the transformer learns what a
+                jump sound or a shot sound means for the controller. When a
+                session has no sound, a learned "no sound" vector is added
+                instead, and 20% of training clips get it on purpose so the
+                model never depends on sound.
+              </p>
+              <span class="shape">[64, 4] → [512], added</span>
+            </div>
+            <div class="component-code">
+              <figure class="code" style="--c: var(--audio)">
+                <figcaption>
+                  Log-mel per frame, added to the frame&#x27;s token
+                  <span>Sound</span>
+                </figcaption>
+                <pre><code><span class="tk-c"># 25 ms Hann window (1200 samples at 48 kHz) zero-padded to 2048, 10 ms hop</span>
+spec = torch.<span class="tk-f">stft</span>(mono, n_fft=<span class="tk-n">2048</span>, hop_length=<span class="tk-n">480</span>, win_length=<span class="tk-n">1200</span>,
+                  window=torch.<span class="tk-f">hann_window</span>(<span class="tk-n">1200</span>), center=<span class="tk-k">True</span>, return_complex=<span class="tk-k">True</span>)
+mel = torch.<span class="tk-f">log</span>(<span class="tk-n">1e-6</span> + mel_filters.T @ spec.<span class="tk-f">abs</span>() ** <span class="tk-n">2</span>).T   <span class="tk-c"># [columns, 64]</span>
+per_frame = mel[columns]            <span class="tk-c"># the 4 columns around each frame: [T, 4, 64]</span>
+
+<span class="tk-k">class</span> <span class="tk-f">AudioEncoder</span>(nn.Module):       <span class="tk-c"># IDM.audio</span>
+    <span class="tk-v">self</span>.norm = nn.<span class="tk-f">LayerNorm</span>(<span class="tk-n">4</span> * <span class="tk-n">64</span>)
+    <span class="tk-v">self</span>.mlp = nn.<span class="tk-f">Sequential</span>(nn.<span class="tk-f">Linear</span>(<span class="tk-n">256</span>, <span class="tk-n">512</span>), nn.<span class="tk-f">GELU</span>(), nn.<span class="tk-f">Linear</span>(<span class="tk-n">512</span>, <span class="tk-n">512</span>))
+    <span class="tk-v">self</span>.no_sound = nn.<span class="tk-f">Parameter</span>(torch.<span class="tk-f">zeros</span>(<span class="tk-n">512</span>))          <span class="tk-c"># learned</span>
+
+    <span class="tk-k">def</span> <span class="tk-f">forward</span>(<span class="tk-v">self</span>, mel, has_audio):                      <span class="tk-c"># [B, T, 4, 64], [B]</span>
+        tokens = <span class="tk-v">self</span>.<span class="tk-f">mlp</span>(<span class="tk-v">self</span>.<span class="tk-f">norm</span>(mel.<span class="tk-f">flatten</span>(<span class="tk-n">2</span>)))        <span class="tk-c"># [B, T, 512]</span>
+        <span class="tk-k">return</span> torch.<span class="tk-f">where</span>(has_audio[:, <span class="tk-k">None</span>, <span class="tk-k">None</span>], tokens, <span class="tk-v">self</span>.no_sound)
+
+x = x + <span class="tk-v">self</span>.<span class="tk-f">audio</span>(mel, has_audio)   <span class="tk-c"># added to the frame tokens</span>
+<span class="tk-c"># training loop: audio dropout, per clip</span>
+has_audio = has_audio &amp; ~(torch.<span class="tk-f">rand</span>(B) &lt; <span class="tk-n">0.2</span>)</code></pre>
+              </figure>
+            </div>
+          </article>
+          <article class="component" style="--c: var(--time)">
+            <div class="component-text">
+              <span class="tag">Transformer ×4</span>
+              <h3>Cause and effect in time</h3>
+              <p>
+                Every frame attends to all 64, in both directions. This is where
+                "the picture rose at t+8" gets linked back to "B was pressed at
+                t", and where a steady turn over twenty frames becomes a gyro
+                rate. Positions are learned, so it can learn that effects land
+                6–12 frames after their cause.
+              </p>
+              <span class="shape">[64, 512] → [64, 512]</span>
+            </div>
+            <div class="component-code">
+              <figure class="code" style="--c: var(--time)">
+                <figcaption>
+                  Every frame sees the whole window <span>Transformer</span>
+                </figcaption>
+                <pre><code>layer = nn.<span class="tk-f">TransformerEncoderLayer</span>(d_model=<span class="tk-n">512</span>, nhead=<span class="tk-n">8</span>, dim_feedforward=<span class="tk-n">2048</span>,
+                                   dropout=<span class="tk-n">0.1</span>, activation=<span class="tk-s">"gelu"</span>,
+                                   batch_first=<span class="tk-k">True</span>, norm_first=<span class="tk-k">True</span>)
+<span class="tk-v">self</span>.transformer = nn.<span class="tk-f">TransformerEncoder</span>(layer, num_layers=<span class="tk-n">4</span>,
+                                         norm=nn.<span class="tk-f">LayerNorm</span>(<span class="tk-n">512</span>))
+<span class="tk-v">self</span>.position = nn.<span class="tk-f">Parameter</span>(torch.<span class="tk-f">randn</span>(<span class="tk-n">1</span>, <span class="tk-n">64</span>, <span class="tk-n">512</span>) * <span class="tk-n">0.02</span>)  <span class="tk-c"># learned</span>
+x = <span class="tk-v">self</span>.<span class="tk-f">encoder</span>(frames) + <span class="tk-v">self</span>.<span class="tk-f">flow</span>(frames)    <span class="tk-c"># (+ self.audio(...))</span>
+h = <span class="tk-v">self</span>.<span class="tk-f">transformer</span>(x + <span class="tk-v">self</span>.position[:, :T])  <span class="tk-c"># no mask: bidirectional</span>
+<span class="tk-c"># h: [B, T, 512]</span></code></pre>
+              </figure>
+            </div>
+          </article>
+          <article class="component" style="--c: var(--head)">
+            <div class="component-text">
+              <span class="tag">Heads</span>
+              <h3>Answers as choices</h3>
+              <p>
+                Buttons are 22 independent on/off outputs. Sticks and gyro are
+                predicted as bins, like VPT does for the mouse: 11 bins per
+                stick axis (finer near the centre, where small corrections live)
+                and 21 per gyro axis. Bins let the model say "either a small
+                left or a big left", which a single number cannot. Frames
+                without controller data are left out of the loss, and so are
+                frames where the game ignores the controller: no HUD on screen
+                (cutscenes, results, menus, the pause between waves), found by a
+                small classifier on the top corners. Each group's loss is a mean
+                per button or per axis, weighted 4, 1 and 0.5 (buttons, sticks,
+                gyro) so that each adds about 1 when the model knows only how
+                often each class occurs; a rare button's presses count up to 10×
+                more.
+              </p>
+              <span class="shape">22 + 4×11 + 3×21 per frame</span>
+              <p>
+                The gyro is binned after removing the controller's reading at
+                rest (about +0.05, −0.06 and +0.01 °/frame, measured per session
+                on nearly still frames), which otherwise falls outside the
+                central bin; decoding adds the training sessions' mean back.
+              </p>
+            </div>
+            <div class="component-code">
+              <figure class="code" style="--c: var(--head)">
+                <figcaption>
+                  Masked: frames without controller data don&#x27;t count
+                  <span>Heads and loss</span>
+                </figcaption>
+                <pre><code><span class="tk-v">self</span>.heads = nn.<span class="tk-f">ModuleDict</span>({<span class="tk-s">"buttons"</span>: nn.<span class="tk-f">Linear</span>(<span class="tk-n">512</span>, <span class="tk-n">22</span>)}
+    | {n: nn.<span class="tk-f">Linear</span>(<span class="tk-n">512</span>, <span class="tk-n">11</span>) <span class="tk-k">for</span> n <span class="tk-k">in</span> (<span class="tk-s">"lx"</span>, <span class="tk-s">"ly"</span>, <span class="tk-s">"rx"</span>, <span class="tk-s">"ry"</span>)}
+    | {n: nn.<span class="tk-f">Linear</span>(<span class="tk-n">512</span>, <span class="tk-n">21</span>) <span class="tk-k">for</span> n <span class="tk-k">in</span> (<span class="tk-s">"gx"</span>, <span class="tk-s">"gy"</span>, <span class="tk-s">"gz"</span>)})
+buttons = <span class="tk-v">self</span>.heads[<span class="tk-s">"buttons"</span>](h)                                <span class="tk-c"># [B, T, 22]</span>
+gyro = torch.<span class="tk-f">stack</span>([<span class="tk-v">self</span>.heads[n](h) <span class="tk-k">for</span> n <span class="tk-k">in</span> (<span class="tk-s">"gx"</span>, <span class="tk-s">"gy"</span>, <span class="tk-s">"gz"</span>)], -<span class="tk-n">2</span>)  <span class="tk-c"># [B, T, 3, 21]</span>
+
+<span class="tk-c"># rate: fraction of training frames with the button pressed</span>
+pos_weight = ((<span class="tk-n">1</span> - rate) / rate).<span class="tk-f">clamp</span>(<span class="tk-n">1</span>, <span class="tk-n">10</span>)  <span class="tk-c"># rare presses weigh more</span>
+loss_b = F.<span class="tk-f">binary_cross_entropy_with_logits</span>(buttons, target_buttons,
+    reduction=<span class="tk-s">"none"</span>, pos_weight=pos_weight).<span class="tk-f">mean</span>(-<span class="tk-n">1</span>)      <span class="tk-c"># per button: [B, T]</span>
+loss_g = F.<span class="tk-f">cross_entropy</span>(gyro.<span class="tk-f">flatten</span>(<span class="tk-n">0</span>, -<span class="tk-n">2</span>), target_gyro.<span class="tk-f">flatten</span>(),
+    reduction=<span class="tk-s">"none"</span>).<span class="tk-f">view</span>(B, T, <span class="tk-n">3</span>).<span class="tk-f">mean</span>(-<span class="tk-n">1</span>)                <span class="tk-c"># per axis: [B, T]</span>
+<span class="tk-c"># loss_s: the sticks the same way, [B, T, 4, 11] -&gt; [B, T]</span>
+mask = has_reports &amp; controllable     <span class="tk-c"># controllable.json: frames with a HUD</span>
+masked = <span class="tk-k">lambda</span> l: (l * mask).<span class="tk-f">sum</span>() / mask.<span class="tk-f">sum</span>()
+loss = <span class="tk-n">4</span> * <span class="tk-f">masked</span>(loss_b) + <span class="tk-f">masked</span>(loss_s) + <span class="tk-n">0.5</span> * <span class="tk-f">masked</span>(loss_g)</code></pre>
+              </figure>
+              <figure class="code" style="--c: var(--head)">
+                <figcaption>
+                  Mu-law bins: fine near rest, coarse at the extremes
+                  <span>Bins</span>
+                </figcaption>
+                <pre><code><span class="tk-k">def</span> <span class="tk-f">compress</span>(v, center, scale, mu):     <span class="tk-c"># mu-law to [-1, 1]</span>
+    x = np.<span class="tk-f">clip</span>((v - center) / scale, -<span class="tk-n">1</span>, <span class="tk-n">1</span>)
+    <span class="tk-k">return</span> np.<span class="tk-f">sign</span>(x) * np.<span class="tk-f">log1p</span>(mu * np.<span class="tk-f">abs</span>(x)) / np.<span class="tk-f">log1p</span>(mu)
+
+GYRO = <span class="tk-f">MuLawBins</span>(n=<span class="tk-n">21</span>, center=<span class="tk-n">0.0</span>, scale=<span class="tk-n">3.0</span>, mu=<span class="tk-n">20</span>)       <span class="tk-c"># +-3 deg per frame</span>
+STICK = <span class="tk-f">MuLawBins</span>(n=<span class="tk-n">11</span>, center=<span class="tk-n">2100.0</span>, scale=<span class="tk-n">1700.0</span>, mu=<span class="tk-n">1</span>)  <span class="tk-c"># raw 12-bit</span>
+bias = <span class="tk-f">gyro_bias</span>(session_gyro, reports)  <span class="tk-c"># median of nearly still frames, [3]</span>
+<span class="tk-c"># bin centres evenly spaced in compressed space; targets by rounding</span>
+target = np.<span class="tk-f">rint</span>((<span class="tk-f">compress</span>(gyro_deg - bias, <span class="tk-n">0.0</span>, <span class="tk-n">3.0</span>, <span class="tk-n">20</span>) + <span class="tk-n">1</span>) * (<span class="tk-n">21</span> - <span class="tk-n">1</span>) / <span class="tk-n">2</span>)
+centres = GYRO.<span class="tk-f">expand</span>(np.<span class="tk-f">linspace</span>(-<span class="tk-n">1</span>, <span class="tk-n">1</span>, <span class="tk-n">21</span>))   <span class="tk-c"># degrees at each centre</span>
+gyro = (<span class="tk-f">softmax</span>(gyro_logits) * centres).<span class="tk-f">sum</span>(-<span class="tk-n">1</span>) + model.gyro_bias  <span class="tk-c"># expected value</span>
+stick = STICK.<span class="tk-f">centers</span>()[stick_logits.<span class="tk-f">argmax</span>(-<span class="tk-n">1</span>)]  <span class="tk-c"># decode: most likely bin</span></code></pre>
+              </figure>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <section aria-labelledby="h-what">
+        <span class="eyebrow">3 · who sees what</span>
+        <h2 id="h-what">Which part picks up which signal</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Controller signal</th>
+                <th>How it shows in the video</th>
+                <th>Picked up by</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Gyro yaw / pitch, right stick X</td>
+                <td>
+                  The whole view slides sideways or up and down, with no delay
+                  of its own
+                </td>
+                <td>
+                  Cell motion (phase correlation per cell) and the stem's frame
+                  differences, then the transformer turns them into a rate
+                </td>
+              </tr>
+              <tr>
+                <td>Left stick</td>
+                <td>
+                  The world moves towards or away from the camera; the character
+                  walks
+                </td>
+                <td>
+                  ResNet (pose, scene layout) and stem (flow), over many frames
+                </td>
+              </tr>
+              <tr>
+                <td>ZR (shoot), R (sub weapon)</td>
+                <td>
+                  Ink leaves the weapon, the ink tank drops; the sub weapon
+                  flies on release
+                </td>
+                <td>ResNet (ink, HUD), transformer (timing of the release)</td>
+              </tr>
+              <tr>
+                <td>B (jump), ZL (swim)</td>
+                <td>
+                  The view rises; the character turns into a squid; jump and
+                  splash sounds
+                </td>
+                <td>
+                  Stem (vertical motion), ResNet (squid shape), sound path
+                </td>
+              </tr>
+              <tr>
+                <td>Presses with no effect</td>
+                <td>Nothing</td>
+                <td>
+                  Nobody; the model learns they are unpredictable, which is fine
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section aria-labelledby="h-long">
+        <span class="eyebrow">4 · how far back it can see</span>
+        <h2 id="h-long">From 2 seconds to a full minute</h2>
+        <p>
+          v1 sees 64 frames, about 2.1 s. When it labels a whole video, every
+          frame's probabilities are averaged over the windows covering it, the
+          one where it sits nearest the middle counting most, so it gets about 1
+          s of past and 1 s of future. That is plenty for an IDM, because the
+          evidence for an input lies within a second of it. Long memory matters
+          for a player model that has to know the wave timer or where the eggs
+          went, not for reading inputs off the screen.
+        </p>
+        <div class="code-single">
+          <figure class="code" style="--c: var(--time)">
+            <figcaption>
+              Overlapping windows, trust the middle most
+              <span>Predicting a whole video</span>
+            </figcaption>
+            <pre><code>starts = <span class="tk-f">list</span>(<span class="tk-f">range</span>(<span class="tk-n">0</span>, frames - T + <span class="tk-n">1</span>, T // <span class="tk-n">2</span>))       <span class="tk-c"># half-window stride</span>
+<span class="tk-k">if</span> starts[-<span class="tk-n">1</span>] != frames - T:
+    starts.<span class="tk-f">append</span>(frames - T)                  <span class="tk-c"># a last window ending at the end</span>
+w = <span class="tk-n">1</span> - np.<span class="tk-f">abs</span>(np.<span class="tk-f">arange</span>(T) - (T - <span class="tk-n">1</span>) / <span class="tk-n">2</span>) / (T / <span class="tk-n">2</span>)  <span class="tk-c"># 1 at centre, ~0 at edges</span>
+<span class="tk-k">for</span> start <span class="tk-k">in</span> starts:
+    probs = <span class="tk-f">probabilities</span>(<span class="tk-f">model</span>(<span class="tk-f">clip</span>(start, start + T)))  <span class="tk-c"># sigmoid / softmax</span>
+    acc[start:start + T] += w[:, <span class="tk-k">None</span>] * probs
+    weight_sum[start:start + T] += w
+prediction = <span class="tk-f">decode_probabilities</span>(acc / weight_sum[:, <span class="tk-k">None</span>],
+                                  model.button_thresholds,
+                                  model.gyro_bias)  <span class="tk-c"># -&gt; .pred.jsonl</span></code></pre>
+          </figure>
+        </div>
+        <p>
+          Try longer windows below. The frame encoder dominates everything: it
+          runs once per frame, while the time model's attention stays cheap even
+          at 1800 tokens. The rough numbers use ResNet-18 at 640×360 (≈11 GMACs
+          per frame with the 3D stem, ×3 for training) and a 4070 SUPER
+          sustaining about 30 TFLOPS in bf16.
+        </p>
+
+        <div class="calc" id="calc">
+          <div class="controls">
+            <div class="control">
+              <label for="secs"
+                >Window length
+                <output id="secs-out" for="secs">2.1 s</output></label
+              >
+              <input
+                id="secs"
+                type="range"
+                min="1"
+                max="60"
+                step="0.1"
+                value="2.1"
+              />
+            </div>
+            <div class="control">
+              <label>Frames per second</label>
+              <div class="seg" role="group" aria-label="Frames per second">
+                <button type="button" data-fps="30" aria-pressed="true">
+                  30
+                </button>
+                <button type="button" data-fps="15" aria-pressed="false">
+                  15
+                </button>
+                <button type="button" data-fps="5" aria-pressed="false">
+                  5
+                </button>
+              </div>
+            </div>
+            <div class="control">
+              <label>Frame encoder</label>
+              <div class="seg" role="group" aria-label="Frame encoder">
+                <button type="button" data-mode="train" aria-pressed="true">
+                  trained with the model
+                </button>
+                <button type="button" data-mode="cached" aria-pressed="false">
+                  frozen, features cached
+                </button>
+              </div>
+            </div>
+            <p class="note">
+              With a frozen encoder, every frame of the dataset is encoded once
+              and saved as a 512-d vector; training then only runs the time
+              model.
+            </p>
+          </div>
+          <div class="results" id="results" aria-live="polite"></div>
+        </div>
+
+        <div class="cards">
+          <article class="card" style="--c: var(--time)">
+            <span class="tag">Compute</span>
+            <h3>The encoder is the bill</h3>
+            <p>
+              A 60 s window at 30 fps is 1800 frames through ResNet-18: about
+              120 TFLOPs per training clip, roughly 4 s of GPU time each. The
+              attention over 1800 tokens adds well under 1% on top.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--head)">
+            <span class="tag">Memory</span>
+            <h3>The real wall</h3>
+            <p>
+              Training keeps every layer's activations for the backward pass,
+              roughly 90 MB per 360p frame. 64 frames already need gradient
+              checkpointing on 12 GB; 1800 frames would need about 160 GB. A
+              frozen, cached encoder removes this entirely: 1800 tokens of 512
+              numbers are under 4 MB.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--audio)">
+            <span class="tag">Data</span>
+            <h3>Long windows want many hours</h3>
+            <p>
+              One hour of play holds only 60 separate one-minute windows. To
+              learn what happens over a minute, a model needs thousands of
+              different minutes, so tens to hundreds of hours. The two-second
+              IDM can learn from far less, since every hour holds 1700 separate
+              two-second windows.
+            </p>
+          </article>
+        </div>
+        <p>
+          The practical path to long context: keep the IDM at a few seconds, and
+          give the later player model a two-level view. Recent seconds at full
+          rate and resolution, the rest of the minute as cached, frozen features
+          at a few frames per second.
+        </p>
+      </section>
+
+      <section aria-labelledby="h-scale">
+        <span class="eyebrow">5 · scaling up</span>
+        <h2 id="h-scale">
+          When it doesn't work well: what to grow, in what order
+        </h2>
+        <p>
+          Scaling the wrong thing wastes weeks, so every step starts from the
+          two numbers <code>agentzero-train</code> prints (training loss and
+          held-out loss) and from <code>agentzero-eval</code>'s table per
+          button, stick and gyro axis. They tell you which of three situations
+          you are in.
+        </p>
+        <div class="cards">
+          <article class="card" style="--c: var(--audio)">
+            <span class="tag">Overfitting</span>
+            <h3>Training fits, held-out doesn't</h3>
+            <p>
+              Training loss keeps falling while held-out loss stalls or rises.
+              The model memorises the clips it has seen. v0 never got here: it
+              could not see the camera turn and underfitted. v1 can, and with 14
+              minutes of play it is here after about 750 steps (by step 3000 its
+              training loss is 0.76 while the held-out loss rose from 1.60 to
+              2.51).
+              <b>Grow the data, not the model.</b> Until then: stronger
+              augmentation (colour, crop, scaling the gyro as if the sensitivity
+              were different), more dropout, a frozen encoder.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--head)">
+            <span class="tag">Underfitting</span>
+            <h3>Neither fits well</h3>
+            <p>
+              Both losses are high and close together. The model is too small or
+              too blind for the task, so
+              <b>grow the part that matches the failing signal</b> (table
+              below). Check first that it isn't the labels: a wrong video delay
+              looks exactly like a weak model.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--time)">
+            <span class="tag">Good on familiar, bad on new</span>
+            <h3>New stages, weapons, settings</h3>
+            <p>
+              Held-out frames from the same sessions score well, but a new
+              session doesn't. The data is too narrow.
+              <b>Record where it fails</b>: other stages, weapons, sensitivities
+              and players, rather than more of the same.
+            </p>
+          </article>
+        </div>
+
+        <h3>Growing the model: which part, and what it costs</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>If this is weak</th>
+                <th>Grow</th>
+                <th>Params</th>
+                <th>Compute / memory per step</th>
+                <th>Expected effect</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>
+                  Gyro and right stick (aiming): errors in how fast or how far
+                </td>
+                <td>
+                  Frame rate 30 → 60 fps (record at 60), with a 128-frame window
+                  to keep 2.1 s
+                </td>
+                <td class="num">+0</td>
+                <td class="num">×2 / ×2</td>
+                <td>
+                  Finer motion between frames; the biggest single gain for
+                  aiming if the camera moves many pixels per frame
+                </td>
+              </tr>
+              <tr>
+                <td>Presses detected at the wrong frame (timing)</td>
+                <td>Transformer 4 → 8 layers</td>
+                <td class="num">13M → 25M</td>
+                <td class="num">+5% / +5%</td>
+                <td>
+                  Better cause-and-effect over the window; cheap, since the
+                  encoder dominates
+                </td>
+              </tr>
+              <tr>
+                <td>Many signals a little weak, with plenty of data</td>
+                <td>Transformer width 512 → 768</td>
+                <td class="num">13M → 28M</td>
+                <td class="num">+8% / +5%</td>
+                <td>
+                  More room per frame for mixing video and sound; only worth it
+                  after data grows
+                </td>
+              </tr>
+              <tr>
+                <td>
+                  Small or far-away things missed (the ink tank, a distant shot)
+                </td>
+                <td>Grid pool 3×5 → 6×10 cells</td>
+                <td class="num">+1.5M</td>
+                <td class="num">+1% / +1%</td>
+                <td>
+                  Finer places per frame; the token grows from 960 numbers to
+                  3840
+                </td>
+              </tr>
+              <tr>
+                <td>
+                  Buttons with subtle visual effects confused (ZR vs R, ZL
+                  states)
+                </td>
+                <td>
+                  Encoder ResNet-18 → ResNet-34, later ResNet-50 / ConvNeXt-T
+                </td>
+                <td class="num">11M → 21M / 25M</td>
+                <td class="num">×2 / ×1.6 (34)</td>
+                <td>
+                  Richer appearance features; the most expensive knob, so the
+                  last one to turn
+                </td>
+              </tr>
+              <tr>
+                <td>Details too small at 360p</td>
+                <td>Resolution 360p → 540p</td>
+                <td class="num">+0</td>
+                <td class="num">×2.25 / ×2.25</td>
+                <td>
+                  Sharper far-away detail; needs recordings at 540p or above
+                </td>
+              </tr>
+              <tr>
+                <td>Inputs whose effect shows more than a second later</td>
+                <td>Window 64 → 128 frames</td>
+                <td class="num">+0</td>
+                <td class="num">×2 / ×2</td>
+                <td>
+                  Rarely needed for an IDM; check the per-button delay first
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note">
+          Costs are relative to v1 (measured: 1.2 s and 9.0 GiB reserved per
+          step of 4 clips, with gradient checkpointing). Turn one knob at a time
+          and compare
+          <code>agentzero-eval</code> tables, so each gain is attributable.
+        </p>
+
+        <h3>Growing the data: when, and how much</h3>
+        <ul class="plain">
+          <li>
+            <b>Always first while held-out lags training.</b> VPT's IDM kept
+            improving as labelled hours grew, roughly by a steady step for every
+            10× more data; its final IDM used about 2,000 hours. Expect each 10×
+            (15 min → 2.5 h → 25 h) to move the eval table clearly, and model
+            growth to pay off only after the data does.
+          </li>
+          <li>
+            <b>Milestones.</b> About 1 hour: enough to see whether each signal
+            is learnable at all. About 10 hours across several stages and
+            weapons: switch to holding out whole sessions instead of the tail of
+            each. About 100 hours: model growth (deeper transformer, bigger
+            encoder) starts to pay, and the IDM becomes worth using to label
+            other people's videos.
+          </li>
+          <li>
+            <b>Diversity beats volume.</b> Record where eval is weak: another
+            stage, weapon, sensitivity, the other player's controller settings.
+            An hour of something new teaches more than five of the same.
+          </li>
+          <li>
+            <b>Compute scales with data, linearly.</b> An epoch over 10 hours at
+            v1 size is about 4,200 steps of 4 two-second clips; at 1.2 s a step
+            that's about 85 minutes on the 4070 SUPER. 100 hours is about 14
+            hours per epoch, an overnight run. A rented GPU is only worth it for
+            the bigger encoder at 100+ hours.
+          </li>
+        </ul>
+      </section>
+
+      <section aria-labelledby="h-next">
+        <span class="eyebrow">6 · what gets built now</span>
+        <h2 id="h-next">The scripts you will run</h2>
+        <ul class="plain">
+          <li>
+            <code>agentzero-split</code>: decides which frames are for training
+            and which for checking. With six sessions it holds out the last part
+            of each one, with a gap of a full window so no clip sees both sides.
+          </li>
+          <li>
+            <code>agentzero-train</code>: trains the network above on the
+            training frames and checks itself on the held-out frames as it goes.
+          </li>
+          <li>
+            <code>agentzero-predict</code>: labels a whole session and writes
+            <code>out/&lt;run&gt;/&lt;session&gt;.pred.jsonl</code>, one line
+            per frame, in the same format the Inkspector reads.
+          </li>
+          <li>
+            <code>agentzero-eval</code>: compares predictions with what you
+            actually pressed: per button, per stick axis and for the gyro.
+          </li>
+        </ul>
+        <p class="note">
+          Numbers on this page are estimates to reason with, except the step
+          time and memory of v1 (1.2 s and 9.0 GiB per step of 4 clips) and the
+          probe results, which were measured.
+        </p>
+      </section>
+    </main>
+
+    <script>
+      (() => {
+        const state = { secs: 2.1, fps: 30, mode: "train" };
+        const GMAC_PER_FRAME = 11; // ResNet-18 at 640x360 plus the 5x7x7 stem
+        const TRAIN_FACTOR = 3; // forward + backward
+        const SUSTAINED_TFLOPS = 30; // 4070 SUPER, bf16, realistic
+        const ACT_MB_PER_FRAME = 90; // training activations per 360p frame, no checkpointing
+        const D = 512;
+        const LAYERS = 4;
+        const BATCH = 4;
+
+        const fmt = (x, unit) => {
+          if (x >= 1000) return `${(x / 1000).toFixed(1)} P${unit}`;
+          if (x >= 1) return `${x.toFixed(x < 10 ? 1 : 0)} T${unit}`;
+          return `${(x * 1000).toFixed(0)} G${unit}`;
+        };
+        const size = (mb) =>
+          mb >= 1024
+            ? `${(mb / 1024).toFixed(mb >= 10240 ? 0 : 1)} GB`
+            : `${mb.toFixed(mb < 10 ? 1 : 0)} MB`;
+        const time = (s) =>
+          s >= 1 ? `${s.toFixed(1)} s` : `${Math.round(s * 1000)} ms`;
+
+        function render() {
+          const frames = Math.max(1, Math.round(state.secs * state.fps));
+          const encTflops =
+            state.mode === "train"
+              ? (frames * GMAC_PER_FRAME * 2 * TRAIN_FACTOR) / 1000
+              : 0;
+          // attention scores and mixing per layer: about 4 * T^2 * d FLOPs, x3 for training
+          const attnTflops =
+            (4 * frames * frames * D * LAYERS * TRAIN_FACTOR) / 1e12;
+          // the rest of the transformer: about 24 * T * d^2 per layer, x3
+          const mlpTflops =
+            (24 * frames * D * D * LAYERS * TRAIN_FACTOR) / 1e12;
+          const clipTflops = encTflops + attnTflops + mlpTflops;
+          const stepSecs = (clipTflops * BATCH) / SUSTAINED_TFLOPS;
+          const actMb =
+            state.mode === "train"
+              ? frames * ACT_MB_PER_FRAME
+              : (frames * D * 2 * LAYERS * 12) / 1e6 +
+                (frames * frames * 8 * 2 * LAYERS) / 1e6;
+          // Gradient checkpointing keeps roughly a quarter of the activations
+          const fits = actMb * BATCH < 11 * 1024;
+          const fitsCkpt = (actMb * BATCH) / 4 < 11 * 1024;
+          const results = [
+            [
+              "Frames in the window",
+              `${frames}`,
+              `${state.secs.toFixed(1)} s × ${state.fps} fps`,
+              "",
+            ],
+            [
+              "Compute per training clip",
+              fmt(clipTflops, "FLOP"),
+              state.mode === "train"
+                ? `encoder ${Math.round((encTflops / clipTflops) * 100)}% of it`
+                : "time model only",
+              "",
+            ],
+            [
+              "Attention share",
+              `${((attnTflops / clipTflops) * 100).toFixed(1)}%`,
+              "of the clip's compute",
+              "",
+            ],
+            [
+              "GPU time per step",
+              time(stepSecs),
+              `${BATCH} clips, before data loading`,
+              stepSecs > 5 ? "bad" : "ok",
+            ],
+            [
+              "Activation memory per clip",
+              size(actMb),
+              fits
+                ? `${BATCH} clips fit in 12 GB`
+                : fitsCkpt
+                  ? "fits with gradient checkpointing"
+                  : "does not fit even with checkpointing",
+              fits || fitsCkpt ? "ok" : "bad",
+            ],
+            [
+              "Separate windows per hour",
+              `${Math.floor(3600 / state.secs)}`,
+              "non-overlapping",
+              "",
+            ],
+          ];
+          const box = document.getElementById("results");
+          box.innerHTML = results
+            .map(
+              ([k, v, n, cls]) =>
+                `<div class="result ${cls}"><span class="k">${k}</span><span class="v">${v}</span><span class="n">${n}</span></div>`,
+            )
+            .join("");
+          const verdict = document.createElement("p");
+          verdict.className = "verdict";
+          if (state.mode === "train" && !fitsCkpt) {
+            verdict.style.setProperty("--c", "var(--head)");
+            verdict.textContent =
+              "Training the encoder end to end at this length does not fit a 12 GB card. Freeze and cache the encoder, lower the frame rate for the far past, or both.";
+          } else if (state.mode === "cached") {
+            verdict.style.setProperty("--c", "var(--time)");
+            verdict.textContent =
+              "With cached features the window length barely matters for the GPU; the limit becomes how many different long windows the data contains.";
+          } else {
+            verdict.style.setProperty("--c", "var(--time)");
+            verdict.textContent = fits
+              ? "Comfortable on the 4070 SUPER."
+              : "Fits the 4070 SUPER with gradient checkpointing on the encoder, which v1 uses.";
+          }
+          box.append(verdict);
+          document.getElementById("secs-out").textContent =
+            `${state.secs.toFixed(1)} s`;
+        }
+
+        document.getElementById("secs").addEventListener("input", (e) => {
+          state.secs = parseFloat(e.target.value);
+          render();
+        });
+        for (const group of document.querySelectorAll(".seg")) {
+          group.addEventListener("click", (e) => {
+            const button = e.target.closest("button");
+            if (!button) return;
+            for (const b of group.querySelectorAll("button"))
+              b.setAttribute("aria-pressed", String(b === button));
+            if (button.dataset.fps) state.fps = Number(button.dataset.fps);
+            if (button.dataset.mode) state.mode = button.dataset.mode;
+            render();
+          });
+        }
+        render();
+      })();
+    </script>
+  </body>
+</html>

@@ -13,12 +13,18 @@ dependencies = [
     "pillow>=12.3.0",
     "torch>=2.14.0",
     "torchcodec>=0.16.0",
+    "torchvision>=0.29.0",
 ]
 
 [project.scripts]
 agentzero-overlay = "agentzero.data.overlay:main"
 agentzero-labels = "agentzero.data.labels:main"
 agentzero-calibrate = "agentzero.data.calibrate:main"
+agentzero-controllable = "agentzero.data.controllable:main"
+agentzero-split = "agentzero.idm.split:main"
+agentzero-train = "agentzero.idm.train:main"
+agentzero-predict = "agentzero.idm.predict:main"
+agentzero-eval = "agentzero.idm.evaluate:main"
 
 [build-system]
 requires = ["uv_build>=0.12.10,<0.13.0"]
@@ -33,6 +39,7 @@ explicit = true
 torch = { index = "pytorch-cu130" }
 torchcodec = { index = "pytorch-cu130" }
 gameplay-data = { path = "../procon-rs/crates/gameplay-data", editable = true }
+torchvision = { index = "pytorch-cu130" }
 
 [dependency-groups]
 dev = [

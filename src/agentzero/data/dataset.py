@@ -7,6 +7,7 @@ gives shorter epochs.
 """
 
 from collections.abc import Sequence
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -44,27 +45,48 @@ def open_video(
     width: int = WIDTH,
     dimension_order: str = "NCHW",
 ) -> VideoDecoder:
-    """Open a segment's video, decoding frames at ``height`` x ``width``.
+    """Open a segment's video, decoding frames at ``height`` x ``width``
+    (see :func:`open_video_file`)."""
+    return open_video_file(
+        segment.video, height, width, dimension_order, segment.constant_rate
+    )
+
+
+def open_video_file(
+    path: str | Path,
+    height: int = HEIGHT,
+    width: int = WIDTH,
+    dimension_order: str = "NCHW",
+    constant_rate: bool = False,
+) -> VideoDecoder:
+    """Open a video file, decoding frames at ``height`` x ``width``.
 
     A video of exactly that size is decoded as is; a larger one is scaled
     down while decoding.
+
+    Args:
+        path: the video file.
+        height: frame height.
+        width: frame width.
+        dimension_order: ``NCHW`` or ``NHWC``.
+        constant_rate: whether frame ``n`` is at ``n / fps``, so the file
+            can be seeked without scanning it first.
 
     Raises:
         ValueError: if the video is smaller than the requested size, since
             upscaling would only invent detail.
     """
-    source = VideoDecoder(segment.video, seek_mode="approximate").metadata
+    source = VideoDecoder(path, seek_mode="approximate").metadata
     if source.height < height or source.width < width:
         raise ValueError(
-            f"{segment.video} is {source.width}x{source.height}, smaller than "
+            f"{path} is {source.width}x{source.height}, smaller than "
             f"the requested {width}x{height}; refusing to upscale"
         )
     same = (source.height, source.width) == (height, width)
     return VideoDecoder(
-        segment.video,
+        path,
         dimension_order=dimension_order,
-        # Constant-rate videos seek by n / fps, without scanning the file
-        seek_mode="approximate" if segment.constant_rate else "exact",
+        seek_mode="approximate" if constant_rate else "exact",
         transforms=None if same else [Resize((height, width))],
     )
 
@@ -149,6 +171,14 @@ class ClipDataset(Dataset):
         """Map an item index to its segment index and first frame."""
         k = int(np.searchsorted(self._first_item, index, "right")) - 1
         return k, (index - int(self._first_item[k])) * self.stride
+
+    def item_index(self, segment: int, start: int) -> int:
+        """The item index of the clip starting at frame ``start`` of segment
+        ``segment`` (the inverse of :meth:`locate`); ``start`` must be a
+        multiple of the stride."""
+        if start % self.stride:
+            raise ValueError(f"start {start} is not a multiple of {self.stride}")
+        return int(self._first_item[segment]) + start // self.stride
 
     def __getitem__(self, index: int) -> dict[str, torch.Tensor]:
         if not 0 <= index < len(self):

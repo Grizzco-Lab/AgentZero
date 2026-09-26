@@ -1,0 +1,82 @@
+{
+  "mode": "time",
+  "root": "/home/cjr/DropboxRemote/SalmonRun/Dataset",
+  "clip_len": 64,
+  "train": [
+    {
+      "session": "2026-09-25_11-26-22",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 10843
+    },
+    {
+      "session": "2026-09-25_11-52-07",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 1128
+    },
+    {
+      "session": "2026-09-25_11-55-36",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 1015
+    },
+    {
+      "session": "2026-09-25_13-06-16",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 6581
+    },
+    {
+      "session": "2026-09-25_13-47-35",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 400
+    },
+    {
+      "session": "2026-09-25_14-05-24",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 398
+    }
+  ],
+  "val": [
+    {
+      "session": "2026-09-25_11-26-22",
+      "segment": "video-01.mkv",
+      "start": 10907,
+      "stop": 12832
+    },
+    {
+      "session": "2026-09-25_11-52-07",
+      "segment": "video-01.mkv",
+      "start": 1192,
+      "stop": 1402
+    },
+    {
+      "session": "2026-09-25_11-55-36",
+      "segment": "video-01.mkv",
+      "start": 1079,
+      "stop": 1269
+    },
+    {
+      "session": "2026-09-25_13-06-16",
+      "segment": "video-01.mkv",
+      "start": 6645,
+      "stop": 7818
+    },
+    {
+      "session": "2026-09-25_13-47-35",
+      "segment": "video-01.mkv",
+      "start": 464,
+      "stop": 546
+    },
+    {
+      "session": "2026-09-25_14-05-24",
+      "segment": "video-01.mkv",
+      "start": 462,
+      "stop": 543
+    }
+  ],
+  "test": []
+}
