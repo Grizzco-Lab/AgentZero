@@ -4,13 +4,18 @@ import numpy as np
 import pytest
 
 from agentzero.data.calibrate import (
+    EVENT_OFFSET_MS,
     aim_stats,
     aiming_mask,
     bursts,
     calibrate,
+    combine,
     estimate,
+    event_estimate,
     fit_lag,
     frame_motion,
+    presses,
+    update_calibration,
 )
 
 GAMEPLAY = "2026-09-25_11-26-22"
@@ -85,6 +90,79 @@ def test_no_aiming_is_not_confident():
     motion = np.random.default_rng(3).normal(0, 1, motion.shape)
     result = estimate(aim_stats(gyro, sticks, valid, motion, fps))
     assert result["confidence"] in ("low", "none")
+
+
+def jumps(lag: int, frames: int = 30 * 120, seed: int = 0):
+    """Two minutes with presses of B: fresh ones on a calm picture start a
+    jump `lag` frames later (a burst of vertical motion); presses soon after
+    another (in the air) do nothing; the picture has noise and busy spells."""
+    rng = np.random.default_rng(seed)
+    pressed = np.zeros(frames, bool)
+    dy = np.abs(rng.normal(0, 1.0, frames))
+    for start in rng.integers(0, frames - 200, 12):
+        dy[start : start + 60] += np.abs(rng.normal(0, 6, 60))
+    for t in range(60, frames - 60, 90):
+        pressed[t : t + 5] = True
+        if dy[t - 5 : t].mean() < 3:
+            dy[t + lag : t + lag + 8] += 12
+        # A second press in the air, with no effect
+        pressed[t + 12 : t + 16] = True
+    motion = np.stack([np.zeros(frames), dy], 1)[:-1]
+    return pressed, motion
+
+
+def test_event_onset():
+    pressed, motion = jumps(6)
+    found = presses(pressed, motion, 30.0)
+    # The presses in the air are not fresh
+    assert found.total == len(np.flatnonzero(pressed[1:] & ~pressed[:-1]))
+    assert len(found.curves) <= found.total // 2
+    result = event_estimate(found, 30.0)
+    # The rise sits between frames 5 and 6 after the press
+    assert abs(result["video_delay_ms"] - EVENT_OFFSET_MS - 5.5 * 1000 / 30) < 1000 / 60
+    assert result["confidence"] in ("high", "medium")
+
+
+def test_combine_and_setup_fallback():
+    aiming = {"video_delay_ms": 200.0, "spread_ms": 20.0, "confidence": "high"}
+    events = {"video_delay_ms": 210.0, "spread_ms": 20.0, "confidence": "high"}
+    both = combine(aiming, events, 1000 / 30)
+    assert both["from"] == ["aiming", "events"] and both["video_delay_ms"] == 205.0
+    far = combine(aiming, events | {"video_delay_ms": 400.0, "spread_ms": 30.0}, 33.3)
+    assert far["from"] == ["aiming"] and far["disagree"]
+    none = combine(aiming | {"confidence": "low"}, events | {"confidence": "low"}, 33.3)
+    assert none["video_delay_ms"] is None
+
+    def entry(delay, source, era="arrival stamps"):
+        return {
+            "video_delay_ms": delay,
+            "spread_ms": 20.0,
+            "source": source,
+            "era": era,
+        }
+
+    cache = {
+        "a": entry(200.0, "session"),
+        "b": entry(300.0, "session"),
+        "manual": entry(250.0, "manual") | {"interval_ms": None},
+        "short": entry(None, None),
+        "other era": entry(None, None, "capture stamps"),
+    }
+    updated = update_calibration(cache, {"manual": entry(999.0, "session")})
+    # By hand wins; the computed result is kept next to it
+    assert updated["manual"]["video_delay_ms"] == 250.0
+    assert updated["manual"]["computed"]["video_delay_ms"] == 999.0
+    # A session without its own delay takes its era's
+    setup = updated["short"]["setup"]
+    assert updated["short"]["source"] == "setup"
+    assert setup["video_delay_ms"] == 250.0
+    assert set(setup["sessions"]) == {"a", "b", "manual"}
+    low, high = setup["interval_ms"]
+    assert low < 200.0 and high > 300.0
+    # An era without any known delay stays unknown
+    assert updated["other era"]["source"] is None
+    replaced = update_calibration(cache, {"manual": entry(999.0, "session")}, True)
+    assert replaced["manual"]["video_delay_ms"] == 999.0
 
 
 def test_gameplay_delay(session_dirs):

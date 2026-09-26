@@ -126,18 +126,23 @@ session, and leaves out running (the left stick also moves the picture). One
 least-squares fit per lag relates horizontal motion to gyro yaw and the right
 stick together and vertical motion to gyro pitch; the lag explaining the most
 variance wins. Resampling the aiming bursts gives a 90% interval, and the
-confidence is high when it spans at most ±1 frame with 10 s of aiming.
-Sessions recorded with capture-time stamps share one setup delay, so short ones
-borrow the estimate pooled over all of them:
+confidence is high when it spans at most ±1 frame with 10 s of aiming:
 
 ```bash
 uv run agentzero-calibrate --all /home/cjr/DropboxRemote/SalmonRun/Dataset
 ```
 
-Results, with a confidence, the interval and the seconds of aiming used, go to
-`calibration.json` at the repository root. `load_session` uses a session's
-calibrated delay (if its confidence is high or medium) unless
-`video_delay_ms` is given.
+Presses of B (jump, squid roll) give a second estimate where aiming says
+little: the picture's vertical motion right after fresh presses, compared with
+calm moments without a press, rises a fixed animation latency after the delay.
+Both estimates, their combination and each session's source go to
+`calibration.json` at the repository root. Every session gets a delay, in this
+order: set by hand (`manual`, from the studio's Inkspector; the calibrator
+never replaces it unless run with `--replace-manual`), its own estimate when
+confident (`session`), else the pooled delay of sessions recorded with the same
+setup (`setup`, with a wider interval). `load_session` applies it unless
+`video_delay_ms` is given; the rule lives in the `gameplay-data` crate, shared
+with the Inkspector.
 
 `ClipDataset` yields frames `[T, 3, H, W]` (uint8) with the same frames'
 actions. Frames default to 360p (640×360), small enough to train on yet

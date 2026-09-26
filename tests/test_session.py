@@ -9,7 +9,7 @@ import torch
 from torchcodec.decoders import VideoDecoder
 
 from agentzero.data.controller import BUTTON_NAMES, ControllerLog
-from agentzero.data.dataset import decodable_frames, ClipDataset, load_audio
+from agentzero.data.dataset import ClipDataset, decodable_frames, load_audio
 from agentzero.data.session import GameSettings, align, load_session
 
 
@@ -82,9 +82,8 @@ def test_clip_dataset(sessions_by_height):
     # Clips stop at the last frame the decoder can deliver (see decodable_frames)
     assert len(dataset) == decodable_frames(segment) - 16 + 1
     # A 360p source is decoded as is, without any resize
-    raw = VideoDecoder(segment.video).get_frames_in_range(
-        len(segment) - 16, len(segment)
-    )
+    end = decodable_frames(segment)
+    raw = VideoDecoder(segment.video).get_frames_in_range(end - 16, end)
     assert torch.equal(item["frames"], raw.data)
     # As many frames as a full scan of the video finds
     assert VideoDecoder(segment.video).metadata.num_frames == len(segment)

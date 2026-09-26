@@ -30,15 +30,38 @@ delay. The method (version :data:`METHOD_VERSION`):
    ``medium``: within ±2 frames and :data:`MEDIUM_AIMING_S` seconds;
    ``low`` otherwise, and ``none`` without aiming.
 
-Sessions recorded after the studio started stamping frames with the capture
-card's own clock (:data:`CAPTURE_STAMPED_SINCE_MS`) share one setup delay:
-when such a session is too short to be confident on its own, it gets the
-estimate pooled over all such sessions calibrated in the same run, and the
-result says so.
+5. **Button events.** Where aiming says little (the camera barely follows
+   the controller in some scenes), presses of :data:`EVENT_BUTTON` (jump,
+   squid roll) still move the picture up or down at once. Only presses
+   likely to start a jump count: fresh ones (the button free for
+   :data:`EVENT_FRESH_S` before; pressing in the air does nothing) with a
+   calm picture just before. The average vertical shift ``|dy|`` around
+   them, minus the same average around matched moments without a press,
+   rises steeply a few frames after the press; that lag, plus
+   :data:`EVENT_OFFSET_MS` (the jump's own animation latency, measured
+   against confident aiming on 2026-09-25_11-26-22, 13-06-16 and 11-55-36:
+   +33, +26 and +65 ms), estimates the delay. Resampling the presses gives
+   its interval, widened by the offset's own spread
+   (:data:`EVENT_OFFSET_SPREAD_MS`).
+6. **Combined.** When both estimates are usable (high or medium) and agree
+   within their intervals, they are averaged weighted by their inverse
+   variances; when only one is usable, it is taken; when they disagree, the
+   one with the narrower interval is taken and the entry says so. A session
+   whose combined estimate is high or medium gets ``source: session``.
+
+Every session also belongs to a setup era (:data:`ERAS`): before and after
+the studio started stamping frames with the capture card's own clock. A
+session without a usable estimate of its own falls back to its era's
+delay (``source: setup``): the average of the era's usable sessions, with an
+interval covering how much they differ. Entries the user set by hand
+(``source: manual``, written by the studio's Inkspector) are never replaced,
+unless ``--replace-manual`` is given; the computed result is kept under
+``computed`` next to them.
 
 Results go to :data:`~agentzero.data.session.CALIBRATION_FILE`. Usage::
 
     uv run agentzero-calibrate <session_dir>... [--all ROOT] [--force]
+        [--replace-manual]
 """
 
 import argparse
@@ -48,6 +71,7 @@ from pathlib import Path
 
 import numpy as np
 
+from agentzero.data.controller import BUTTON_NAMES
 from agentzero.data.dataset import decodable_frames, open_video
 from agentzero.data.session import (
     CALIBRATION_FILE,
@@ -57,7 +81,7 @@ from agentzero.data.session import (
     read_calibration,
 )
 
-METHOD_VERSION = 4
+METHOD_VERSION = 5
 """Bumped when the method changes, so older results can be told apart."""
 
 LAGS = np.arange(-5, 31)
@@ -84,9 +108,43 @@ HIGH_AIMING_S = 10.0
 MEDIUM_AIMING_S = 5.0
 """Seconds of aiming needed for medium confidence."""
 
-CAPTURE_STAMPED_SINCE_MS = 1_790_378_555_000
-"""Sessions starting after this (procon-rs e75fba7, 2026-09-25 23:22 UTC)
-have frames stamped with the capture time, so they share one setup delay."""
+EVENT_BUTTON = "b"
+"""Button whose presses move the picture at once (jump, squid roll)."""
+
+EVENT_PRE = 10
+"""Frames before a press used as the baseline."""
+
+EVENT_FRESH_S = 1.0
+"""Seconds before a press that must be free of it: a press while airborne
+does nothing, and a fresh one more likely starts a jump."""
+
+EVENT_CALM_FRAMES = 5
+"""Frames before a press whose vertical motion must be calm."""
+
+EVENT_CALM_PX = 3.0
+"""Average ``|dy|`` (pixels at 360p) over those frames below which the
+picture counts as calm."""
+
+EVENT_POST = 31
+"""Frames after a press searched for the response."""
+
+EVENT_OFFSET_MS = 33.0
+"""Added to the onset lag of presses: the median of aiming minus event
+estimates on the sessions where aiming is confident (see step 5)."""
+
+EVENT_OFFSET_SPREAD_MS = 20.0
+"""How much that offset varies between sessions, added to event intervals."""
+
+MIN_EVENTS = 5
+"""Presses needed for an event estimate."""
+
+MIN_EVENT_SNR = 4.0
+"""Peak response over the baseline's noise needed for an event estimate."""
+
+ERAS = (("arrival stamps", 0), ("capture stamps", 1_790_378_555_000))
+"""Setup eras by the Unix ms they start at: frames stamped on arrival at the
+studio, then with the capture time (procon-rs e75fba7, 2026-09-25 23:22 UTC).
+Sessions of one era share their setup's delay as a fallback."""
 
 MOTION_SIZE = (360, 640)
 """Height and width frames are decoded at to measure motion."""
@@ -297,7 +355,6 @@ def estimate(stats: AimStats, seed: int = 0) -> dict:
         "r2": None,
         "aiming_s": round(stats.aiming_s, 1),
         "bursts": count,
-        "method": METHOD_VERSION,
     }
     if count == 0:
         return result
@@ -325,25 +382,229 @@ def estimate(stats: AimStats, seed: int = 0) -> dict:
     }
 
 
-def session_stats(path: str | Path, max_frames: int | None = None) -> AimStats | None:
-    """Aiming sums of every segment of a session aligned without video delay,
-    from the first ``max_frames`` frames of each if given; None without
-    frames."""
+@dataclass
+class Presses:
+    """Picture responses around the presses of :data:`EVENT_BUTTON` that
+    likely start a jump, and around matched moments without presses."""
+
+    curves: np.ndarray
+    """``[presses, PRE + POST]``: ``|dy|`` from :data:`EVENT_PRE` frames
+    before to :data:`EVENT_POST` frames after each kept press."""
+    control: np.ndarray
+    """``[PRE + POST]``: the average ``|dy|`` around moments that pass the
+    same filters but have no press nearby."""
+    total: int
+    """Presses before filtering."""
+
+    @staticmethod
+    def join(parts: list[Presses]) -> Presses:
+        """Presses of several segments (the control weighted by presses)."""
+        curves = np.concatenate([p.curves for p in parts])
+        weights = np.array([len(p.curves) for p in parts], float)
+        control = (
+            np.average([p.control for p in parts], axis=0, weights=weights)
+            if weights.sum()
+            else np.zeros(EVENT_PRE + EVENT_POST)
+        )
+        return Presses(curves, control, sum(p.total for p in parts))
+
+
+def presses(pressed: np.ndarray, motion: np.ndarray, fps: float) -> Presses:
+    """Responses around the presses likely to start a jump: fresh (the button
+    free for :data:`EVENT_FRESH_S` before) and calm (``|dy|`` below
+    :data:`EVENT_CALM_PX` on average over the :data:`EVENT_CALM_FRAMES`
+    frames before, so not already airborne or knocked around).
+
+    Choosing calm moments makes the frames after any of them look busier
+    than the ones before, press or not; the control, the same filters at
+    moments without a press nearby, measures that and is subtracted.
+
+    Args:
+        pressed: ``[F]`` whether :data:`EVENT_BUTTON` is pressed in each frame.
+        motion: ``[F - 1, 2]`` camera shift from each frame to the next.
+        fps: frame rate.
+    """
+    n = len(motion)
+    pressed = pressed[:n]
+    response = np.abs(motion[:, 1])
+    fresh = max(round(EVENT_FRESH_S * fps), EVENT_PRE)
+    window = EVENT_PRE + EVENT_POST
+
+    def calm(t: int) -> bool:
+        return response[t - EVENT_CALM_FRAMES : t].mean() < EVENT_CALM_PX
+
+    def fits(t: int) -> bool:
+        return fresh <= t <= n - EVENT_POST and calm(t)
+
+    onsets = np.flatnonzero(pressed[1:] & ~pressed[:-1]) + 1
+    kept = [t for t in onsets if fits(t) and not pressed[t - fresh : t].any()]
+    # Any press within the window around t rules t out as a control
+    near = np.convolve(pressed, np.ones(window), "full")[EVENT_POST - 1 :][:n] > 0
+    control = [t for t in range(n) if not near[t] and fits(t)]
+
+    def around(times: list[int]) -> np.ndarray:
+        return np.array(
+            [response[t - EVENT_PRE : t + EVENT_POST] for t in times]
+        ).reshape(-1, window)
+
+    control_curves = around(control)
+    return Presses(
+        around(kept),
+        control_curves.mean(0) if len(control_curves) else np.zeros(window),
+        len(onsets),
+    )
+
+
+def event_onset(curves: np.ndarray, control: np.ndarray) -> tuple[float, float]:
+    """The lag (fractional frames after the press) of the steepest rise of
+    the average response minus the control: the largest step from the 3
+    frames before a lag to the 3 frames from it on, refined by a parabola.
+    Also the step's size over the baseline's noise."""
+    mean = curves.mean(0) - control
+    lags = np.arange(EVENT_PRE, EVENT_PRE + EVENT_POST - 3)
+    steps = np.array([mean[i : i + 3].mean() - mean[i - 3 : i].mean() for i in lags])
+    k = int(np.argmax(steps))
+    noise = curves[:, :EVENT_PRE].std() / np.sqrt(len(curves)) + 1e-9
+    offset = 0.0
+    if 0 < k < len(steps) - 1:
+        y0, y1, y2 = steps[k - 1 : k + 2]
+        curvature = y0 - 2 * y1 + y2
+        offset = 0.5 * (y0 - y2) / curvature if curvature < 0 else 0.0
+    # A step between frames k - 1 and k is at k - 0.5
+    return k + offset - 0.5, float(steps[k] / noise)
+
+
+def event_estimate(found: Presses, fps: float, seed: int = 0) -> dict:
+    """The delay from press onsets (see step 5), with interval and
+    confidence."""
+    curves = found.curves
+    count = len(curves)
+    result = {
+        "video_delay_ms": None,
+        "confidence": "none",
+        "interval_ms": None,
+        "spread_ms": None,
+        "events": count,
+        "presses": found.total,
+        "snr": None,
+        "offset_ms": EVENT_OFFSET_MS,
+    }
+    if count < 3:
+        return result
+    frame_ms = 1000 / fps
+    lag, snr = event_onset(curves, found.control)
+    rng = np.random.default_rng(seed)
+    lags = [
+        event_onset(curves[rng.integers(0, count, count)], found.control)[0]
+        for _ in range(BOOTSTRAP)
+    ]
+    low, high = np.percentile(lags, [5, 95]) * frame_ms
+    delay = lag * frame_ms + EVENT_OFFSET_MS
+    half = float(np.hypot((high - low) / 2, EVENT_OFFSET_SPREAD_MS))
+    usable = count >= MIN_EVENTS and snr >= MIN_EVENT_SNR
+    if usable and half <= frame_ms:
+        confidence = "high"
+    elif usable and half <= 2 * frame_ms:
+        confidence = "medium"
+    else:
+        confidence = "low"
+    return result | {
+        "video_delay_ms": round(delay, 1),
+        "confidence": confidence,
+        "interval_ms": [round(delay - half, 1), round(delay + half, 1)],
+        "spread_ms": round(half, 1),
+        "snr": round(snr, 1),
+    }
+
+
+USABLE = ("high", "medium")
+"""Confidences whose estimate is used."""
+
+
+def combine(aiming: dict, events: dict, frame_ms: float) -> dict:
+    """One estimate from the aiming and event ones (see step 6)."""
+    usable = [e for e in (aiming, events) if e["confidence"] in USABLE]
+    none = {
+        "video_delay_ms": None,
+        "interval_ms": None,
+        "spread_ms": None,
+        "confidence": "none",
+        "from": [],
+    }
+    if not usable:
+        return none
+    names = {id(aiming): "aiming", id(events): "events"}
+    if len(usable) == 2:
+        a, b = usable
+        agree = (
+            abs(a["video_delay_ms"] - b["video_delay_ms"])
+            <= a["spread_ms"] + b["spread_ms"]
+        )
+        if agree:
+            weights = [1 / e["spread_ms"] ** 2 for e in usable]
+            delay = sum(w * e["video_delay_ms"] for w, e in zip(weights, usable)) / sum(
+                weights
+            )
+            half = 1 / np.sqrt(sum(weights))
+            chosen = {"from": ["aiming", "events"]}
+        else:
+            best = min(usable, key=lambda e: e["spread_ms"])
+            delay, half = best["video_delay_ms"], best["spread_ms"]
+            chosen = {"from": [names[id(best)]], "disagree": True}
+    else:
+        delay, half = usable[0]["video_delay_ms"], usable[0]["spread_ms"]
+        chosen = {"from": [names[id(usable[0])]]}
+    confidence = (
+        "high" if half <= frame_ms else "medium" if half <= 2 * frame_ms else "low"
+    )
+    return chosen | {
+        "video_delay_ms": round(delay, 1),
+        "interval_ms": [round(delay - half, 1), round(delay + half, 1)],
+        "spread_ms": round(float(half), 1),
+        "confidence": confidence,
+    }
+
+
+def session_estimates(path: str | Path, max_frames: int | None = None) -> dict:
+    """A session's own estimates, from aiming and from presses, and their
+    combination (see the module docs), from the first ``max_frames`` frames
+    of each segment if given."""
     session = load_session(path, video_delay_ms=0.0)
-    parts = []
+    parts, found = [], []
     for segment in session.segments:
         actions = segment.actions
         motion = segment_motion(segment, max_frames)
         parts.append(
             aim_stats(actions.gyro, actions.sticks, actions.mask, motion, segment.fps)
         )
-    return AimStats.join(parts) if parts else None
+        pressed = actions.buttons[:, BUTTON_NAMES.index(EVENT_BUTTON)] & actions.mask
+        found.append(presses(pressed, motion, segment.fps))
+    fps = session.segments[0].fps if session.segments else 30.0
+    aiming = estimate(AimStats.join(parts) if parts else _empty())
+    events = event_estimate(
+        Presses.join(found)
+        if found
+        else Presses(
+            np.zeros((0, EVENT_PRE + EVENT_POST)), np.zeros(EVENT_PRE + EVENT_POST), 0
+        ),
+        fps,
+    )
+    combined = combine(aiming, events, 1000 / fps)
+    source = "session" if combined["confidence"] in USABLE else None
+    return combined | {
+        "source": source,
+        "era": era(Path(path)),
+        "aiming": aiming,
+        "events": events,
+        "method": METHOD_VERSION,
+    }
 
 
 def calibrate(path: str | Path, max_frames: int | None = None) -> dict:
-    """Measure a session's ``video_delay_ms`` (see the module docs), from the
-    first ``max_frames`` frames of each segment if given."""
-    return estimate(session_stats(path, max_frames) or _empty())
+    """Measure a session's ``video_delay_ms`` from its own frames (see the
+    module docs), from the first ``max_frames`` frames of each segment if
+    given; the setup fallback needs the other sessions (see :func:`main`)."""
+    return session_estimates(path, max_frames)
 
 
 def _empty() -> AimStats:
@@ -358,11 +619,40 @@ def _empty() -> AimStats:
     )
 
 
-def capture_stamped(path: Path) -> bool:
-    """Whether a session's frames are stamped with the capture time."""
+def era(path: Path) -> str:
+    """The setup era a session was recorded in (see :data:`ERAS`)."""
     info = json.loads((path / "session.json").read_text())
     starts = [s.get("start_unix_ms") or 0 for s in info["video"]["segments"]]
-    return bool(starts) and min(starts) >= CAPTURE_STAMPED_SINCE_MS
+    start = min(starts, default=0)
+    return [name for name, since in ERAS if start >= since][-1]
+
+
+def setup_delays(entries: dict[str, dict]) -> dict[str, dict]:
+    """Each era's delay from its sessions with a delay of their own (by hand
+    or usable estimates): their inverse-variance weighted average, with an
+    interval covering both their own uncertainty and how much they differ."""
+    delays: dict[str, list[tuple[str, float, float]]] = {}
+    for name, entry in entries.items():
+        if entry.get("source") in ("session", "manual") and entry.get("era"):
+            spread = entry.get("spread_ms") or 1000 / 30
+            delays.setdefault(entry["era"], []).append(
+                (name, entry["video_delay_ms"], spread)
+            )
+    setups = {}
+    for era_name, known in delays.items():
+        values = np.array([d for _, d, _ in known])
+        weights = np.array([1 / s**2 for _, _, s in known])
+        mean = float(np.average(values, weights=weights))
+        between = float(np.sqrt(np.average((values - mean) ** 2, weights=weights)))
+        half = 1.645 * float(np.hypot(between, 1 / np.sqrt(weights.sum())))
+        setups[era_name] = {
+            "era": era_name,
+            "video_delay_ms": round(mean, 1),
+            "interval_ms": [round(mean - half, 1), round(mean + half, 1)],
+            "spread_ms": round(half, 1),
+            "sessions": [name for name, _, _ in known],
+        }
+    return setups
 
 
 def main() -> None:
@@ -373,55 +663,73 @@ def main() -> None:
     parser.add_argument(
         "--force", action="store_true", help="redo sessions already calibrated"
     )
+    parser.add_argument(
+        "--replace-manual",
+        action="store_true",
+        help="replace delays set by hand with computed ones",
+    )
     args = parser.parse_args()
 
     paths = list(args.sessions) + (find_sessions(args.all) if args.all else [])
     if not paths:
         parser.error("give session folders or --all ROOT")
     cache = read_calibration()
-    results, stamped = {}, {}
+    computed = {}
     for path in paths:
         known = cache.get(path.name, {})
-        if known.get("method") == METHOD_VERSION and not args.force:
-            results[path.name] = known
+        previous = (
+            known.get("computed", {}) if known.get("source") == "manual" else known
+        )
+        if previous.get("method") == METHOD_VERSION and not args.force:
             continue
-        stats = session_stats(path)
-        results[path.name] = estimate(stats or _empty())
-        if stats and capture_stamped(path):
-            stamped[path.name] = stats
-        print_result(path.name, results[path.name])
-
-    # Capture-stamped sessions share one delay: pool them for the short ones
-    by_fps: dict[float, list[str]] = {}
-    for name, stats in stamped.items():
-        by_fps.setdefault(stats.fps, []).append(name)
-    for names in by_fps.values():
-        if len(names) < 2:
-            continue
-        pooled = estimate(AimStats.join([stamped[n] for n in names]))
-        for name in names:
-            if results[name]["confidence"] in ("low", "none"):
-                results[name] = pooled | {"pooled": names, "own": results[name]}
-                print_result(name, results[name])
-
-    cache = read_calibration() | results
-    CALIBRATION_FILE.write_text(json.dumps(cache, indent=2) + "\n")
+        computed[path.name] = session_estimates(path)
+    cache = update_calibration(cache, computed, args.replace_manual)
+    for path in paths:
+        print_result(path.name, cache[path.name])
+    CALIBRATION_FILE.write_text(json.dumps(cache, indent=2, sort_keys=True) + "\n")
 
 
-def print_result(name: str, result: dict) -> None:
-    """One line per session."""
-    delay = result["video_delay_ms"]
-    delay = "   —   " if delay is None else f"{delay:5.0f} ms"
-    interval = result.get("interval_ms")
-    interval = (
-        "" if interval is None else f"90% [{interval[0]:.0f}, {interval[1]:.0f}] ms"
-    )
-    pooled = (
-        f"  pooled over {len(result['pooled'])} sessions" if "pooled" in result else ""
-    )
+def update_calibration(
+    cache: dict[str, dict], computed: dict[str, dict], replace_manual: bool = False
+) -> dict[str, dict]:
+    """The calibration file's entries with new computed ones: entries set by
+    hand stay (the computed result goes under ``computed``) unless
+    ``replace_manual``, and every session without a delay of its own falls
+    back to its setup era's."""
+    cache = {name: dict(entry) for name, entry in cache.items()}
+    for name, entry in computed.items():
+        known = cache.get(name, {})
+        if known.get("source") == "manual" and not replace_manual:
+            cache[name] = known | {"computed": entry, "era": entry["era"]}
+        else:
+            cache[name] = dict(entry)
+    for entry in cache.values():
+        if entry.get("source") in (None, "setup"):
+            entry.pop("setup", None)
+            entry["source"] = None
+    setups = setup_delays(cache)
+    for entry in cache.values():
+        setup = setups.get(entry.get("era")) if entry.get("source") is None else None
+        if setup:
+            entry |= {"source": "setup", "setup": setup}
+    return cache
+
+
+def print_result(name: str, entry: dict) -> None:
+    """One line per session: the applied delay and both own estimates."""
+    own = entry.get("computed", entry)
+
+    def delay(e: dict) -> str:
+        if not e or e.get("video_delay_ms") is None:
+            return "—"
+        return f"{e['video_delay_ms']:.0f} ms ±{e['spread_ms']:.0f} {e['confidence']}"
+
+    applied = entry.get("setup", entry).get("video_delay_ms")
+    applied = "—" if applied is None else f"{applied:.0f} ms"
     print(
-        f"{name}  {delay}  {result['confidence']:<6}  {interval}  "
-        f"aiming {result['aiming_s']} s in {result['bursts']} bursts{pooled}",
+        f"{name}  {applied:>7} ({entry.get('source') or 'unknown'})  "
+        f"aiming {delay(own.get('aiming', {}))} ({own.get('aiming', {}).get('aiming_s')} s)  "
+        f"events {delay(own.get('events', {}))} ({own.get('events', {}).get('events')} presses)",
         flush=True,
     )
 

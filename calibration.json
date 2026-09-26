@@ -1,80 +1,252 @@
 {
   "2026-09-25_11-26-22": {
-    "video_delay_ms": 410.2,
+    "aiming": {
+      "aiming_s": 223.0,
+      "bursts": 349,
+      "confidence": "high",
+      "interval_ms": [
+        397.5,
+        426.1
+      ],
+      "r2": 0.0761,
+      "spread_ms": 14.3,
+      "video_delay_ms": 410.2
+    },
     "confidence": "high",
-    "interval_ms": [
-      397.5,
-      426.1
+    "era": "arrival stamps",
+    "events": {
+      "confidence": "low",
+      "events": 47,
+      "interval_ms": [
+        341.6,
+        478.4
+      ],
+      "offset_ms": 33.0,
+      "presses": 238,
+      "snr": 5.6,
+      "spread_ms": 68.4,
+      "video_delay_ms": 410.0
+    },
+    "from": [
+      "aiming"
     ],
+    "interval_ms": [
+      395.9,
+      424.5
+    ],
+    "method": 5,
+    "source": "session",
     "spread_ms": 14.3,
-    "r2": 0.0761,
-    "aiming_s": 223.0,
-    "bursts": 349,
-    "method": 4
+    "video_delay_ms": 410.2
   },
   "2026-09-25_11-52-07": {
-    "video_delay_ms": 290.9,
-    "confidence": "low",
-    "interval_ms": [
-      -68.9,
-      776.3
+    "aiming": {
+      "aiming_s": 21.7,
+      "bursts": 45,
+      "confidence": "low",
+      "interval_ms": [
+        -68.9,
+        776.3
+      ],
+      "r2": 0.0263,
+      "spread_ms": 422.6,
+      "video_delay_ms": 290.9
+    },
+    "confidence": "high",
+    "era": "arrival stamps",
+    "events": {
+      "confidence": "high",
+      "events": 12,
+      "interval_ms": [
+        218.5,
+        271.2
+      ],
+      "offset_ms": 33.0,
+      "presses": 26,
+      "snr": 12.2,
+      "spread_ms": 26.4,
+      "video_delay_ms": 244.8
+    },
+    "from": [
+      "events"
     ],
-    "spread_ms": 422.6,
-    "r2": 0.0263,
-    "aiming_s": 21.7,
-    "bursts": 45,
-    "method": 4
+    "interval_ms": [
+      218.4,
+      271.2
+    ],
+    "method": 5,
+    "source": "session",
+    "spread_ms": 26.4,
+    "video_delay_ms": 244.8
   },
   "2026-09-25_11-55-36": {
-    "video_delay_ms": 275.7,
+    "aiming": {
+      "aiming_s": 24.3,
+      "bursts": 46,
+      "confidence": "high",
+      "interval_ms": [
+        261.7,
+        291.8
+      ],
+      "r2": 0.0596,
+      "spread_ms": 15.1,
+      "video_delay_ms": 275.7
+    },
     "confidence": "high",
-    "interval_ms": [
-      261.7,
-      291.8
+    "era": "arrival stamps",
+    "events": {
+      "confidence": "low",
+      "events": 8,
+      "interval_ms": [
+        95.5,
+        392.8
+      ],
+      "offset_ms": 33.0,
+      "presses": 17,
+      "snr": 12.4,
+      "spread_ms": 148.7,
+      "video_delay_ms": 244.1
+    },
+    "from": [
+      "aiming"
     ],
+    "interval_ms": [
+      260.6,
+      290.8
+    ],
+    "method": 5,
+    "source": "session",
     "spread_ms": 15.1,
-    "r2": 0.0596,
-    "aiming_s": 24.3,
-    "bursts": 46,
-    "method": 4
+    "video_delay_ms": 275.7
   },
   "2026-09-25_13-06-16": {
-    "video_delay_ms": 199.5,
+    "aiming": {
+      "aiming_s": 148.5,
+      "bursts": 195,
+      "confidence": "high",
+      "interval_ms": [
+        183.6,
+        229.3
+      ],
+      "r2": 0.0225,
+      "spread_ms": 22.8,
+      "video_delay_ms": 199.5
+    },
     "confidence": "high",
-    "interval_ms": [
-      183.6,
-      229.3
+    "era": "arrival stamps",
+    "events": {
+      "confidence": "high",
+      "events": 35,
+      "interval_ms": [
+        186.1,
+        227.9
+      ],
+      "offset_ms": 33.0,
+      "presses": 110,
+      "snr": 9.7,
+      "spread_ms": 20.9,
+      "video_delay_ms": 207.0
+    },
+    "from": [
+      "aiming",
+      "events"
     ],
-    "spread_ms": 22.8,
-    "r2": 0.0225,
-    "aiming_s": 148.5,
-    "bursts": 195,
-    "method": 4
+    "interval_ms": [
+      188.2,
+      219.0
+    ],
+    "method": 5,
+    "source": "session",
+    "spread_ms": 15.4,
+    "video_delay_ms": 203.6
   },
   "2026-09-25_13-47-35": {
-    "video_delay_ms": 780.9,
-    "confidence": "low",
-    "interval_ms": [
-      68.3,
-      899.8
+    "aiming": {
+      "aiming_s": 8.5,
+      "bursts": 16,
+      "confidence": "low",
+      "interval_ms": [
+        68.3,
+        899.8
+      ],
+      "r2": 0.0419,
+      "spread_ms": 415.7,
+      "video_delay_ms": 780.9
+    },
+    "confidence": "high",
+    "era": "arrival stamps",
+    "events": {
+      "confidence": "high",
+      "events": 7,
+      "interval_ms": [
+        184.4,
+        225.7
+      ],
+      "offset_ms": 33.0,
+      "presses": 10,
+      "snr": 13.5,
+      "spread_ms": 20.6,
+      "video_delay_ms": 205.0
+    },
+    "from": [
+      "events"
     ],
-    "spread_ms": 415.7,
-    "r2": 0.0419,
-    "aiming_s": 8.5,
-    "bursts": 16,
-    "method": 4
+    "interval_ms": [
+      184.4,
+      225.6
+    ],
+    "method": 5,
+    "source": "session",
+    "spread_ms": 20.6,
+    "video_delay_ms": 205.0
   },
   "2026-09-25_14-05-24": {
-    "video_delay_ms": 209.9,
-    "confidence": "low",
-    "interval_ms": [
-      -166.7,
-      383.2
-    ],
-    "spread_ms": 274.9,
-    "r2": 0.0344,
-    "aiming_s": 8.5,
-    "bursts": 14,
-    "method": 4
+    "aiming": {
+      "aiming_s": 8.5,
+      "bursts": 14,
+      "confidence": "low",
+      "interval_ms": [
+        -166.7,
+        383.2
+      ],
+      "r2": 0.0344,
+      "spread_ms": 274.9,
+      "video_delay_ms": 209.9
+    },
+    "confidence": "none",
+    "era": "arrival stamps",
+    "events": {
+      "confidence": "low",
+      "events": 6,
+      "interval_ms": [
+        -72.5,
+        445.7
+      ],
+      "offset_ms": 33.0,
+      "presses": 11,
+      "snr": 7.1,
+      "spread_ms": 259.1,
+      "video_delay_ms": 186.6
+    },
+    "from": [],
+    "method": 5,
+    "setup": {
+      "era": "arrival stamps",
+      "interval_ms": [
+        145.0,
+        422.9
+      ],
+      "sessions": [
+        "2026-09-25_11-26-22",
+        "2026-09-25_11-52-07",
+        "2026-09-25_11-55-36",
+        "2026-09-25_13-06-16",
+        "2026-09-25_13-47-35"
+      ],
+      "spread_ms": 139.0,
+      "video_delay_ms": 284.0
+    },
+    "source": "setup",
+    "spread_ms": null
   }
 }
