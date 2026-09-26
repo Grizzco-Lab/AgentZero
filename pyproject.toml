@@ -14,6 +14,7 @@ dependencies = [
     "torch>=2.14.0",
     "torchcodec>=0.16.0",
     "torchvision>=0.29.0",
+    "transformers>=5.17.0",
 ]
 
 [project.scripts]
@@ -25,6 +26,7 @@ agentzero-split = "agentzero.idm.split:main"
 agentzero-train = "agentzero.idm.train:main"
 agentzero-predict = "agentzero.idm.predict:main"
 agentzero-eval = "agentzero.idm.evaluate:main"
+agentzero-track-serve = "agentzero.track.serve:main"
 
 [build-system]
 requires = ["uv_build>=0.12.10,<0.13.0"]
