@@ -3,9 +3,11 @@
 A session folder holds ``session.json``, ``controller.bin`` and one video
 file per segment (pausing a recording starts a new segment). Frame ``n`` of
 a segment is shown at ``start_unix_ms + pts_n`` on the host clock, where
-``pts_n`` is its presentation time in the file. Current recordings have a
-constant frame rate, so ``pts_n = n * 1000 / fps`` (up to the container's
-1 ms rounding); older ones (no ``fps`` in ``session.json``) have gaps.
+``pts_n`` is its presentation time in the file. Current recordings (with
+``fps`` in ``session.json``) have a constant frame rate, so
+``pts_n = n * 1000 / fps`` and only the frame count is read, from the
+container's header. Older ones have gaps, so their packets are probed once
+and the result kept in :data:`PROBE_CACHE_FILE`.
 With "Record sound" on, a segment's file also has an Opus audio track that
 starts with the first frame, so audio time ``t`` lines up with video time
 ``t``.
@@ -41,6 +43,15 @@ CALIBRATION_FILE = Path(
 """Calibrated delays by session folder name, written by ``agentzero-calibrate``
 (``calibration.json`` at the repository root; override with
 ``AGENTZERO_CALIBRATION``)."""
+
+PROBE_CACHE_FILE = Path(
+    os.environ.get(
+        "AGENTZERO_PROBE_CACHE",
+        Path(__file__).resolve().parents[3] / ".cache" / "probe.json",
+    )
+)
+"""Packet timestamps of older, variable-rate videos, keyed by path, size and
+modification time (override with ``AGENTZERO_PROBE_CACHE``)."""
 
 
 def read_calibration() -> dict[str, dict]:
@@ -150,36 +161,58 @@ def align(
     )
 
 
+def ffprobe(path: str | Path, entries: str) -> dict:
+    """Run ``ffprobe`` on the first video stream and return its JSON output."""
+    result = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0"]
+        + ["-show_entries", entries, "-of", "json", str(path)],
+        capture_output=True,
+        check=True,
+        text=True,
+    )
+    return json.loads(result.stdout)
+
+
 def probe_frames(path: str | Path) -> tuple[float, np.ndarray]:
     """Read a video's nominal frame rate and frame presentation times.
 
-    Runs ``ffprobe`` over the packets only (no decoding).
+    Reads every packet (no decoding), so the whole file; results are cached
+    in :data:`PROBE_CACHE_FILE` by path, size and modification time.
 
     Returns:
         The stream's frame rate and the sorted presentation times in ms,
         one per frame in decoding index order.
     """
-    result = subprocess.run(
-        [
-            "ffprobe",
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-show_entries",
-            "stream=r_frame_rate:packet=pts_time",
-            "-of",
-            "json",
-            str(path),
-        ],
-        capture_output=True,
-        check=True,
-        text=True,
+    path = Path(path).resolve()
+    stat = path.stat()
+    key = f"{path}:{stat.st_size}:{stat.st_mtime_ns}"
+    cache = (
+        json.loads(PROBE_CACHE_FILE.read_text()) if PROBE_CACHE_FILE.is_file() else {}
     )
-    info = json.loads(result.stdout)
-    num, den = info["streams"][0]["r_frame_rate"].split("/")
-    pts = np.sort([float(p["pts_time"]) for p in info["packets"]])
-    return int(num) / int(den), pts * 1000
+    if key not in cache:
+        info = ffprobe(path, "stream=r_frame_rate:packet=pts_time")
+        num, den = info["streams"][0]["r_frame_rate"].split("/")
+        pts = sorted(float(p["pts_time"]) * 1000 for p in info["packets"])
+        cache[key] = {"fps": int(num) / int(den), "pts_ms": pts}
+        PROBE_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        PROBE_CACHE_FILE.write_text(json.dumps(cache))
+    return cache[key]["fps"], np.array(cache[key]["pts_ms"])
+
+
+def header_frame_count(path: str | Path, fps: float) -> int | None:
+    """Frame count of a constant-rate video from the ``DURATION`` tag its
+    muxer wrote for the video stream, or None if there is none.
+
+    Only the header is read. The container's own duration would not do: it
+    also covers a sound track that may run a little longer.
+    """
+    info = ffprobe(path, "stream_tags=DURATION")
+    duration = info["streams"][0].get("tags", {}).get("DURATION")
+    if duration is None:
+        return None
+    hours, minutes, seconds = duration.split(":")
+    total = int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+    return round(total * fps)
 
 
 @dataclass
@@ -194,6 +227,9 @@ class Segment:
     """Nominal frame rate."""
     has_audio: bool
     """Whether the file has a sound track."""
+    constant_rate: bool
+    """Whether frame ``n`` is at ``n / fps`` (current recordings), so the
+    video can be opened and seeked without scanning it."""
     actions: FrameActions
     """Actions aligned to every frame of the video."""
 
@@ -274,12 +310,25 @@ def load_session(
     segments = []
     for entry in info["video"]["segments"]:
         video = path / entry["file"]
-        probed_fps, pts_ms = probe_frames(video)
-        fps = float(info["video"].get("fps", probed_fps))
+        fps = info["video"].get("fps")
+        count = header_frame_count(video, fps) if fps else None
+        if count is not None:
+            pts_ms = np.arange(count) * 1000 / fps
+        else:
+            probed_fps, pts_ms = probe_frames(video)
+            fps = fps or probed_fps
         frame_time_ms = entry["start_unix_ms"] + pts_ms - video_delay_ms
         actions = align(controller, frame_time_ms, 1000 / fps, controller_shift_ms)
-        has_audio = "audio_start_unix_ms" in entry
-        segments.append(Segment(video, entry["start_unix_ms"], fps, has_audio, actions))
+        segments.append(
+            Segment(
+                video,
+                entry["start_unix_ms"],
+                float(fps),
+                "audio_start_unix_ms" in entry,
+                count is not None,
+                actions,
+            )
+        )
     settings = info.get("game_settings")
     game_settings = GameSettings(**settings) if settings is not None else None
     return Session(

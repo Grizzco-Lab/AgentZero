@@ -113,6 +113,11 @@ that captures the video. Each session folder `YYYY-MM-DD_HH-MM-SS/` holds:
 - `video-NN.mkv`: H.264, 16:9, constant frame rate; with sound, also an Opus
   track (48 kHz stereo) that starts with the first frame.
 
+Opening a session reads only headers: frame `n` of a current recording is at
+`start_unix_ms + n * 1000 / fps` and the frame count comes from the video
+header. Older sessions (no `fps` in `session.json`) have gaps, so their
+packet timestamps are probed once and cached in `.cache/probe.json`.
+
 `agentzero.data` turns a session into one table per segment with, for every
 video frame: buttons pressed (at any / every report in the frame), mean raw
 stick positions, gyro rotation in degrees, mean acceleration in g and a mask
@@ -127,7 +132,10 @@ capture time but still include the game, display and capture card latency.
 `agentzero-calibrate` measures it: gyro aiming and the right stick turn the
 camera at once, so it cross-correlates the controller's rotation with the
 camera motion in the video (phase correlation between frames) and finds the
-lag, per 2000-frame window and signal, skipping menus:
+lag, per 2000-frame window and signal, skipping menus. Each signal must
+correlate with the sign seen in sessions checked by eye (yaw with horizontal
+motion positively, pitch with vertical and right stick x with horizontal
+negatively), so noise of the other sign never counts:
 
 ```bash
 uv run agentzero-calibrate --all /home/cjr/DropboxRemote/SalmonRun/Dataset

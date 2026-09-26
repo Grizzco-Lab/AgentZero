@@ -7,9 +7,14 @@ grayscale, downscaled centre crop (away from the HUD, Hann-windowed) gives the
 camera's shift. Three signals are cross-correlated with it over lags of
 :data:`LAGS` frames, per window of :data:`WINDOW` frames:
 
-- ``gyro_z`` (yaw rate) with the horizontal shift,
-- ``gyro_y`` (pitch rate) with the vertical shift,
-- ``stick_rx`` (right stick x) with the horizontal shift.
+- ``gyro_z`` (yaw rate) with the horizontal shift, positively,
+- ``gyro_y`` (pitch rate) with the vertical shift, negatively,
+- ``stick_rx`` (right stick x) with the horizontal shift, negatively.
+
+The signs (see :data:`SIGNS`, measured on sessions checked by eye) are
+required: a peak of the other sign is noise or a distractor, so a session
+whose correlations are all noise ends with low or no confidence rather than
+a made-up delay.
 
 Frames without controller reports are left out and windows with little camera
 motion (menus, the lobby) are skipped. The session's delay is the median of
@@ -35,7 +40,7 @@ from agentzero.data.session import (
     read_calibration,
 )
 
-METHOD_VERSION = 2
+METHOD_VERSION = 3
 """Bumped when the method changes, so older results can be told apart."""
 
 LAGS = range(-5, 31)
@@ -43,6 +48,9 @@ LAGS = range(-5, 31)
 
 WINDOW = 2000
 """Frames per window."""
+
+SIGNS = {"gyro_z": 1, "gyro_y": -1, "stick_rx": -1}
+"""Expected sign of each signal's correlation with the camera's shift."""
 
 MIN_CORRELATION = 0.1
 """Correlations below this are not used."""
@@ -97,18 +105,23 @@ def segment_motion(segment: Segment, max_frames: int | None = None) -> np.ndarra
 
 
 def lag_correlation(
-    series: np.ndarray, target: np.ndarray, valid: np.ndarray, lags=LAGS
+    series: np.ndarray,
+    target: np.ndarray,
+    valid: np.ndarray,
+    sign: int = 1,
+    lags=LAGS,
 ) -> tuple[float, float]:
     """Lag at which ``target`` best follows ``series``.
 
     Correlates ``series[i]`` with ``target[i + lag]`` over the ``i`` where
-    ``valid[i]``, takes the lag with the largest absolute correlation and
-    refines it with a parabola through the neighbouring lags.
+    ``valid[i]``, takes the lag where ``sign * correlation`` is largest (a
+    peak of the other sign is a distractor, never the answer) and refines it
+    with a parabola through the neighbouring lags.
 
     Returns:
-        The lag in (fractional) frames and the correlation at the peak. A
-        peak at either end of ``lags`` may lie outside them, so its
-        correlation is returned as 0.
+        The lag in (fractional) frames and the correlation at the peak. The
+        correlation is 0 when no lag has the expected sign, or when the peak
+        is at either end of ``lags`` and may lie outside them.
     """
     n = len(series)
     correlations = []
@@ -118,11 +131,11 @@ def lag_correlation(
         a, b = series[i], target[i + lag]
         ok = len(i) > 2 and a.std() > 0 and b.std() > 0
         correlations.append(np.corrcoef(a, b)[0, 1] if ok else 0.0)
-    correlations = np.array(correlations)
-    k = int(np.argmax(np.abs(correlations)))
-    if not 0 < k < len(correlations) - 1:
+    scores = sign * np.array(correlations)
+    k = int(np.argmax(scores))
+    if scores[k] <= 0 or not 0 < k < len(scores) - 1:
         return float(lags[k]), 0.0
-    y0, y1, y2 = np.abs(correlations[k - 1 : k + 2])
+    y0, y1, y2 = scores[k - 1 : k + 2]
     curvature = y0 - 2 * y1 + y2
     offset = 0.5 * (y0 - y2) / curvature if curvature < 0 else 0.0
     return lags[k] + offset, float(correlations[k])
@@ -165,7 +178,7 @@ def segment_estimates(
             continue
         for name, (series, target) in signals.items():
             lag, corr = lag_correlation(
-                series[start:stop], target[start:stop], valid[start:stop]
+                series[start:stop], target[start:stop], valid[start:stop], SIGNS[name]
             )
             estimates.append(
                 {
@@ -198,6 +211,7 @@ def calibrate(path: str | Path, max_frames: int | None = None) -> dict:
         found, missed = segment_estimates(segment, max_frames)
         estimates += found
         skipped += missed
+    # Correlations are 0 or of the expected sign, so their size is the weight
     used = [e for e in estimates if abs(e["corr"]) >= MIN_CORRELATION]
     frame_ms = 1000 / session.segments[0].fps if session.segments else 0.0
     result = {
@@ -222,7 +236,7 @@ def calibrate(path: str | Path, max_frames: int | None = None) -> dict:
         confidence = "medium"
     else:
         confidence = "low"
-    for name in ("gyro_z", "gyro_y", "stick_rx"):
+    for name in SIGNS:
         mine = [e for e in used if e["signal"] == name]
         if mine:
             result["signals"][name] = {

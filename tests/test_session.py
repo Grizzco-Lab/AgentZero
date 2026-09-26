@@ -85,8 +85,8 @@ def test_clip_dataset(sessions_by_height):
         len(segment) - 16, len(segment)
     )
     assert torch.equal(item["frames"], raw.data)
-    # The decoder sees as many frames as ffprobe found timestamps
-    assert dataset._decoders[0].metadata.num_frames == len(segment)
+    # As many frames as a full scan of the video finds
+    assert VideoDecoder(segment.video).metadata.num_frames == len(segment)
     assert "audio" not in item
     # Sessions without sound give no audio
     assert ClipDataset(sessions, clip_len=16, with_audio=True)[0]["audio"] is None

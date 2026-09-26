@@ -179,10 +179,12 @@ class Inspector:
         return int(rng.randint(len(self.segment)))
 
 
-def session_summary(path: Path) -> dict:
+def session_summary(path: Path, calibration: dict[str, dict]) -> dict:
     """What the session picker shows about a session, read without loading it:
     start and stop times, segments, video height and fps, sound, game
-    settings and the calibrated delay."""
+    settings and the calibrated delay (from ``calibration``, the cache read
+    once per listing). Only older sessions, which do not record their height
+    and fps, have a video header opened."""
     info = json.loads((path / "session.json").read_text())
     video = info["video"]
     segments = video["segments"]
@@ -194,7 +196,7 @@ def session_summary(path: Path) -> dict:
         ).metadata
         height = height or metadata.height
         fps = fps or metadata.average_fps_from_header
-    calibration = read_calibration().get(path.name)
+    calibration = calibration.get(path.name)
     return {
         "name": path.name,
         "started_at_unix_ms": info.get("started_at_unix_ms"),
@@ -251,8 +253,9 @@ class Library:
         """:func:`session_summary` of every session, newest first."""
         with self._lock:
             if self._summaries is None:
+                calibration = read_calibration()
                 self._summaries = [
-                    session_summary(self.paths[name])
+                    session_summary(self.paths[name], calibration)
                     for name in sorted(self.paths, reverse=True)
                 ]
             return self._summaries

@@ -3,7 +3,12 @@
 import numpy as np
 import pytest
 
-from agentzero.data.calibrate import calibrate, frame_motion, lag_correlation
+from agentzero.data.calibrate import (
+    MIN_CORRELATION,
+    calibrate,
+    frame_motion,
+    lag_correlation,
+)
 
 GAMEPLAY = "2026-09-25_11-26-22"
 """A Salmon Run session whose delay was confirmed by eye at about 400 ms."""
@@ -30,6 +35,24 @@ def test_synthetic_lag():
     estimate, corr = lag_correlation(series, motion[:, 0], np.ones(len(motion), bool))
     assert abs(estimate - lag) < 0.5
     assert corr > 0.5
+
+
+def test_distractor_of_the_wrong_sign():
+    rng = np.random.default_rng(1)
+    target = rng.normal(size=2000)
+    valid = np.ones(len(target), bool)
+    # A weak true peak at 7 frames and a stronger anti-correlated one at 20
+    series = 0.4 * np.roll(target, -7) - 0.8 * np.roll(target, -20)
+    series += rng.normal(0, 0.3, len(target))
+    estimate, corr = lag_correlation(series, target, valid, sign=1)
+    assert abs(estimate - 7) < 0.5
+    assert corr > 0.2
+    # Only the distractor: nothing of the expected sign stands out
+    _, corr = lag_correlation(-np.roll(target, -20), target, valid, sign=1)
+    assert corr < MIN_CORRELATION
+    # Expecting a negative correlation finds it instead
+    _, corr = lag_correlation(-np.roll(target, -20), target, valid, sign=-1)
+    assert corr < -0.9
 
 
 def test_gameplay_delay(session_dirs):

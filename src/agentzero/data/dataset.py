@@ -48,6 +48,8 @@ def open_video(
     return VideoDecoder(
         segment.video,
         dimension_order=dimension_order,
+        # Constant-rate videos seek by n / fps, without scanning the file
+        seek_mode="approximate" if segment.constant_rate else "exact",
         transforms=None if same else [Resize((height, width))],
     )
 
