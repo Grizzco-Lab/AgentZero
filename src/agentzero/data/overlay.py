@@ -16,7 +16,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from agentzero.data.controller import BUTTON_NAMES
-from agentzero.data.dataset import HEIGHT, WIDTH, open_video
+from agentzero.data.dataset import HEIGHT, WIDTH, decodable_frames, open_video
 from agentzero.data.session import Segment, load_session
 
 GYRO_FULL_SCALE_DPS = 300.0
@@ -113,7 +113,7 @@ def render(
     """Write ``segment`` with its actions drawn on every frame to ``output``,
     at ``h`` x ``w`` pixels."""
     decoder = open_video(segment, h, w, dimension_order="NHWC")
-    frames = len(segment)
+    frames = decodable_frames(segment)
     command = ["ffmpeg", "-v", "error", "-y"]
     command += ["-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}"]
     command += ["-r", str(segment.fps), "-i", "-"]

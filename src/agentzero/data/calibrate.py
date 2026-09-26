@@ -2,36 +2,53 @@
 
 In Splatoon 3, gyro aiming and the right stick turn the camera at once, so the
 video's camera motion follows the controller's rotation by the input-to-video
-delay. For every pair of consecutive frames, phase correlation on a
-grayscale, downscaled centre crop (away from the HUD, Hann-windowed) gives the
-camera's shift. Three signals are cross-correlated with it over lags of
-:data:`LAGS` frames, per window of :data:`WINDOW` frames:
+delay. The method (version :data:`METHOD_VERSION`):
 
-- ``gyro_z`` (yaw rate) with the horizontal shift, positively,
-- ``gyro_y`` (pitch rate) with the vertical shift, negatively,
-- ``stick_rx`` (right stick x) with the horizontal shift, negatively.
+1. **Camera motion.** For every pair of consecutive frames, phase correlation
+   on a grayscale 360p centre crop (away from the HUD, Hann-windowed) gives
+   the camera's shift ``(dx, dy)`` in pixels, refined below a pixel with a
+   parabola through the correlation peak.
+2. **Aiming frames.** Only frames with clear aiming input count: gyro yaw or
+   pitch above :data:`AIM_DPS`, or the right stick's x off centre by more
+   than :data:`AIM_STICK`, grown by :data:`AIM_GROW` frames so that starts
+   and ends of a movement count too. Frames where the left stick is pushed
+   past :data:`WALK_STICK` are left out, since running moves the picture as
+   well, and so are frames without controller reports. Consecutive aiming
+   frames form a burst.
+3. **Joint fit per lag.** For each lag ``L`` in :data:`LAGS` frames, least
+   squares over all aiming frames of the session fit
+   ``dx[t + L] = a·gyro_z[t] + b·(stick_x[t] − 2048)`` and
+   ``dy[t + L] = c·gyro_y[t]`` (with offsets). Yaw and the stick turn the
+   camera the same way, so ``a`` and ``b`` must have opposite signs (which
+   one is positive depends on the game's invert setting); a fit breaking
+   that drops the offending term. The lag explaining the most of the
+   motion's variance (R²) wins, refined below a frame with a parabola.
+4. **Confidence.** The aiming bursts are resampled
+   (:data:`BOOTSTRAP` times) and the fit repeated; the 90% interval of the
+   lags says how sure the estimate is. ``high``: the interval is within ±1
+   frame and there are at least :data:`HIGH_AIMING_S` seconds of aiming;
+   ``medium``: within ±2 frames and :data:`MEDIUM_AIMING_S` seconds;
+   ``low`` otherwise, and ``none`` without aiming.
 
-The signs (see :data:`SIGNS`, measured on sessions checked by eye) are
-required: a peak of the other sign is noise or a distractor, so a session
-whose correlations are all noise ends with low or no confidence rather than
-a made-up delay.
+Sessions recorded after the studio started stamping frames with the capture
+card's own clock (:data:`CAPTURE_STAMPED_SINCE_MS`) share one setup delay:
+when such a session is too short to be confident on its own, it gets the
+estimate pooled over all such sessions calibrated in the same run, and the
+result says so.
 
-Frames without controller reports are left out and windows with little camera
-motion (menus, the lobby) are skipped. The session's delay is the median of
-the per-window, per-signal lags weighted by their correlation, with sub-frame
-peaks from a parabola. Results go to
-:data:`~agentzero.data.session.CALIBRATION_FILE`. Usage::
+Results go to :data:`~agentzero.data.session.CALIBRATION_FILE`. Usage::
 
     uv run agentzero-calibrate <session_dir>... [--all ROOT] [--force]
 """
 
 import argparse
 import json
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
-from agentzero.data.dataset import open_video
+from agentzero.data.dataset import decodable_frames, open_video
 from agentzero.data.session import (
     CALIBRATION_FILE,
     Segment,
@@ -40,29 +57,42 @@ from agentzero.data.session import (
     read_calibration,
 )
 
-METHOD_VERSION = 3
+METHOD_VERSION = 4
 """Bumped when the method changes, so older results can be told apart."""
 
-LAGS = range(-5, 31)
+LAGS = np.arange(-5, 31)
 """Lags searched, in frames."""
 
-WINDOW = 2000
-"""Frames per window."""
+AIM_DPS = 15.0
+"""Gyro yaw or pitch rate, in °/s, that counts as aiming."""
 
-SIGNS = {"gyro_z": 1, "gyro_y": -1, "stick_rx": -1}
-"""Expected sign of each signal's correlation with the camera's shift."""
+AIM_STICK = 300
+"""Right stick x deflection (raw units from 2048) that counts as aiming."""
 
-MIN_CORRELATION = 0.1
-"""Correlations below this are not used."""
+AIM_GROW = 5
+"""Frames added before and after aiming input."""
 
-MIN_MOVING = 0.3
-"""Windows where fewer frames than this show camera motion are skipped."""
+WALK_STICK = 1500
+"""Left stick deflection (raw units from the centre) that counts as running."""
 
-MOTION_SIZE = (180, 320)
+BOOTSTRAP = 200
+"""Resamplings of the aiming bursts for the confidence interval."""
+
+HIGH_AIMING_S = 10.0
+"""Seconds of aiming needed for high confidence."""
+
+MEDIUM_AIMING_S = 5.0
+"""Seconds of aiming needed for medium confidence."""
+
+CAPTURE_STAMPED_SINCE_MS = 1_790_378_555_000
+"""Sessions starting after this (procon-rs e75fba7, 2026-09-25 23:22 UTC)
+have frames stamped with the capture time, so they share one setup delay."""
+
+MOTION_SIZE = (360, 640)
 """Height and width frames are decoded at to measure motion."""
 
-MOTION_CROP = (slice(36, 144), slice(48, 272))
-"""Centre crop of the downscaled frame, away from the HUD."""
+MOTION_CROP = (slice(72, 288), slice(96, 544))
+"""Centre crop of the decoded frame, away from the HUD."""
 
 CHUNK = 256
 """Frames decoded at a time."""
@@ -75,18 +105,27 @@ def frame_motion(gray: np.ndarray) -> np.ndarray:
         gray: float ``[N, H, W]`` grayscale frames.
 
     Returns:
-        float32 ``[N - 1, 2]``: whole-pixel ``(dx, dy)`` of frame ``i + 1``
-        relative to frame ``i``.
+        float32 ``[N - 1, 2]``: ``(dx, dy)`` of frame ``i + 1`` relative to
+        frame ``i``, refined below a pixel by a parabola through the peak.
     """
     n, h, w = gray.shape
     window = np.outer(np.hanning(h), np.hanning(w)).astype(np.float32)
     spectra = np.fft.fft2(gray.astype(np.float32) * window)
     cross = spectra[1:] * np.conj(spectra[:-1])
     cross /= np.abs(cross) + 1e-9
-    peaks = np.fft.ifft2(cross).real.reshape(n - 1, -1).argmax(1)
-    y, x = np.unravel_index(peaks, (h, w))
-    x = np.where(x < w // 2, x, x - w)
-    y = np.where(y < h // 2, y, y - h)
+    corr = np.fft.ifft2(cross).real
+    y, x = np.unravel_index(corr.reshape(n - 1, -1).argmax(1), (h, w))
+    i = np.arange(n - 1)
+
+    def refine(before, peak, after):
+        curvature = before - 2 * peak + after
+        safe = np.where(curvature < 0, curvature, -1.0)
+        return np.where(curvature < 0, 0.5 * (before - after) / safe, 0.0)
+
+    fx = refine(corr[i, y, (x - 1) % w], corr[i, y, x], corr[i, y, (x + 1) % w])
+    fy = refine(corr[i, (y - 1) % h, x], corr[i, y, x], corr[i, (y + 1) % h, x])
+    x = np.where(x < w // 2, x, x - w) + fx
+    y = np.where(y < h // 2, y, y - h) + fy
     return np.stack([x, y], 1).astype(np.float32)
 
 
@@ -94,7 +133,7 @@ def segment_motion(segment: Segment, max_frames: int | None = None) -> np.ndarra
     """Camera shift from each frame of ``segment`` to the next, ``[F - 1, 2]``,
     over the first ``max_frames`` frames if given."""
     decoder = open_video(segment, *MOTION_SIZE)
-    frames = min(len(segment), max_frames or len(segment))
+    frames = min(decodable_frames(segment), max_frames or len(segment))
     motion = []
     for start in range(0, frames - 1, CHUNK):
         stop = min(start + CHUNK + 1, frames)
@@ -104,158 +143,226 @@ def segment_motion(segment: Segment, max_frames: int | None = None) -> np.ndarra
     return np.concatenate(motion) if motion else np.zeros((0, 2), np.float32)
 
 
-def lag_correlation(
-    series: np.ndarray,
-    target: np.ndarray,
-    valid: np.ndarray,
-    sign: int = 1,
-    lags=LAGS,
-) -> tuple[float, float]:
-    """Lag at which ``target`` best follows ``series``.
+def aiming_mask(
+    gyro: np.ndarray, sticks: np.ndarray, valid: np.ndarray, fps: float
+) -> np.ndarray:
+    """Frames with clear aiming input and no running (see step 2 above).
 
-    Correlates ``series[i]`` with ``target[i + lag]`` over the ``i`` where
-    ``valid[i]``, takes the lag where ``sign * correlation`` is largest (a
-    peak of the other sign is a distractor, never the answer) and refines it
-    with a parabola through the neighbouring lags.
-
-    Returns:
-        The lag in (fractional) frames and the correlation at the peak. The
-        correlation is 0 when no lag has the expected sign, or when the peak
-        is at either end of ``lags`` and may lie outside them.
+    Args:
+        gyro: ``[F, 3]`` rotation over each frame in degrees.
+        sticks: ``[F, 4]`` raw sticks (lx, ly, rx, ry).
+        valid: ``[F]`` frames with controller reports.
+        fps: frame rate.
     """
-    n = len(series)
-    correlations = []
-    for lag in lags:
-        i = np.arange(max(0, -lag), min(n, n - lag))
-        i = i[valid[i]]
-        a, b = series[i], target[i + lag]
-        ok = len(i) > 2 and a.std() > 0 and b.std() > 0
-        correlations.append(np.corrcoef(a, b)[0, 1] if ok else 0.0)
-    scores = sign * np.array(correlations)
-    k = int(np.argmax(scores))
-    if scores[k] <= 0 or not 0 < k < len(scores) - 1:
-        return float(lags[k]), 0.0
-    y0, y1, y2 = scores[k - 1 : k + 2]
+    sticks = sticks.astype(np.float64) - 2048
+    rate = np.abs(gyro) * fps
+    aiming = (rate[:, 2] > AIM_DPS) | (rate[:, 1] > AIM_DPS)
+    aiming |= np.abs(sticks[:, 2]) > AIM_STICK
+    aiming = np.convolve(aiming, np.ones(2 * AIM_GROW + 1), "same") > 0
+    running = np.hypot(sticks[:, 0], sticks[:, 1]) > WALK_STICK
+    return aiming & ~running & valid
+
+
+def bursts(mask: np.ndarray) -> list[tuple[int, int]]:
+    """Runs ``[start, stop)`` of consecutive true frames."""
+    edges = np.flatnonzero(np.diff(np.concatenate([[0], mask.astype(int), [0]])))
+    return list(zip(edges[::2].tolist(), edges[1::2].tolist()))
+
+
+@dataclass
+class AimStats:
+    """Least-squares sums of every aiming burst at every lag, so fits over
+    any resampling of bursts are cheap.
+
+    ``horizontal[b, l]`` is ``Xᵀ[X y]`` for ``X = [1, gyro_z, stick_x]`` and
+    ``y = dx`` at lag ``LAGS[l]``; ``vertical`` the same for
+    ``X = [1, gyro_y]`` and ``y = dy``; ``squares[b, l]`` holds ``yᵀy`` of
+    both.
+    """
+
+    horizontal: np.ndarray
+    """``[B, L, 3, 4]``"""
+    vertical: np.ndarray
+    """``[B, L, 2, 3]``"""
+    squares: np.ndarray
+    """``[B, L, 2]``"""
+    fps: float
+    """Frame rate of the frames."""
+    aiming_s: float
+    """Seconds of aiming frames."""
+
+    @staticmethod
+    def join(parts: list[AimStats]) -> AimStats:
+        """All bursts of several sessions or segments of one frame rate."""
+        return AimStats(
+            np.concatenate([p.horizontal for p in parts]),
+            np.concatenate([p.vertical for p in parts]),
+            np.concatenate([p.squares for p in parts]),
+            parts[0].fps,
+            sum(p.aiming_s for p in parts),
+        )
+
+
+def aim_stats(
+    gyro: np.ndarray,
+    sticks: np.ndarray,
+    valid: np.ndarray,
+    motion: np.ndarray,
+    fps: float,
+) -> AimStats:
+    """Sums of the aiming bursts of one segment aligned without video delay;
+    ``motion[t]`` is the shift from frame ``t`` to ``t + 1``."""
+    n = len(motion)
+    gyro, sticks, valid = gyro[:n], sticks[:n].astype(np.float64), valid[:n]
+    mask = aiming_mask(gyro, sticks, valid, fps)
+    runs = bursts(mask)
+    shape = (len(runs), len(LAGS))
+    horizontal = np.zeros((*shape, 3, 4))
+    vertical = np.zeros((*shape, 2, 3))
+    squares = np.zeros((*shape, 2))
+    for b, (start, stop) in enumerate(runs):
+        t = np.arange(start, stop)
+        for k, lag in enumerate(LAGS):
+            s = t[(t + lag >= 0) & (t + lag < n)]
+            one = np.ones(len(s))
+            x = np.stack([one, gyro[s, 2], sticks[s, 2] - 2048], 1)
+            dx = motion[s + lag, 0]
+            horizontal[b, k] = x.T @ np.column_stack([x, dx])
+            v = np.stack([one, gyro[s, 1]], 1)
+            dy = motion[s + lag, 1]
+            vertical[b, k] = v.T @ np.column_stack([v, dy])
+            squares[b, k] = [dx @ dx, dy @ dy]
+    return AimStats(horizontal, vertical, squares, fps, mask.sum() / fps)
+
+
+def explained(
+    sums: np.ndarray, squares: float, signs: list[int]
+) -> tuple[float, float]:
+    """Explained and total sum of squares of a least-squares fit with an
+    offset, from ``Xᵀ[X y]`` and ``yᵀy``, with each slope's sign required
+    (a term whose slope has the wrong sign is dropped and the rest refit).
+    """
+    xtx, xty = sums[:, :-1], sums[:, -1]
+    count, total_y = xtx[0, 0], xty[0]
+    if count < 3:
+        return 0.0, 0.0
+    total = squares - total_y**2 / count
+    keep = list(range(len(signs)))
+    while keep:
+        idx = [0] + [i + 1 for i in keep]
+        beta = np.linalg.lstsq(xtx[np.ix_(idx, idx)], xty[idx], rcond=None)[0]
+        wrong = [i for j, i in enumerate(keep) if signs[i] * beta[j + 1] <= 0]
+        if not wrong:
+            return float(beta @ xty[idx] - total_y**2 / count), float(total)
+        keep = [i for i in keep if i not in wrong]
+    return 0.0, float(total)
+
+
+def fit_lag(stats: AimStats, weights: np.ndarray | None = None) -> tuple[float, float]:
+    """The lag (fractional frames) whose joint fit explains the most camera
+    motion, and that fit's R², over the bursts weighted by ``weights``."""
+    weights = np.ones(len(stats.horizontal)) if weights is None else weights
+    horizontal = np.tensordot(weights, stats.horizontal, 1)
+    vertical = np.tensordot(weights, stats.vertical, 1)
+    squares = np.tensordot(weights, stats.squares, 1)
+    r2 = np.zeros(len(LAGS))
+    for k in range(len(LAGS)):
+        # Either invert setting: yaw and the stick always turn opposite ways
+        ex, tx = max(
+            explained(horizontal[k], squares[k, 0], [1, -1]),
+            explained(horizontal[k], squares[k, 0], [-1, 1]),
+        )
+        ey, ty = max(
+            explained(vertical[k], squares[k, 1], [1]),
+            explained(vertical[k], squares[k, 1], [-1]),
+        )
+        r2[k] = (ex + ey) / (tx + ty) if tx + ty > 0 else 0.0
+    k = int(np.argmax(r2))
+    if r2[k] <= 0 or not 0 < k < len(r2) - 1:
+        return float(LAGS[k]), float(r2[k])
+    y0, y1, y2 = r2[k - 1 : k + 2]
     curvature = y0 - 2 * y1 + y2
     offset = 0.5 * (y0 - y2) / curvature if curvature < 0 else 0.0
-    return lags[k] + offset, float(correlations[k])
+    return float(LAGS[k] + offset), float(y1)
 
 
-def weighted_median(values: np.ndarray, weights: np.ndarray) -> float:
-    """Median of ``values`` where each counts with its weight."""
-    order = np.argsort(values)
-    cumulative = np.cumsum(weights[order])
-    return float(values[order][np.searchsorted(cumulative, cumulative[-1] / 2)])
-
-
-def segment_estimates(
-    segment: Segment, max_frames: int | None = None
-) -> tuple[list[dict], int]:
-    """Lag estimates of one segment aligned without video delay, over the
-    first ``max_frames`` frames if given.
-
-    Returns:
-        One ``{"segment", "window", "signal", "lag_frames", "lag_ms", "corr"}``
-        per used window and signal, and the number of skipped windows.
-    """
-    actions = segment.actions
-    motion = segment_motion(segment, max_frames)
-    n = len(motion)
-    signals = {
-        "gyro_z": (actions.gyro[:n, 2], motion[:, 0]),
-        "gyro_y": (actions.gyro[:n, 1], motion[:, 1]),
-        "stick_rx": (actions.sticks[:n, 2] - 2048, motion[:, 0]),
-    }
-    valid = actions.mask[:n]
-    moving = np.any(motion != 0, 1)
-    estimates, skipped = [], 0
-    for start in range(0, n, WINDOW):
-        stop = min(start + WINDOW, n)
-        if stop - start < WINDOW // 4 and start > 0:
-            break  # too short a tail; its frames are few
-        if valid[start:stop].mean() < 0.5 or moving[start:stop].mean() < MIN_MOVING:
-            skipped += 1
-            continue
-        for name, (series, target) in signals.items():
-            lag, corr = lag_correlation(
-                series[start:stop], target[start:stop], valid[start:stop], SIGNS[name]
-            )
-            estimates.append(
-                {
-                    "segment": segment.video.name,
-                    "window": [start, stop],
-                    "signal": name,
-                    "lag_frames": round(lag, 2),
-                    "lag_ms": round(lag * 1000 / segment.fps, 1),
-                    "corr": round(corr, 3),
-                }
-            )
-    return estimates, skipped
-
-
-def calibrate(path: str | Path, max_frames: int | None = None) -> dict:
-    """Measure a session's ``video_delay_ms``, from the first ``max_frames``
-    frames of each segment if given.
-
-    Returns:
-        ``video_delay_ms`` (None when nothing could be measured), a
-        ``confidence`` of ``high`` (at least 3 estimates, spread within one
-        frame), ``medium`` (at least 3, within two frames), ``low`` or
-        ``none``, the spread (weighted mean absolute deviation) in ms,
-        per-signal summaries, every window's estimates and the method
-        version.
-    """
-    session = load_session(path, video_delay_ms=0.0)
-    estimates, skipped = [], 0
-    for segment in session.segments:
-        found, missed = segment_estimates(segment, max_frames)
-        estimates += found
-        skipped += missed
-    # Correlations are 0 or of the expected sign, so their size is the weight
-    used = [e for e in estimates if abs(e["corr"]) >= MIN_CORRELATION]
-    frame_ms = 1000 / session.segments[0].fps if session.segments else 0.0
+def estimate(stats: AimStats, seed: int = 0) -> dict:
+    """The delay with its bootstrap interval and confidence (see step 4)."""
+    count = len(stats.horizontal)
     result = {
         "video_delay_ms": None,
         "confidence": "none",
+        "interval_ms": None,
         "spread_ms": None,
-        "estimates": len(used),
-        "skipped_windows": skipped,
-        "signals": {},
-        "windows": estimates,
+        "r2": None,
+        "aiming_s": round(stats.aiming_s, 1),
+        "bursts": count,
         "method": METHOD_VERSION,
     }
-    if not used:
+    if count == 0:
         return result
-    lags = np.array([e["lag_ms"] for e in used])
-    weights = np.array([abs(e["corr"]) for e in used])
-    delay = weighted_median(lags, weights)
-    spread = float(np.average(np.abs(lags - delay), weights=weights))
-    if len(used) >= 3 and spread <= frame_ms:
+    frame_ms = 1000 / stats.fps
+    lag, r2 = fit_lag(stats)
+    rng = np.random.default_rng(seed)
+    lags = [
+        fit_lag(stats, np.bincount(rng.integers(0, count, count), minlength=count))[0]
+        for _ in range(BOOTSTRAP)
+    ]
+    low, high = np.percentile(lags, [5, 95]) * frame_ms
+    half = (high - low) / 2
+    if half <= frame_ms and stats.aiming_s >= HIGH_AIMING_S:
         confidence = "high"
-    elif len(used) >= 3 and spread <= 2 * frame_ms:
+    elif half <= 2 * frame_ms and stats.aiming_s >= MEDIUM_AIMING_S:
         confidence = "medium"
     else:
         confidence = "low"
-    for name in SIGNS:
-        mine = [e for e in used if e["signal"] == name]
-        if mine:
-            result["signals"][name] = {
-                "lag_ms": round(
-                    weighted_median(
-                        np.array([e["lag_ms"] for e in mine]),
-                        np.array([abs(e["corr"]) for e in mine]),
-                    ),
-                    1,
-                ),
-                "corr": round(float(np.mean([abs(e["corr"]) for e in mine])), 3),
-                "windows": len(mine),
-            }
-    result |= {
-        "video_delay_ms": round(delay, 1),
+    return result | {
+        "video_delay_ms": round(lag * frame_ms, 1),
         "confidence": confidence,
-        "spread_ms": round(spread, 1),
+        "interval_ms": [round(low, 1), round(high, 1)],
+        "spread_ms": round(half, 1),
+        "r2": round(r2, 4),
     }
-    return result
+
+
+def session_stats(path: str | Path, max_frames: int | None = None) -> AimStats | None:
+    """Aiming sums of every segment of a session aligned without video delay,
+    from the first ``max_frames`` frames of each if given; None without
+    frames."""
+    session = load_session(path, video_delay_ms=0.0)
+    parts = []
+    for segment in session.segments:
+        actions = segment.actions
+        motion = segment_motion(segment, max_frames)
+        parts.append(
+            aim_stats(actions.gyro, actions.sticks, actions.mask, motion, segment.fps)
+        )
+    return AimStats.join(parts) if parts else None
+
+
+def calibrate(path: str | Path, max_frames: int | None = None) -> dict:
+    """Measure a session's ``video_delay_ms`` (see the module docs), from the
+    first ``max_frames`` frames of each segment if given."""
+    return estimate(session_stats(path, max_frames) or _empty())
+
+
+def _empty() -> AimStats:
+    """Sums of no bursts."""
+    lags = len(LAGS)
+    return AimStats(
+        np.zeros((0, lags, 3, 4)),
+        np.zeros((0, lags, 2, 3)),
+        np.zeros((0, lags, 2)),
+        30.0,
+        0.0,
+    )
+
+
+def capture_stamped(path: Path) -> bool:
+    """Whether a session's frames are stamped with the capture time."""
+    info = json.loads((path / "session.json").read_text())
+    starts = [s.get("start_unix_ms") or 0 for s in info["video"]["segments"]]
+    return bool(starts) and min(starts) >= CAPTURE_STAMPED_SINCE_MS
 
 
 def main() -> None:
@@ -271,26 +378,52 @@ def main() -> None:
     paths = list(args.sessions) + (find_sessions(args.all) if args.all else [])
     if not paths:
         parser.error("give session folders or --all ROOT")
+    cache = read_calibration()
+    results, stamped = {}, {}
     for path in paths:
-        cache = read_calibration()
         known = cache.get(path.name, {})
         if known.get("method") == METHOD_VERSION and not args.force:
-            result = known
-        else:
-            result = calibrate(path)
-            cache[path.name] = result
-            CALIBRATION_FILE.write_text(json.dumps(cache, indent=2) + "\n")
-        signals = "  ".join(
-            f"{name} {s['lag_ms']:.0f} ms (r {s['corr']:.2f}, {s['windows']})"
-            for name, s in result["signals"].items()
-        )
-        delay = result["video_delay_ms"]
-        delay = "   —   " if delay is None else f"{delay:5.0f} ms"
-        print(
-            f"{path.name}  {delay}  {result['confidence']:<6}  "
-            f"spread {result['spread_ms']} ms  {signals}",
-            flush=True,
-        )
+            results[path.name] = known
+            continue
+        stats = session_stats(path)
+        results[path.name] = estimate(stats or _empty())
+        if stats and capture_stamped(path):
+            stamped[path.name] = stats
+        print_result(path.name, results[path.name])
+
+    # Capture-stamped sessions share one delay: pool them for the short ones
+    by_fps: dict[float, list[str]] = {}
+    for name, stats in stamped.items():
+        by_fps.setdefault(stats.fps, []).append(name)
+    for names in by_fps.values():
+        if len(names) < 2:
+            continue
+        pooled = estimate(AimStats.join([stamped[n] for n in names]))
+        for name in names:
+            if results[name]["confidence"] in ("low", "none"):
+                results[name] = pooled | {"pooled": names, "own": results[name]}
+                print_result(name, results[name])
+
+    cache = read_calibration() | results
+    CALIBRATION_FILE.write_text(json.dumps(cache, indent=2) + "\n")
+
+
+def print_result(name: str, result: dict) -> None:
+    """One line per session."""
+    delay = result["video_delay_ms"]
+    delay = "   —   " if delay is None else f"{delay:5.0f} ms"
+    interval = result.get("interval_ms")
+    interval = (
+        "" if interval is None else f"90% [{interval[0]:.0f}, {interval[1]:.0f}] ms"
+    )
+    pooled = (
+        f"  pooled over {len(result['pooled'])} sessions" if "pooled" in result else ""
+    )
+    print(
+        f"{name}  {delay}  {result['confidence']:<6}  {interval}  "
+        f"aiming {result['aiming_s']} s in {result['bursts']} bursts{pooled}",
+        flush=True,
+    )
 
 
 if __name__ == "__main__":

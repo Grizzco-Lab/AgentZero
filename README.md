@@ -52,7 +52,7 @@ uv run agentzero-overlay /home/cjr/DropboxRemote/SalmonRun/Dataset/2026-09-25_13
 
 ## Inspecting labels frame by frame
 
-Frame-by-frame checking lives in the procon-rs studio's **Inspector** app
+Frame-by-frame checking lives in the procon-rs studio's **Inkspector** app
 (`http://<studio host>:8090/#inspect`): it lists the sessions, shows each frame
 with its labels drawn over it, plays and scrubs, and compares a predictions
 file against the truth. It reads the sessions with the same `gameplay-data`
@@ -72,7 +72,7 @@ Buttons use procon-rs names (`y x b a sr_right sl_right r zr minus plus
 r_stick l_stick home capture down up right left sr_left sl_left l zl`), sticks
 are raw 12-bit, `gyro_deg` is the rotation over the frame. Export a segment's
 ground truth with `uv run agentzero-labels <session_dir> [--segment
-video-01.mkv] [-o out.jsonl]`; the Inspector shows a predictions file next
+video-01.mkv] [-o out.jsonl]`; the Inkspector shows a predictions file next
 to the truth, differences in red.
 
 ## Data
@@ -119,18 +119,22 @@ on arrival, after a queue of varying length (about 410 ms in
 2026-09-25_11-26-22, 200 ms in 2026-09-25_13-06-16). Newer ones stamp the
 capture time but still include the game, display and capture card latency.
 `agentzero-calibrate` measures it: gyro aiming and the right stick turn the
-camera at once, so it cross-correlates the controller's rotation with the
-camera motion in the video (phase correlation between frames) and finds the
-lag, per 2000-frame window and signal, skipping menus. Each signal must
-correlate with the sign seen in sessions checked by eye (yaw with horizontal
-motion positively, pitch with vertical and right stick x with horizontal
-negatively), so noise of the other sign never counts:
+camera at once, so it finds the lag at which the controller's rotation best
+explains the camera motion in the video (sub-pixel phase correlation between
+frames). It uses only frames with clear aiming input, wherever they are in the
+session, and leaves out running (the left stick also moves the picture). One
+least-squares fit per lag relates horizontal motion to gyro yaw and the right
+stick together and vertical motion to gyro pitch; the lag explaining the most
+variance wins. Resampling the aiming bursts gives a 90% interval, and the
+confidence is high when it spans at most ±1 frame with 10 s of aiming.
+Sessions recorded with capture-time stamps share one setup delay, so short ones
+borrow the estimate pooled over all of them:
 
 ```bash
 uv run agentzero-calibrate --all /home/cjr/DropboxRemote/SalmonRun/Dataset
 ```
 
-Results, with a confidence and the per-window numbers, go to
+Results, with a confidence, the interval and the seconds of aiming used, go to
 `calibration.json` at the repository root. `load_session` uses a session's
 calibrated delay (if its confidence is high or medium) unless
 `video_delay_ms` is given.

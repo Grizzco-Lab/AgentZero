@@ -23,6 +23,21 @@ WIDTH = 640
 """Default frame width (16:9 at :data:`HEIGHT`)."""
 
 
+def decodable_frames(segment: Segment) -> int:
+    """How many of ``segment``'s frames the decoder can deliver.
+
+    Constant-rate videos are opened with approximate seeking, which reads only
+    the header and estimates the frame count from the container's duration;
+    that estimate can be one short of the real count, and the last frame is
+    then out of reach (by index or by time). Losing it is harmless, as long as
+    no clip asks for it.
+    """
+    if not segment.constant_rate:
+        return len(segment)
+    estimate = VideoDecoder(segment.video, seek_mode="approximate").metadata.num_frames
+    return min(len(segment), estimate or len(segment))
+
+
 def open_video(
     segment: Segment,
     height: int = HEIGHT,
@@ -117,7 +132,11 @@ class ClipDataset(Dataset):
         self.width = width
         self.stride = stride
         self.with_audio = with_audio
-        counts = [max(0, (len(seg) - clip_len) // stride + 1) for seg in self.segments]
+        # Clips stop at the last frame the decoder can deliver
+        counts = [
+            max(0, (decodable_frames(seg) - clip_len) // stride + 1)
+            for seg in self.segments
+        ]
         self._first_item = np.cumsum([0, *counts])
         # Opened lazily so each DataLoader worker has its own decoders
         self._decoders: dict[int, VideoDecoder] = {}
