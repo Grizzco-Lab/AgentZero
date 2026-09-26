@@ -1,15 +1,20 @@
-"""Report parsing on hand-made HID reports and controller logs."""
+"""Loading hand-made controller logs through the gameplay_data crate."""
 
 import numpy as np
 
-from agentzero.data.controller import (
-    BUTTON_NAMES,
-    RECORD_DTYPE,
-    load_controller,
-    parse_buttons,
-    parse_imu,
-    parse_sticks,
+from agentzero.data.controller import BUTTON_NAMES, load_controller
+
+RECORD_DTYPE = np.dtype(
+    [
+        ("timestamp_ms", "<u8"),
+        ("packet_size", "u1"),
+        ("seq", "<u4"),
+        ("forward_us", "<u2"),
+        ("padding", "V1"),
+        ("report", "u1", (64,)),
+    ]
 )
+"""The 80-byte ``controller.bin`` record, to write test files."""
 
 
 def make_report() -> np.ndarray:
@@ -23,17 +28,6 @@ def make_report() -> np.ndarray:
     samples = np.arange(18, dtype="<i2").reshape(3, 6) - 9
     report[13:49] = samples.view(np.uint8).ravel()
     return report
-
-
-def test_parse_report():
-    reports = make_report()[None]
-    pressed = [BUTTON_NAMES[i] for i in np.nonzero(parse_buttons(reports)[0])[0]]
-    assert pressed == ["zr", "plus", "zl"]
-    assert parse_sticks(reports)[0].tolist() == [0x123, 0x456, 0xFFF, 0x000]
-    imu = parse_imu(reports)
-    assert imu.shape == (1, 3, 6)
-    assert imu[0, 0].tolist() == [-9, -8, -7, -6, -5, -4]
-    assert imu[0, 2, 5] == 8
 
 
 def test_load_controller(tmp_path):
@@ -52,6 +46,9 @@ def test_load_controller(tmp_path):
     assert log.dropped == 2
     np.testing.assert_array_equal(log.forward_us, [np.nan, 800, 1200])
     assert log.buttons.shape == (3, len(BUTTON_NAMES))
+    pressed = [BUTTON_NAMES[i] for i in np.nonzero(log.buttons[0])[0]]
+    assert pressed == ["zr", "plus", "zl"]
+    assert log.sticks[0].tolist() == [0x123, 0x456, 0xFFF, 0x000]
     # Three samples per report, spread over the previous interval
     assert log.imu_time_ms[3:9].tolist() == [1010 - 20 / 3, 1010 - 10 / 3, 1010] + [
         1030 - 40 / 3,

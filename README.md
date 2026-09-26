@@ -11,8 +11,14 @@ This repository currently holds the project setup and the data loader.
 
 ## Setup
 
-Requires [uv](https://docs.astral.sh/uv/), FFmpeg (`ffmpeg`, `ffprobe` and
-its libraries, used by torchcodec) and an NVIDIA GPU with a driver for CUDA 13.
+Requires [uv](https://docs.astral.sh/uv/), a Rust toolchain, FFmpeg
+(`ffmpeg`, `ffprobe` and its libraries, used by torchcodec), an NVIDIA GPU
+with a driver for CUDA 13, and a checkout of
+[procon-rs](https://github.com/Grizzco-Lab/procon-rs) next to this one
+(`../procon-rs`): its `crates/gameplay-data` crate defines the recording
+format and the per-frame alignment, and `uv sync` builds its Python module
+(`gameplay_data`) with maturin as an editable dependency, rebuilding it when
+its Rust sources change.
 
 ```bash
 uv sync
@@ -46,34 +52,14 @@ uv run agentzero-overlay /home/cjr/DropboxRemote/SalmonRun/Dataset/2026-09-25_13
 
 ## Inspecting labels frame by frame
 
-The inspector serves a page (on all interfaces, port 8765) showing one frame
-at 360p with its true actions drawn on it, a scrubber to seek, the three
-frames on each side, a table of their labels and the session's details. Give
-it a folder of sessions to start with a session picker (start time,
-duration, segments, video, sound, game settings, calibrated delay), or one
-session to open it directly:
-
-```bash
-uv run agentzero-inspect /home/cjr/DropboxRemote/SalmonRun/Dataset
-uv run agentzero-inspect /home/cjr/DropboxRemote/SalmonRun/Dataset/2026-09-25_11-26-22
-```
-
-It uses the procon-rs studio's stylesheet and View menu (Studio, Joy and
-Telemetry themes, Phone layout), remembered in the same browser storage, so
-a theme chosen in either tool applies to both. `web/studio.css` is a
-verbatim copy of `procon-rs/web/style.css`: re-copy it when the studio
-changes instead of editing it; inspector-only rules live in
-`web/inspector.css`.
-
-Keys: Space play/pause at the segment's frame rate (0.25×, 0.5× or 1×), ←/→
-one frame, Shift+←/→ ten frames, R a random frame where something
-happens (a button changes or the gyro turns), Shift+R any random frame, G go
-to a frame number or a time (`12.5s`, `1:02.5`). The URL hash
-(`#s=<session>&seg=video-01.mkv&n=123&delay=0`) keeps the view, so it can
-be reloaded, shared or left with Back. The delay box starts at the
-session's calibrated delay; change it to check by eye that, say, a shot
-appears on the frame where ZR is first pressed. `--segment`,
-`--controller-shift-ms` and `--video-delay-ms` work as for the loader.
+Frame-by-frame checking lives in the procon-rs studio's **Inspector** app
+(`http://<studio host>:8090/#inspect`): it lists the sessions, shows each frame
+with its labels drawn over it, plays and scrubs, and compares a predictions
+file against the truth. It reads the sessions with the same `gameplay-data`
+crate as this project and applies the delays in `calibration.json` (point the
+studio's `[inspect] calibration` at it; by default
+`../AgentZero/calibration.json` next to the studio's config). See the procon-rs
+README.
 
 Labels are JSON lines, one per video frame of a segment, and are also the
 format an IDM will write:
@@ -86,16 +72,19 @@ Buttons use procon-rs names (`y x b a sr_right sl_right r zr minus plus
 r_stick l_stick home capture down up right left sr_left sl_left l zl`), sticks
 are raw 12-bit, `gyro_deg` is the rotation over the frame. Export a segment's
 ground truth with `uv run agentzero-labels <session_dir> [--segment
-video-01.mkv] [-o out.jsonl]`, and compare predictions against it with
-`agentzero-inspect <session_dir> --predictions labels.jsonl`: truth and
-prediction appear side by side, differences in red.
+video-01.mkv] [-o out.jsonl]`; the Inspector shows a predictions file next
+to the truth, differences in red.
 
 ## Data
 
 Sessions are recorded with
 [procon-rs](https://github.com/Grizzco-Lab/procon-rs): a Raspberry Pi proxies
 the Pro Controller to the Switch and streams every HID report to a Linux host
-that captures the video. Each session folder `YYYY-MM-DD_HH-MM-SS/` holds:
+that captures the video. The `gameplay-data` crate in procon-rs reads the
+format and aligns controller input to video frames for both the studio and
+this project, so the two cannot drift apart; `tests/test_parity.py` checks it
+against this project's former pure-Python loader (`tests/legacy.py`). Each
+session folder `YYYY-MM-DD_HH-MM-SS/` holds:
 
 - `session.json`: start/stop times, the proxy's clock offset and the video
   segments (`video-01.mkv`, a new one after each pause) with the host Unix ms

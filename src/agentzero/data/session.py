@@ -1,5 +1,10 @@
 """Sessions recorded by the procon-rs studio, aligned into per-frame actions.
 
+The format (``session.json``, ``controller.bin``), the alignment and the
+calibration rule live in the ``gameplay_data`` crate shared with the studio;
+this module adds what needs the video files (frame counts and timestamps)
+and the Python objects.
+
 A session folder holds ``session.json``, ``controller.bin`` and one video
 file per segment (pausing a recording starts a new segment). Frame ``n`` of
 a segment is shown at ``start_unix_ms + pts_n`` on the host clock, where
@@ -30,6 +35,7 @@ import subprocess
 from dataclasses import dataclass, fields
 from pathlib import Path
 
+import gameplay_data
 import numpy as np
 
 from agentzero.data.controller import ControllerLog, load_controller
@@ -56,18 +62,13 @@ modification time (override with ``AGENTZERO_PROBE_CACHE``)."""
 
 def read_calibration() -> dict[str, dict]:
     """The calibration cache, empty when there is none."""
-    if not CALIBRATION_FILE.is_file():
-        return {}
-    return json.loads(CALIBRATION_FILE.read_text())
+    return json.loads(gameplay_data.read_calibration(CALIBRATION_FILE))
 
 
 def calibrated_delay_ms(name: str) -> float | None:
     """The calibrated ``video_delay_ms`` of a session folder, if it was
     measured with ``high`` or ``medium`` confidence."""
-    result = read_calibration().get(name, {})
-    if result.get("confidence") in ("high", "medium"):
-        return result["video_delay_ms"]
-    return None
+    return gameplay_data.calibrated_delay_ms(CALIBRATION_FILE, name)
 
 
 @dataclass
@@ -102,20 +103,6 @@ class FrameActions:
         return {f.name: getattr(self, f.name)[start:stop] for f in fields(self)}
 
 
-def _interval_sums(
-    times: np.ndarray, values: np.ndarray, starts: np.ndarray, stops: np.ndarray
-) -> tuple[np.ndarray, np.ndarray]:
-    """Sum ``values`` over the samples whose time lies in ``[start, stop)``.
-
-    ``times`` must be sorted. Returns the per-interval sums ``[F, ...]`` and
-    sample counts ``[F]``.
-    """
-    lo = np.searchsorted(times, starts, "left")
-    hi = np.searchsorted(times, stops, "left")
-    prefix = np.concatenate([np.zeros((1, *values.shape[1:])), np.cumsum(values, 0)])
-    return prefix[hi] - prefix[lo], hi - lo
-
-
 def align(
     controller: ControllerLog,
     frame_time_ms: np.ndarray,
@@ -123,6 +110,8 @@ def align(
     controller_shift_ms: float = 0.0,
 ) -> FrameActions:
     """Aggregate controller reports over video frames.
+
+    Frame ``n`` covers ``[frame_time_ms[n], frame_time_ms[n] + frame_ms)``.
 
     Args:
         controller: the session's controller log.
@@ -134,30 +123,23 @@ def align(
         The frames' actions: buttons pressed at any / every report, mean
         sticks, gyro integrated to degrees and mean accelerometer.
     """
-    starts = frame_time_ms
-    stops = frame_time_ms + frame_ms
-    report_ms = controller.time_ms + controller_shift_ms
-    pressed, count = _interval_sums(
-        report_ms, controller.buttons.astype(np.int64), starts, stops
-    )
-    sticks, _ = _interval_sums(
-        report_ms, controller.sticks.astype(np.float64), starts, stops
-    )
-    imu_ms = controller.imu_time_ms + controller_shift_ms
-    rotation = controller.gyro * controller.imu_dt_ms[:, None] / 1000
-    gyro, _ = _interval_sums(imu_ms, rotation.astype(np.float64), starts, stops)
-    accel, imu_count = _interval_sums(
-        imu_ms, controller.accel.astype(np.float64), starts, stops
-    )
-    mask = count > 0
+
+    def contiguous(array: np.ndarray, dtype) -> np.ndarray:
+        return np.ascontiguousarray(array, dtype=dtype)
+
     return FrameActions(
-        time_ms=frame_time_ms,
-        mask=mask,
-        buttons=pressed > 0,
-        buttons_held=mask[:, None] & (pressed == count[:, None]),
-        sticks=(sticks / np.maximum(count, 1)[:, None]).astype(np.float32),
-        gyro=gyro.astype(np.float32),
-        accel=(accel / np.maximum(imu_count, 1)[:, None]).astype(np.float32),
+        **gameplay_data.align(
+            contiguous(controller.time_ms, np.int64),
+            contiguous(controller.buttons, bool),
+            contiguous(controller.sticks, np.uint16),
+            contiguous(controller.imu_time_ms, np.float64),
+            contiguous(controller.imu_dt_ms, np.float64),
+            contiguous(controller.gyro, np.float32),
+            contiguous(controller.accel, np.float32),
+            contiguous(frame_time_ms, np.float64),
+            float(frame_ms),
+            float(controller_shift_ms),
+        )
     )
 
 
@@ -261,7 +243,8 @@ class Session:
     path: Path
     """Session folder."""
     info: dict
-    """Parsed ``session.json``."""
+    """``session.json`` as checked by ``gameplay_data`` (absent fields left
+    out)."""
     controller: ControllerLog
     """All input reports of the session."""
     segments: list[Segment]
@@ -305,19 +288,26 @@ def load_session(
     path = Path(path)
     if video_delay_ms is None:
         video_delay_ms = calibrated_delay_ms(path.name) or 0.0
-    info = json.loads((path / "session.json").read_text())
+    info = json.loads(gameplay_data.read_session(path))
     controller = load_controller(path / info["controller"]["file"])
     segments = []
     for entry in info["video"]["segments"]:
+        if "start_unix_ms" not in entry:
+            continue  # no frame was recorded
         video = path / entry["file"]
+        start = entry["start_unix_ms"]
         fps = info["video"].get("fps")
         count = header_frame_count(video, fps) if fps else None
         if count is not None:
-            pts_ms = np.arange(count) * 1000 / fps
+            frame_time_ms = gameplay_data.constant_rate_times(
+                start, count, float(fps), float(video_delay_ms)
+            )
         else:
             probed_fps, pts_ms = probe_frames(video)
             fps = fps or probed_fps
-        frame_time_ms = entry["start_unix_ms"] + pts_ms - video_delay_ms
+            frame_time_ms = gameplay_data.variable_rate_times(
+                start, pts_ms, float(video_delay_ms)
+            )
         actions = align(controller, frame_time_ms, 1000 / fps, controller_shift_ms)
         segments.append(
             Segment(
