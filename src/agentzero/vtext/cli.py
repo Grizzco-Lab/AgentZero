@@ -47,7 +47,7 @@ def recording_in_progress(dataset: Path) -> list[Path]:
                 session = json.load(f)
         except OSError, ValueError:
             continue
-        if "stopped_at_unix_ms" not in session:
+        if session.get("stopped_at_unix_ms") is None:
             found.append(entry)
     return found
 

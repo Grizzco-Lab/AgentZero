@@ -53,7 +53,7 @@ and ``--dry-run`` prints what a run would do without touching a file.
    its bias).
 
 GPU work runs one job at a time, never while the studio is recording (a
-session whose ``session.json`` has no ``stopped_at_unix_ms``; such
+session whose ``session.json`` has no ``stopped_at_unix_ms`` (or null); such
 sessions are also left alone by the other steps) and never while another
 process holds :data:`GPU_BUSY_MIB` or more of the GPU. Training and
 prediction start with ``nice`` and idle IO priority
@@ -225,13 +225,17 @@ def now() -> str:
 def is_recording(path: Path) -> bool:
     """Whether the studio is still recording the session (no stop time)."""
     info = json.loads((path / "session.json").read_text())
-    return "stopped_at_unix_ms" not in info
+    return info.get("stopped_at_unix_ms") is None
 
 
 def segment_files(path: Path) -> list[str]:
     """The video files of a session that recorded at least one frame."""
     info = json.loads((path / "session.json").read_text())
-    return [s["file"] for s in info["video"]["segments"] if "start_unix_ms" in s]
+    return [
+        s["file"]
+        for s in info["video"]["segments"]
+        if s.get("start_unix_ms") is not None
+    ]
 
 
 def proxy_step(paths: list[Path], log: Log, dry_run: bool, enabled: bool) -> None:

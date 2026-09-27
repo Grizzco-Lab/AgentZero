@@ -8,6 +8,7 @@ import pytest
 from torchcodec.decoders import VideoDecoder
 
 from agentzero.data.session import find_sessions
+from agentzero.refresh import is_recording
 
 DATASET = Path(
     os.environ.get("AGENTZERO_DATASET", "/home/cjr/DropboxRemote/SalmonRun/Dataset")
@@ -27,8 +28,10 @@ with ``AGENTZERO_SOUND_SESSION``."""
 
 @pytest.fixture(scope="session")
 def session_dirs() -> list[Path]:
-    """Session folders of the dataset, skipping the test when there are none."""
+    """Finished session folders of the dataset (not one being recorded),
+    skipping the test when there are none."""
     dirs = find_sessions(DATASET) if DATASET.is_dir() else []
+    dirs = [d for d in dirs if not is_recording(d)]
     if not dirs:
         pytest.skip(f"no sessions in {DATASET}")
     return dirs

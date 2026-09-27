@@ -429,7 +429,7 @@ def recording_in_progress(dataset: Path = DATASET) -> str | None:
             info = json.loads(path.read_text())
         except OSError, ValueError:
             continue
-        if "stopped_at_unix_ms" not in info:
+        if info.get("stopped_at_unix_ms") is None:
             return path.parent.name
     return None
 
