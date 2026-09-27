@@ -12,13 +12,14 @@ start while the studio is recording a session.
 import argparse
 import json
 import os
+import statistics
 import sys
 from pathlib import Path
 
 import torch
 
 from agentzero.idm.train import yield_to_desktop
-from agentzero.vtext import evaluate, features, pairs, train
+from agentzero.vtext import entities, evaluate, features, pairs, train
 
 KNOWLEDGE = Path("/home/cjr/DropboxRemote/SalmonRun/Knowledge")
 """The studio's knowledge folder (``[cuttlefish] knowledge``)."""
@@ -90,6 +91,10 @@ def parse_kinds(text: str) -> list[str]:
 def train_command(args: argparse.Namespace) -> None:
     kinds = parse_kinds(args.video)
     name = args.name or f"{'+'.join(kinds)}-{args.text}-{args.pool}"
+    if args.batch != "all":
+        name += f"-{args.batch}"
+    if args.multi:
+        name += "-multi"
     data = train.load_data(args.pairs, args.features, kinds, args.text)
     print(
         f"{name}: {len(data.pairs)} pairs on {len(data.videos())} videos, "
@@ -108,11 +113,15 @@ def train_command(args: argparse.Namespace) -> None:
         args.weight_decay,
         args.patience,
         dropout=args.dropout,
+        batch=args.batch,
+        multi=args.multi,
     )
     results["name"] = name
     results["video"] = kinds
     results["text"] = args.text
     results["pool"] = args.pool
+    results["batch"] = args.batch
+    results["multi"] = args.multi
     if args.fractions:
         results["curve"] = []
         for fraction in args.fractions:
@@ -128,6 +137,8 @@ def train_command(args: argparse.Namespace) -> None:
                 args.patience,
                 fraction=fraction,
                 dropout=args.dropout,
+                batch=args.batch,
+                multi=args.multi,
             )
             results["curve"].append(point)
             print(
@@ -166,6 +177,53 @@ def eval_command(args: argparse.Namespace) -> None:
         args.markdown.write_text(text + "\n")
 
 
+def entities_command(args: argparse.Namespace) -> None:
+    kinds_list = [parse_kinds(k) for k in args.video]
+    prompts = None
+    if not args.no_zero_shot:
+        # SigLIP's text tower for a few dozen prompts: the CPU is enough
+        device = torch.device("cpu")
+        model, processor = features.load_siglip(device)
+        found = entities.load_entities(args.knowledge)
+        names = sorted(found)
+        feats = features.siglip_text_features(
+            model,
+            processor,
+            [entities.PROMPT.format(found[e].name) for e in names],
+            device,
+        )
+        prompts = dict(zip(names, feats))
+    results = entities.evaluate(
+        args.pairs,
+        args.features,
+        args.knowledge,
+        kinds_list,
+        args.folds,
+        list(range(args.seeds)),
+        args.weight_decay,
+        prompts,
+        args.permutations,
+    )
+    names = ["+".join(k) for k in kinds_list]
+    results["feature_sets"] = names
+    out = args.work / "runs" / "entities" / "results.json"
+    train.save_results(out, results)
+    print(
+        f"{results['clips']} clips on {results['videos']} videos, "
+        f"{results['tagged_clips']} with an entity"
+    )
+    print(entities.table(results, names))
+    for name, null in results.get("null_macro", {}).items():
+        real = statistics.fmean(r["probes"][name]["auroc"] for r in results["entities"])
+        above = sum(v >= real for v in null)
+        print(
+            f"{name}: macro AUROC {real:.3f}, shuffled labels "
+            f"{statistics.fmean(null):.3f} ± {statistics.pstdev(null):.3f} "
+            f"(p = {(above + 1) / (len(null) + 1):.2f})"
+        )
+    print(out)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Video-text contrastive experiment on the VOD-review corpus."
@@ -197,6 +255,17 @@ def main() -> None:
     p.add_argument("--text", default="e5", choices=features.TEXT_KINDS)
     p.add_argument("--pool", default="mean", choices=("mean", "attention"))
     p.add_argument("--embed", type=int, default=64)
+    p.add_argument(
+        "--batch",
+        default="all",
+        choices=train.BATCHES,
+        help="contrast with every training clip, the video's own clips, or both",
+    )
+    p.add_argument(
+        "--multi",
+        action="store_true",
+        help="multi-positive InfoNCE: comments sharing a clip all match it",
+    )
     p.add_argument("--dropout", type=float)
     p.add_argument("--folds", type=int, default=train.FOLDS)
     p.add_argument("--seeds", type=int, default=train.SEEDS)
@@ -220,6 +289,28 @@ def main() -> None:
     p.add_argument("--zero-shot", action="store_true")
     p.add_argument("--markdown", type=Path, help="also write the table here")
     p.set_defaults(run=eval_command)
+
+    p = sub.add_parser(
+        "entities", help="glossary entities of the comments, probes per entity"
+    )
+    p.add_argument("--knowledge", type=Path, default=KNOWLEDGE)
+    p.add_argument(
+        "--video",
+        nargs="+",
+        default=["siglip", "hud", "idm", "siglip,idm"],
+        help="feature sets to probe, each comma-separated",
+    )
+    p.add_argument("--folds", type=int, default=train.FOLDS)
+    p.add_argument("--seeds", type=int, default=train.SEEDS)
+    p.add_argument("--weight-decay", type=float, default=1e-2)
+    p.add_argument("--no-zero-shot", action="store_true")
+    p.add_argument(
+        "--permutations",
+        type=int,
+        default=0,
+        help="shuffled-label runs for a null of the macro-average AUROC",
+    )
+    p.set_defaults(run=entities_command)
 
     args = parser.parse_args()
     args.pairs = args.pairs or args.work / "pairs.jsonl"

@@ -6,6 +6,7 @@ and their cosine similarity ranks the candidates, with the same metrics as
 the trained heads (:mod:`agentzero.vtext.train`), over every pair at once.
 """
 
+import math
 from pathlib import Path
 
 import torch
@@ -66,10 +67,15 @@ COLUMNS = (
     ("v2t_median", "median rank"),
     ("within_r1", "within-video R@1"),
     ("within_mrr", "MRR"),
+    ("within_prior_r1", "within, text-free R@1"),
+    ("pairs_r1", "among commented R@1"),
+    ("pairs_prior_r1", "among commented, text-free R@1"),
 )
 
 
 def cell(mean: dict, std: dict, key: str) -> str:
+    if key not in mean:
+        return "–"
     m, s = mean[key], std.get(key, 0.0)
     if key.endswith("median"):
         return f"{m:.1f}" if s == 0 else f"{m:.1f} ± {s:.1f}"
@@ -97,6 +103,9 @@ def table(rows: list[tuple[str, dict]]) -> str:
         "v2t_median": first["chance_median"],
         "within_r1": first["within_chance_r1"],
         "within_mrr": first["within_chance_mrr"],
+        "within_prior_r1": first["within_chance_r1"],
+        "pairs_r1": first.get("pairs_chance_r1", math.nan),
+        "pairs_prior_r1": first.get("pairs_chance_r1", math.nan),
     }
     lines.append(
         f"| chance (N = {first['n']}) | "

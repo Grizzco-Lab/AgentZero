@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import torch
+from torch.nn import functional as F
 
 from agentzero.vtext.features import load_features
 from agentzero.vtext.model import Contrastive, info_nce
@@ -44,6 +45,12 @@ PATIENCE = 30
 EARLY_STOP_VIDEOS = 2
 """Training videos kept aside for early stopping in each fold."""
 
+BATCHES = ("all", "video", "both")
+"""What a comment is contrasted with in training: every training pair's
+clip (``all``), only its own video's clips, pairs and hard negatives
+(``video``: the in-batch negatives then match the within-video task), or
+the sum of both losses."""
+
 
 @dataclass
 class Data:
@@ -59,6 +66,8 @@ class Data:
     """``[N, D]`` for the pairs' comments."""
     groups: list[str]
     """Video key per pair."""
+    keys: list[str]
+    """Clip key per pair: comments about the same moment share one."""
     neg_groups: list[str]
     """Video key per hard negative."""
 
@@ -102,6 +111,7 @@ def load_data(
         },
         text=torch.stack([store["text"][text_kind][p.id] for p in kept]),
         groups=[p.video_key for p in kept],
+        keys=[p.clip_key for p in kept],
         neg_groups=[p.video_key for p in negatives],
     )
 
@@ -130,6 +140,56 @@ def select(features: dict[str, torch.Tensor], idx: Sequence[int]) -> dict:
     return {k: v[index] for k, v in features.items()}
 
 
+def same_clip(keys: Sequence[str]) -> torch.Tensor:
+    """``[B, B]`` bool: pairs ``i`` and ``j`` are about the same clip."""
+    ids = {k: n for n, k in enumerate(dict.fromkeys(keys))}
+    index = torch.as_tensor([ids[k] for k in keys])
+    return index[:, None] == index[None, :]
+
+
+def contrastive_loss(
+    model: Contrastive,
+    data: Data,
+    idx: Sequence[int],
+    neg_idx: Sequence[int],
+    batch: str = "all",
+    multi: bool = False,
+) -> torch.Tensor:
+    """InfoNCE of the pairs ``idx`` with the hard negatives ``neg_idx`` as
+    extra clips, contrasted as :data:`BATCHES` says; ``multi`` counts every
+    clip shared by a comment's moment as a match (multi-positive)."""
+    video = model.video(select(data.video, idx))
+    text = model.text(data.text[list(idx)])
+    negatives = model.video(select(data.neg_video, neg_idx)) if neg_idx else None
+    positives = same_clip([data.keys[i] for i in idx]) if multi else None
+    scale = model.scale()
+    loss = video.new_zeros(())
+    if batch in ("all", "both"):
+        loss = loss + info_nce(video, text, scale, negatives, positives)
+    if batch in ("video", "both"):
+        groups = [data.groups[i] for i in idx]
+        neg_groups = [data.neg_groups[i] for i in neg_idx]
+        losses = []
+        for g in dict.fromkeys(groups):
+            own = [n for n, gg in enumerate(groups) if gg == g]
+            own_neg = [n for n, gg in enumerate(neg_groups) if gg == g]
+            if len(own) + len(own_neg) < 2:
+                continue
+            index = torch.as_tensor(own)
+            losses.append(
+                info_nce(
+                    video[index],
+                    text[index],
+                    scale,
+                    negatives[own_neg] if own_neg else None,
+                    positives[index][:, index] if multi else None,
+                )
+            )
+        if losses:
+            loss = loss + torch.stack(losses).mean()
+    return loss
+
+
 def fit(
     model: Contrastive,
     data: Data,
@@ -139,19 +199,19 @@ def fit(
     lr: float = LR,
     weight_decay: float = WEIGHT_DECAY,
     patience: int = PATIENCE,
+    batch: str = "all",
+    multi: bool = False,
 ) -> dict:
     """Trains the heads on the pairs ``train_idx`` (full batch, AdamW), with
     the hard negatives of their videos as extra candidates, and keeps the
     weights with the lowest loss on ``stop_idx`` (with its videos'
-    negatives). Returns the history: the best step and losses."""
+    negatives). ``batch`` and ``multi`` choose the loss
+    (:func:`contrastive_loss`). Returns the history: the best step and
+    losses."""
     train_videos = {data.groups[i] for i in train_idx}
     stop_videos = {data.groups[i] for i in stop_idx}
     train_neg = [i for i, g in enumerate(data.neg_groups) if g in train_videos]
     stop_neg = [i for i, g in enumerate(data.neg_groups) if g in stop_videos]
-    xs, ts = select(data.video, train_idx), data.text[list(train_idx)]
-    xn = select(data.neg_video, train_neg)
-    vs, vt = select(data.video, stop_idx), data.text[list(stop_idx)]
-    vn = select(data.neg_video, stop_neg)
     decay = [p for n, p in model.named_parameters() if p.ndim >= 2]
     rest = [p for n, p in model.named_parameters() if p.ndim < 2]
     optimizer = torch.optim.AdamW(
@@ -161,14 +221,14 @@ def fit(
     history = []
     for step in range(epochs):
         model.train()
-        loss = info_nce(model.video(xs), model.text(ts), model.scale(), model.video(xn))
+        loss = contrastive_loss(model, data, train_idx, train_neg, batch, multi)
         optimizer.zero_grad()
         loss.backward()
         optimizer.step()
         model.eval()
         with torch.no_grad():
-            stop_loss = info_nce(
-                model.video(vs), model.text(vt), model.scale(), model.video(vn)
+            stop_loss = contrastive_loss(
+                model, data, stop_idx, stop_neg, batch, multi
             ).item()
         history.append((step, loss.item(), stop_loss))
         if stop_loss < best[0] - 1e-4:
@@ -212,25 +272,56 @@ def rank_lists(
 ) -> dict[str, list]:
     """For the held-out pairs: ``t2v`` and ``v2t`` ranks over the whole
     gallery, ``within`` ranks among the pair's video's clips, with each
-    within query's candidate count in ``within_n``."""
+    within query's candidate count in ``within_n``. A clip shared by
+    several comments is one candidate: the other pairs on the same clip are
+    left out of a query's candidates (in both directions), so that a copy
+    of the true clip does not count as a miss.
+
+    Two controls tell text matching from a prior over clips (a commented
+    moment may just look unlike a random one): ``within_prior`` ranks the
+    same candidates for a query that ignores the comment (the mean of all
+    comment embeddings), and ``pairs`` / ``pairs_prior`` rank among the
+    video's commented clips only (no hard negatives), for videos with more
+    than one, with the counts in ``pairs_n``."""
     held_t = torch.as_tensor(list(held), dtype=torch.long)
-    sim = text[held_t] @ video.T  # [H, N]
+    twins = same_clip(data.keys)[held_t]  # [H, N]
+    twins[torch.arange(len(held_t)), held_t] = False
+    sim = (text[held_t] @ video.T).masked_fill(twins, float("-inf"))  # [H, N]
     t2v = ranks_of(sim, held_t)
-    v2t = ranks_of(video[held_t] @ text.T, held_t)
-    within, within_n = [], []
+    v2t = ranks_of((video[held_t] @ text.T).masked_fill(twins, float("-inf")), held_t)
+    prior = F.normalize(text.mean(0), dim=-1)
+    within, within_n, within_prior = [], [], []
+    pairs, pairs_n, pairs_prior = [], [], []
     for row, i in zip(sim, held):
         g = data.groups[i]
-        same = [j for j, gg in enumerate(data.groups) if gg == g]
+        same = [
+            j
+            for j, gg in enumerate(data.groups)
+            if gg == g and (j == i or data.keys[j] != data.keys[i])
+        ]
         neg = [j for j, gg in enumerate(data.neg_groups) if gg == g]
-        scores = torch.cat([row[same], text[i] @ negatives[neg].T])
         truth = same.index(i)
-        within.append(int((scores >= scores[truth]).sum()))
-        within_n.append(len(scores))
+        for query, out, out_pairs in (
+            (text[i], within, pairs),
+            (prior, within_prior, pairs_prior),
+        ):
+            scores = torch.cat([query @ video[same].T, query @ negatives[neg].T])
+            out.append(int((scores >= scores[truth]).sum()))
+            if len(same) > 1:
+                own = scores[: len(same)]
+                out_pairs.append(int((own >= own[truth]).sum()))
+        within_n.append(len(same) + len(neg))
+        if len(same) > 1:
+            pairs_n.append(len(same))
     return {
         "t2v": t2v.tolist(),
         "v2t": v2t.tolist(),
         "within": within,
         "within_n": within_n,
+        "within_prior": within_prior,
+        "pairs": pairs,
+        "pairs_prior": pairs_prior,
+        "pairs_n": pairs_n,
     }
 
 
@@ -255,6 +346,17 @@ def summarize(ranks: dict[str, list], n: int) -> dict[str, float]:
         sum(1 / k for k in range(1, c + 1)) / c for c in wn
     ) / len(wn)
     out["within_candidates"] = sum(wn) / len(wn)
+    if "within_prior" in ranks:
+        out["within_prior_r1"] = sum(x == 1 for x in ranks["within_prior"]) / len(w)
+    p, pn = ranks.get("pairs", []), ranks.get("pairs_n", [])
+    if p:
+        out["pairs_r1"] = sum(x == 1 for x in p) / len(p)
+        out["pairs_prior_r1"] = sum(x == 1 for x in ranks["pairs_prior"]) / len(p)
+        out["pairs_chance_r1"] = sum(1 / c for c in pn) / len(pn)
+        out["pairs_mrr"] = sum(1 / x for x in p) / len(p)
+        out["pairs_chance_mrr"] = sum(
+            sum(1 / k for k in range(1, c + 1)) / c for c in pn
+        ) / len(pn)
     return out
 
 
@@ -280,6 +382,8 @@ def cross_validate(
     patience: int = PATIENCE,
     fraction: float = 1.0,
     dropout: float | None = None,
+    batch: str = "all",
+    multi: bool = False,
 ) -> dict:
     """Trains and scores the heads over folds by video and seeds.
 
@@ -293,12 +397,7 @@ def cross_validate(
     for seed in seeds:
         rng = random.Random(seed)
         torch.manual_seed(seed)
-        all_ranks: dict[str, list] = {
-            "t2v": [],
-            "v2t": [],
-            "within": [],
-            "within_n": [],
-        }
+        all_ranks: dict[str, list] = {}
         for held_videos in make_folds(data.groups, folds, rng):
             held = [i for i, g in enumerate(data.groups) if g in held_videos]
             rest_videos = [v for v in data.videos() if v not in held_videos]
@@ -321,11 +420,22 @@ def cross_validate(
                 dropout=DROPOUT if dropout is None else dropout,
             )
             fits.append(
-                fit(model, data, train, stop, epochs, lr, weight_decay, patience)
+                fit(
+                    model,
+                    data,
+                    train,
+                    stop,
+                    epochs,
+                    lr,
+                    weight_decay,
+                    patience,
+                    batch,
+                    multi,
+                )
             )
             video, negatives, text = embed(model, data)
             for k, v in rank_lists(video, negatives, text, data, held).items():
-                all_ranks[k].extend(v)
+                all_ranks.setdefault(k, []).extend(v)
         per_seed.append(summarize(all_ranks, len(data.pairs)))
     mean, std = aggregate(per_seed)
     return {

@@ -3,10 +3,12 @@
 import random
 
 import torch
+from torch.nn import functional as F
 
+from agentzero.vtext.entities import Entity, Tagger, auroc
 from agentzero.vtext.model import Contrastive, info_nce
 from agentzero.vtext.pairs import clean_text, negative_times, segments
-from agentzero.vtext.train import make_folds, ranks_of, summarize
+from agentzero.vtext.train import make_folds, ranks_of, same_clip, summarize
 
 
 def moment(raw: str, aligned: bool = True, kind: str = "wave_timer") -> dict:
@@ -78,3 +80,37 @@ def test_heads_and_loss():
     assert torch.allclose(video.norm(dim=-1), torch.ones(3))
     loss = info_nce(video, text, model.scale(), model.video(features)[:1])
     assert loss.ndim == 0 and loss.item() > 0
+
+
+def test_multi_positive_info_nce():
+    torch.manual_seed(0)
+    video = F.normalize(torch.randn(4, 5), dim=-1)
+    text = F.normalize(torch.randn(4, 5), dim=-1)
+    scale = torch.tensor(10.0)
+    # Only the diagonal as positives is the plain InfoNCE
+    eye = torch.eye(4, dtype=torch.bool)
+    plain = info_nce(video, text, scale, video[:2])
+    assert torch.allclose(plain, info_nce(video, text, scale, video[:2], eye))
+    # Two comments on one clip: the copy of its clip is no longer a negative
+    video[1] = video[0]
+    shared = same_clip(["a", "a", "b", "c"])
+    assert shared[0, 1] and shared[1, 0] and not shared[0, 2]
+    assert info_nce(video, text, scale, None, shared) < info_nce(video, text, scale)
+
+
+def test_tagger_and_auroc():
+    tagger = Tagger(
+        {
+            "slammin-lid": Entity(
+                "slammin-lid", "Slammin' Lid", "boss", {"Slammin' Lid", "lid"}
+            ),
+            "stinger": Entity("stinger", "Stinger", "boss", {"Stinger", "タワー"}),
+        }
+    )
+    assert tagger("kill the slammin lids first") == {"slammin-lid"}
+    assert tagger("two Stingers and a lid") == {"stinger", "slammin-lid"}
+    assert tagger("タワーを倒す") == {"stinger"}
+    assert tagger("stingray and valid points") == set()
+    labels = torch.tensor([True, False, True, False])
+    assert auroc(torch.tensor([0.9, 0.1, 0.8, 0.2]), labels) == 1.0
+    assert auroc(torch.tensor([0.5, 0.5, 0.5, 0.5]), labels) == 0.5

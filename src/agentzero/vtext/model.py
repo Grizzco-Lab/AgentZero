@@ -154,21 +154,35 @@ class Contrastive(nn.Module):
         return self.logit_scale.exp().clamp(max=MAX_SCALE)
 
 
+def multi_positive_ce(logits: torch.Tensor, positives: torch.Tensor) -> torch.Tensor:
+    """Cross-entropy with several correct classes per row: ``-log`` of the
+    softmax mass on the row's ``positives`` (bool, same shape), averaged."""
+    hit = logits.masked_fill(~positives, float("-inf")).logsumexp(1)
+    return (logits.logsumexp(1) - hit).mean()
+
+
 def info_nce(
     video: torch.Tensor,
     text: torch.Tensor,
     scale: torch.Tensor,
     extra_video: torch.Tensor | None = None,
+    positives: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Symmetric InfoNCE over ``B`` pairs of unit embeddings: cross-entropy of
     each text against every clip and of each clip against every text, with
     the matching one as the class. ``extra_video`` ``[M, E]`` adds clips
     without a text (hard negatives) to the candidates of the text-to-video
-    direction."""
+    direction. ``positives`` bool ``[B, B]`` (multi-positive InfoNCE) marks
+    every clip that matches a text, for comments that share a clip; without
+    it only the diagonal does."""
     logits = scale * text @ video.T  # [B, B]
-    target = torch.arange(len(text), device=text.device)
+    if positives is None:
+        positives = torch.eye(len(text), dtype=torch.bool, device=text.device)
     if extra_video is not None and len(extra_video):
         t2v = torch.cat([logits, scale * text @ extra_video.T], 1)
+        t2v_pos = F.pad(positives, (0, len(extra_video)), value=False)
     else:
-        t2v = logits
-    return 0.5 * (F.cross_entropy(t2v, target) + F.cross_entropy(logits.T, target))
+        t2v, t2v_pos = logits, positives
+    return 0.5 * (
+        multi_positive_ce(t2v, t2v_pos) + multi_positive_ce(logits.T, positives.T)
+    )
