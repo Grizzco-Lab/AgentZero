@@ -60,6 +60,37 @@ PROBE_CACHE_FILE = Path(
 modification time (override with ``AGENTZERO_PROBE_CACHE``)."""
 
 
+SESSIONS_FILE = Path(
+    os.environ.get(
+        "AGENTZERO_SESSIONS",
+        Path(__file__).resolve().parents[3] / "sessions.json",
+    )
+)
+"""Facts about each session by folder name (``sessions.json`` at the
+repository root; override with ``AGENTZERO_SESSIONS``)::
+
+    {"2026-09-25_11-52-07": {"practice": true, "turn": {"a": 8.9, ...}}}
+
+- ``practice``: recorded in the lobby's practice area, not in a job. Such
+  footage ties actions to the view, so the IDM trains on it, but it is not
+  the game a world model or a policy should learn; they skip these sessions
+  (:func:`practice_sessions`). Set by hand; absent means false.
+- ``turn``: the session's camera turn fit, written by
+  :mod:`agentzero.idm.turn`.
+"""
+
+
+def read_sessions(path: Path = SESSIONS_FILE) -> dict[str, dict]:
+    """``sessions.json``, empty when there is none."""
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def practice_sessions(entries: dict[str, dict] | None = None) -> set[str]:
+    """Names of the sessions tagged ``practice`` in ``sessions.json``."""
+    entries = read_sessions() if entries is None else entries
+    return {name for name, entry in entries.items() if entry.get("practice")}
+
+
 def read_calibration() -> dict[str, dict]:
     """The calibration cache, empty when there is none."""
     return json.loads(gameplay_data.read_calibration(CALIBRATION_FILE))

@@ -15,10 +15,19 @@ and by default only those where the game follows the controller
   position (the right stick rests most of the time, so its bin accuracy
   is high even for a model that always predicts rest; the correlation is
   not).
-- **Gyro**, per axis (gx roll, gy pitch, gz yaw): mean absolute error in
-  degrees per frame and the correlation between predicted and true rotation
-  (1 is perfect, 0 no relation; the mean error alone rewards always
-  predicting "still").
+- **Gyro**, per axis (gy pitch, gz yaw; the game ignores gx roll, so it is
+  not scored): mean absolute error in degrees per frame and the
+  correlation between predicted and true rotation (1 is perfect, 0 no
+  relation; the mean error alone rewards always predicting "still").
+- **Camera turn**, per direction (x sideways, y vertical; pixels per frame
+  at 640 x 360, see :mod:`agentzero.idm.turn`), when the session has a
+  turn fit: the true turn is the fit applied to the true gyro and stick.
+  Scored twice: the model's turn head (``camera_turn`` in the labels, if
+  present), and the turn its gyro and stick predictions imply through the
+  same fit (``components``). Yaw and the right stick can be mixed in many
+  ways for one sideways turn, so the turn's correlation is the fairer
+  score of aiming; the components' correlations say how well the mix
+  itself was guessed.
 
 Usage::
 
@@ -38,11 +47,22 @@ from agentzero.data.controller import BUTTON_NAMES, STICK_NAMES
 from agentzero.data.dataset import decodable_frames
 from agentzero.data.labels import read_labels
 from agentzero.data.session import load_session
-from agentzero.idm.actions import GYRO_NAMES, STICK, label_arrays
+from agentzero.idm.actions import (
+    GYRO_NAMES,
+    STICK,
+    TRAINED_GYRO,
+    gyro_bias,
+    label_arrays,
+    turn,
+)
 from agentzero.idm.split import PARTS, read_splits
+from agentzero.idm.turn import turn_coef
 
 GYRO_ROLES = {"gx": "roll", "gy": "pitch", "gz": "yaw"}
 """What each gyro axis does in the game."""
+
+TURN_AXES = ("x", "y")
+"""Camera turn directions: sideways and vertical."""
 
 TOLERANCE = 2
 """Frames a predicted press onset may be off and still count."""
@@ -155,16 +175,47 @@ def correlation(a: np.ndarray, b: np.ndarray) -> float:
 def gyro_metrics(
     truth: np.ndarray, predicted: np.ndarray, mask: np.ndarray
 ) -> dict[str, dict]:
-    """Per gyro axis: ``mae`` (degrees per frame) and ``corr`` (Pearson)
-    over frames in ``mask``."""
+    """Per scored gyro axis (pitch, yaw): ``mae`` (degrees per frame) and
+    ``corr`` (Pearson) over frames in ``mask``."""
     t, p = truth[mask], predicted[mask]
     return {
-        name: {
+        GYRO_NAMES[i]: {
             "mae": float(np.mean(np.abs(t[:, i] - p[:, i]))),
             "corr": correlation(t[:, i], p[:, i]),
         }
-        for i, name in enumerate(GYRO_NAMES)
+        for i in TRAINED_GYRO
     }
+
+
+def turn_metrics(
+    truth: dict[str, np.ndarray], predicted: dict[str, np.ndarray], mask: np.ndarray
+) -> dict[str, dict]:
+    """Per camera turn direction: ``mae`` and ``corr`` of the turn head
+    (None without one) and ``corr_components``, of the turn the predicted
+    gyro and stick imply, over frames in ``mask`` with a turn fit.
+
+    Args:
+        truth: ``gyro`` (rest bias removed), ``sticks`` and ``turn_coef``
+            ``[F, 3]`` (NaN where unknown).
+        predicted: ``gyro`` (bias removed alike), ``sticks`` and optionally
+            ``turn`` ``[F, 2]`` (NaN where absent).
+    """
+    coef = truth["turn_coef"]
+    mask = mask & ~np.isnan(coef).any(1)
+    true_turn = turn(truth["gyro"], truth["sticks"], coef)[mask]
+    implied = turn(predicted["gyro"], predicted["sticks"], coef)[mask]
+    head = predicted.get("turn")
+    has_head = head is not None and not np.isnan(head[mask]).any()
+    result = {}
+    for i, axis in enumerate(TURN_AXES):
+        result[axis] = {
+            "mae": float(np.mean(np.abs(head[mask, i] - true_turn[:, i])))
+            if has_head
+            else None,
+            "corr": correlation(true_turn[:, i], head[mask, i]) if has_head else None,
+            "corr_components": correlation(true_turn[:, i], implied[:, i]),
+        }
+    return result
 
 
 def evaluate(
@@ -177,18 +228,24 @@ def evaluate(
 
     Args:
         truth: ``buttons`` bool ``[F, 22]``, ``sticks`` ``[F, 4]``, ``gyro``
-            ``[F, 3]``.
-        predicted: the same keys, predicted.
+            ``[F, 3]`` and optionally ``turn_coef`` ``[F, 3]`` (each frame's
+            session turn fit, NaN where unknown; the gyro must then have its
+            rest bias removed, in both truth and prediction).
+        predicted: the same keys, predicted, and optionally ``turn``
+            ``[F, 2]`` from a turn head.
         mask: bool ``[F]``, frames that count.
         tolerance: frames a predicted onset may be off.
 
     Returns:
-        ``frames`` counted, ``buttons``, ``sticks``, ``gyro`` (see the
-        functions above) and ``summary``: button F1 over frames and onsets
-        averaged over the buttons pressed in the truth, stick bin accuracy
-        and gyro MAE and correlation averaged over axes, the right stick's
-        correlation averaged over its two axes, and each gyro axis's
-        correlation (``gyro_corr_roll``, ``_pitch``, ``_yaw``).
+        ``frames`` counted, ``buttons``, ``sticks``, ``gyro``, ``turn`` (with
+        ``turn_coef``; see the functions above) and ``summary``: button F1
+        over frames and onsets averaged over the buttons pressed in the
+        truth, stick bin accuracy, gyro MAE and correlation averaged over
+        pitch and yaw, the right stick's correlation averaged over its two
+        axes and x alone (``right_stick_x_corr``), each gyro axis's
+        correlation (``gyro_corr_pitch``, ``_yaw``) and the turn's
+        (``turn_corr_x``, ``_y`` from the head, ``turn_corr_x_components``,
+        ``_y_components`` implied by gyro and stick).
     """
     buttons = button_metrics(truth["buttons"], predicted["buttons"], mask, tolerance)
     sticks = stick_metrics(truth["sticks"], predicted["sticks"], mask)
@@ -199,21 +256,24 @@ def evaluate(
         values = list(values)
         return float(np.mean(values)) if values else 0.0
 
-    return {
-        "frames": int(mask.sum()),
-        "summary": {
-            "button_f1": mean(b["frames"]["f1"] for b in pressed),
-            "onset_f1": mean(b["onsets"]["f1"] for b in pressed),
-            "stick_bin_accuracy": mean(s["bin_accuracy"] for s in sticks.values()),
-            "right_stick_corr": mean(sticks[n]["corr"] for n in ("rx", "ry")),
-            "gyro_mae": mean(g["mae"] for g in gyro.values()),
-            "gyro_corr": mean(g["corr"] for g in gyro.values()),
-        }
-        | {f"gyro_corr_{GYRO_ROLES[n]}": g["corr"] for n, g in gyro.items()},
-        "buttons": buttons,
-        "sticks": sticks,
-        "gyro": gyro,
-    }
+    summary = {
+        "button_f1": mean(b["frames"]["f1"] for b in pressed),
+        "onset_f1": mean(b["onsets"]["f1"] for b in pressed),
+        "stick_bin_accuracy": mean(s["bin_accuracy"] for s in sticks.values()),
+        "right_stick_corr": mean(sticks[n]["corr"] for n in ("rx", "ry")),
+        "right_stick_x_corr": sticks["rx"]["corr"],
+        "gyro_mae": mean(g["mae"] for g in gyro.values()),
+        "gyro_corr": mean(g["corr"] for g in gyro.values()),
+    } | {f"gyro_corr_{GYRO_ROLES[n]}": g["corr"] for n, g in gyro.items()}
+    result = {"frames": int(mask.sum()), "summary": summary}
+    if "turn_coef" in truth:
+        turns = turn_metrics(truth, predicted, mask)
+        for axis, t in turns.items():
+            if t["corr"] is not None:
+                summary[f"turn_corr_{axis}"] = t["corr"]
+            summary[f"turn_corr_{axis}_components"] = t["corr_components"]
+        result["turn"] = turns
+    return result | {"buttons": buttons, "sticks": sticks, "gyro": gyro}
 
 
 def print_report(metrics: dict, tolerance: int) -> None:
@@ -238,6 +298,12 @@ def print_report(metrics: dict, tolerance: int) -> None:
     for name, g in metrics["gyro"].items():
         label = f"{name} {GYRO_ROLES[name]}"
         print(f"{label:10} {g['mae']:8.3f} {g['corr']:6.2f}")
+    if "turn" in metrics:
+        print(f"\n{'turn':10} {'MAE px':>8} {'corr':>6} {'from gyro+stick':>16}")
+        for axis, t in metrics["turn"].items():
+            mae = "—" if t["mae"] is None else f"{t['mae']:.3f}"
+            corr = "—" if t["corr"] is None else f"{t['corr']:.2f}"
+            print(f"{axis:10} {mae:>8} {corr:>6} {t['corr_components']:16.2f}")
     print(
         "\nsummary: " + ", ".join(f"{k} {v:.3f}" for k, v in metrics["summary"].items())
     )
@@ -271,12 +337,20 @@ def main() -> None:
     segment = session.segment(args.segment)
     frames = decodable_frames(segment)
     actions = segment.actions
+    # Gyro without the controller's rest bias on both sides, as the turn
+    # fit expects (differences, and so the scores, stay the same)
+    bias = gyro_bias(actions.gyro, actions.mask)
+    coef = turn_coef(session.name)
     truth = {
         "buttons": actions.buttons[:frames],
         "sticks": actions.sticks[:frames],
-        "gyro": actions.gyro[:frames],
+        "gyro": actions.gyro[:frames] - bias,
+        "turn_coef": np.tile(
+            np.full(3, np.nan, np.float32) if coef is None else coef, (frames, 1)
+        ),
     }
     predicted = label_arrays(read_labels(args.predictions), frames)
+    predicted["gyro"] = predicted["gyro"] - bias
     mask = actions.mask[:frames] & predicted["present"]
     if not args.all_frames:
         mask &= controllable_mask(session.name, segment.video.name, frames)

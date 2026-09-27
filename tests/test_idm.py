@@ -11,11 +11,15 @@ from agentzero.data.controllable import (
 )
 from agentzero.data.controller import BUTTON_NAMES
 from agentzero.data.labels import read_labels, write_labels
+from agentzero.data.session import practice_sessions, read_sessions
 from agentzero.idm.actions import (
     GYRO,
     GYRO_BINS,
     STICK,
     STICK_BINS,
+    STICK_CENTER,
+    TURN,
+    TURN_BINS,
     decode,
     decode_probabilities,
     gyro_bias,
@@ -23,8 +27,10 @@ from agentzero.idm.actions import (
     prediction_labels,
     probabilities,
     targets,
+    turn,
 )
 from agentzero.idm.audio import COLUMNS_PER_FRAME, MEL_BANDS, frame_log_mel
+from agentzero.idm.augment import augment
 from agentzero.idm.evaluate import evaluate, match_onsets, onsets
 from agentzero.idm.model import (
     IDM,
@@ -33,14 +39,24 @@ from agentzero.idm.model import (
     IDMConfig,
     button_pos_weight,
     idm_loss,
+    implied_turn,
     inflate_conv,
 )
-from agentzero.idm.predict import centre_weights, predict_frames, window_starts
+from agentzero.idm.predict import (
+    centre_weights,
+    predict_frames,
+    sample_times,
+    window_starts,
+)
 from agentzero.idm.split import FrameRange, session_split, time_split
-from agentzero.idm.train import tune_thresholds
+from agentzero.idm.train import load_model, tune_thresholds
+from agentzero.idm.turn import fit, huber_fit
 
 TINY = IDMConfig(clip_len=8, d_model=32, layers=1, heads=2, height=64, width=96)
 """A model small enough for the CPU: 64x96 frames, one narrow layer."""
+
+COEF = [7.6, -0.0092, -5.0]
+"""A camera turn fit like the recorded sessions': ``a``, ``b``, ``c``."""
 
 
 def probs_dict(buttons):
@@ -64,10 +80,11 @@ def tiny_batch(b=2, t=8, seed=0):
         "buttons": torch.rand(b, t, len(BUTTON_NAMES), generator=g) > 0.8,
         "sticks": 400 + 3400 * torch.rand(b, t, 4, generator=g),
         "gyro": 4 * torch.randn(b, t, 3, generator=g),
+        "turn_coef": torch.tensor([COEF] * b),
     }
 
 
-@pytest.mark.parametrize("bins", [STICK, GYRO])
+@pytest.mark.parametrize("bins", [STICK, GYRO, TURN])
 def test_bins_round_trip(bins):
     centers = bins.centers()
     assert len(centers) == bins.n
@@ -99,12 +116,18 @@ def test_decode_to_labels_round_trip(tmp_path):
         "buttons": (t["buttons"] * 2 - 1) * 20,
         "sticks": torch.nn.functional.one_hot(t["sticks"], STICK_BINS).float() * 50,
         "gyro": torch.nn.functional.one_hot(t["gyro"], GYRO_BINS).float() * 50,
+        "turn": torch.nn.functional.one_hot(t["turn"], TURN_BINS).float() * 50,
     }
     decoded = decode(outputs)
     assert decoded["buttons"].shape == (1, 5, len(BUTTON_NAMES))
     assert np.array_equal(decoded["buttons"], batch["buttons"].numpy())
     assert np.array_equal(decoded["stick_bins"], t["sticks"].numpy())
-    assert np.array_equal(GYRO.encode(decoded["gyro"]), t["gyro"].numpy())
+    # Roll is not predicted: it decodes to rest, unless the model trained it
+    assert np.all(decoded["gyro"][..., 0] == 0)
+    assert np.array_equal(GYRO.encode(decoded["gyro"][..., 1:]), t["gyro"][..., 1:])
+    with_roll = decode(outputs, roll=True)["gyro"]
+    assert np.array_equal(GYRO.encode(with_roll), t["gyro"].numpy())
+    assert np.array_equal(TURN.encode(decoded["turn"]), t["turn"].numpy())
 
     labels = prediction_labels({k: v[0] for k, v in decoded.items()}, first_frame=10)
     path = tmp_path / "pred.jsonl"
@@ -112,9 +135,12 @@ def test_decode_to_labels_round_trip(tmp_path):
     read = read_labels(path)
     assert sorted(read) == list(range(10, 15))
     assert "button_probs" in read[10]  # extra keys survive the round trip
+    assert len(read[10]["camera_turn"]) == 2
     arrays = label_arrays(read, 15)
     assert not arrays["present"][:10].any() and arrays["present"][10:].all()
     assert np.array_equal(arrays["buttons"][10:], batch["buttons"][0].numpy())
+    assert np.isnan(arrays["turn"][:10]).all()
+    assert np.allclose(arrays["turn"][10:], decoded["turn"][0], atol=0.01)
 
 
 def test_log_mel_shape():
@@ -162,6 +188,7 @@ def test_model_shapes(audio, motion, pool):
     assert out["buttons"].shape == (2, 8, len(BUTTON_NAMES))
     assert out["sticks"].shape == (2, 8, 4, STICK_BINS)
     assert out["gyro"].shape == (2, 8, 3, GYRO_BINS)
+    assert out["turn"].shape == (2, 8, 2, TURN_BINS)
     with torch.no_grad():  # shorter windows work too
         assert model(batch["frames"][:, :5])["buttons"].shape == (2, 5, 22)
 
@@ -181,7 +208,8 @@ def test_loss_ignores_masked_frames():
     with torch.no_grad():
         outputs = model(batch["frames"])
     losses = idm_loss(outputs, targets(batch), batch["mask"])
-    assert set(losses) == {"buttons", "sticks", "gyro", "total"}
+    keys = {"buttons", "sticks", "gyro", "turn", "consistency", "total"}
+    assert set(losses) == keys
     assert losses["total"] > 0
     # Changing the actions of masked frames changes nothing
     changed = dict(batch)
@@ -192,6 +220,20 @@ def test_loss_ignores_masked_frames():
     # No frame counts: zero loss, no division by zero
     none = idm_loss(outputs, targets(batch), torch.zeros_like(batch["mask"]))
     assert none["total"] == 0
+    # Roll is not in the loss (unless asked for)
+    rolled = dict(batch)
+    rolled["gyro"] = batch["gyro"].clone()
+    rolled["gyro"][..., 0] += 2.0
+    again = idm_loss(outputs, targets(rolled), batch["mask"])
+    assert torch.allclose(again["total"], losses["total"])
+    with_roll = idm_loss(outputs, targets(rolled), batch["mask"], roll=True)
+    assert not torch.allclose(with_roll["gyro"], losses["gyro"])
+    # Clips without a turn fit add nothing to the turn losses
+    unknown = dict(batch)
+    unknown["turn_coef"] = torch.full((2, 3), torch.nan)
+    blind = idm_loss(outputs, targets(unknown), batch["mask"])
+    assert blind["turn"] == 0 and blind["consistency"] == 0
+    assert torch.allclose(blind["gyro"], losses["gyro"])
 
 
 def test_loss_is_a_mean_over_buttons_and_axes():
@@ -203,19 +245,132 @@ def test_loss_is_a_mean_over_buttons_and_axes():
         "buttons": torch.zeros(2, 8, len(BUTTON_NAMES)),
         "sticks": torch.zeros(2, 8, 4, STICK_BINS),
         "gyro": torch.zeros(2, 8, 3, GYRO_BINS),
+        "turn": torch.zeros(2, 8, 2, TURN_BINS),
     }
-    losses = idm_loss(outputs, t, mask)
+    losses = idm_loss(outputs, t, mask, component_weight=1.0)
     assert losses["buttons"].item() == pytest.approx(np.log(2), rel=1e-5)
     assert losses["sticks"].item() == pytest.approx(np.log(STICK_BINS), rel=1e-5)
     assert losses["gyro"].item() == pytest.approx(np.log(GYRO_BINS), rel=1e-5)
+    assert losses["turn"].item() == pytest.approx(np.log(TURN_BINS), rel=1e-5)
     expected = sum(LOSS_WEIGHTS[k] * losses[k] for k in LOSS_WEIGHTS)
     assert losses["total"].item() == pytest.approx(expected.item())
+    # Yaw and the right stick x weigh less: (1 + 1 + w + 1) / 4, (1 + w) / 2
+    halved = idm_loss(outputs, t, mask, component_weight=0.5)
+    assert halved["sticks"].item() == pytest.approx(np.log(STICK_BINS) * 3.5 / 4)
+    assert halved["gyro"].item() == pytest.approx(np.log(GYRO_BINS) * 1.5 / 2)
     # Pressed frames weigh more with a pos_weight; batch size does not matter
     weighted = idm_loss(outputs, t, mask, torch.full((len(BUTTON_NAMES),), 3.0))
     assert weighted["buttons"] > losses["buttons"]
     first = {k: v[:1] for k, v in t.items()}
-    half = idm_loss({k: v[:1] for k, v in outputs.items()}, first, mask[:1])
+    half = idm_loss(
+        {k: v[:1] for k, v in outputs.items()}, first, mask[:1], component_weight=1.0
+    )
     assert half["gyro"].item() == pytest.approx(losses["gyro"].item(), rel=1e-5)
+
+
+def test_turn_is_the_fit_of_gyro_and_stick():
+    gyro = np.array([[0.0, 0.5, 1.0], [0.0, 0.0, 0.0]], np.float32)
+    sticks = np.full((2, 4), STICK_CENTER, np.float32)
+    sticks[1, 2] = STICK_CENTER - 1000  # stick left
+    coef = np.array(COEF, np.float32)
+    assert turn(gyro, sticks, coef) == pytest.approx(
+        np.array([[7.6, -2.5], [9.2, 0.0]])
+    )
+    # torch and numpy agree, with one fit per clip broadcast over frames
+    t = turn(
+        torch.from_numpy(gyro)[None],
+        torch.from_numpy(sticks)[None],
+        torch.tensor([COEF])[:, None],
+    )
+    assert torch.allclose(t[0], torch.from_numpy(turn(gyro, sticks, coef)))
+
+
+def logits_with_mean(values: torch.Tensor, bins) -> torch.Tensor:
+    """Logits whose distribution sits on the two bin centres around each
+    value, with the value as its expected value."""
+    centers = torch.from_numpy(bins.centers()).double()
+    values = values.double().clamp(centers[0], centers[-1])
+    upper = torch.searchsorted(centers, values).clamp(1, bins.n - 1)
+    low, high = centers[upper - 1], centers[upper]
+    share = (values - low) / (high - low)
+    probs = torch.zeros(*values.shape, bins.n, dtype=torch.float64)
+    probs.scatter_(-1, (upper - 1)[..., None], (1 - share)[..., None])
+    probs.scatter_add_(-1, upper[..., None], share[..., None])
+    return probs.clamp(min=1e-12).log().float()
+
+
+def test_consistency_accepts_any_mix_with_the_same_turn():
+    """Yaw alone and yaw plus stick that turn the camera alike cost the same
+    consistency loss and turn loss, although their component losses differ."""
+    a, b, _ = COEF
+    batch = tiny_batch(1, 4)
+    batch["mask"] = torch.ones(1, 4, dtype=torch.bool)
+    batch["sticks"] = torch.full((1, 4, 4), STICK_CENTER)
+    batch["gyro"] = torch.zeros(1, 4, 3)
+    batch["gyro"][..., 2] = 0.8  # turning right with the gyro alone
+    t = targets(batch)
+
+    def outputs(yaw, stick_x):
+        gyro = torch.zeros(1, 4, 3)
+        gyro[..., 2] = yaw
+        sticks = torch.full((1, 4, 4), STICK_CENTER)
+        sticks[..., 2] = STICK_CENTER + stick_x
+        return {
+            "buttons": torch.zeros(1, 4, len(BUTTON_NAMES)),
+            "sticks": logits_with_mean(sticks, STICK),
+            "gyro": logits_with_mean(gyro, GYRO),
+            "turn": logits_with_mean(t["turn_value"], TURN),
+        }
+
+    same = outputs(0.8, 0.0)
+    # Less yaw, and the stick makes up for it: a * yaw' + b * stick = a * 0.8
+    stick = -300.0
+    mixed = outputs(0.8 - b * stick / a, stick)
+    assert torch.allclose(implied_turn(mixed, t["turn_coef"]), t["turn_value"])
+    exact, other = idm_loss(same, t, batch["mask"]), idm_loss(mixed, t, batch["mask"])
+    assert other["consistency"].item() == pytest.approx(0, abs=1e-6)
+    assert exact["consistency"].item() == pytest.approx(0, abs=1e-6)
+    assert other["turn"].item() == pytest.approx(exact["turn"].item())
+    assert other["gyro"] > exact["gyro"] and other["sticks"] > exact["sticks"]
+
+
+def test_augment_mirrors_the_controller():
+    batch = tiny_batch(2, 4)
+    batch["frames"][:] = 100
+    batch["frames"][..., :48] = 200  # left half bright
+    g = torch.Generator().manual_seed(0)
+    flipped = None
+    for _ in range(20):  # until one clip is mirrored and one is not
+        out = augment(batch, g)
+        # Colour and crop change frames, but alike across a clip's frames
+        assert torch.equal(out["frames"][:, 0], out["frames"][:, -1])
+        left = out["frames"][..., :48].float().mean((1, 2, 3, 4))
+        right = out["frames"][..., 48:].float().mean((1, 2, 3, 4))
+        flipped = left < right
+        if flipped.any() and not flipped.all():
+            break
+    before = turn(batch["gyro"], batch["sticks"], batch["turn_coef"][:, None])
+    after = turn(out["gyro"], out["sticks"], batch["turn_coef"][:, None])
+    for i, mirrored in enumerate(flipped.tolist()):
+        sign = -1 if mirrored else 1
+        assert torch.allclose(out["gyro"][i, :, 1], batch["gyro"][i, :, 1])
+        assert torch.allclose(
+            out["gyro"][i, :, [0, 2]], sign * batch["gyro"][i, :, [0, 2]]
+        )
+        assert torch.allclose(
+            out["sticks"][i, :, [1, 3]], batch["sticks"][i, :, [1, 3]]
+        )
+        assert torch.allclose(
+            out["sticks"][i, :, [0, 2]] - STICK_CENTER,
+            sign * (batch["sticks"][i, :, [0, 2]] - STICK_CENTER),
+            atol=1e-3,
+        )
+        # The sideways turn mirrors, the vertical one stays
+        assert torch.allclose(after[i, :, 0], sign * before[i, :, 0], atol=1e-3)
+        assert torch.allclose(after[i, :, 1], before[i, :, 1], atol=1e-3)
+    # A crop zooms in: motion in pixels, and so the fit, grow
+    assert (out["turn_coef"].abs() >= batch["turn_coef"].abs() - 1e-6).all()
+    assert torch.equal(out["buttons"], batch["buttons"])
 
 
 def test_pos_weight_and_thresholds():
@@ -234,6 +389,60 @@ def test_pos_weight_and_thresholds():
     full[:2] = thresholds
     decoded = decode_probabilities(probs_dict(probs), full)
     assert np.array_equal(decoded["buttons"][:, 0], truth[:, 0])
+
+
+def test_old_checkpoints_load(tmp_path):
+    """A v1 checkpoint (no turn heads, roll trained, config without the new
+    keys) loads and decodes roll from its head."""
+    config = IDMConfig(**(TINY.to_dict() | {"turn": False, "roll": True}))
+    model = IDM(config, pretrained=False)
+    saved = {
+        k: v
+        for k, v in config.to_dict().items()
+        if k not in ("turn", "roll", "token_dropout")
+    }
+    path = tmp_path / "v1.pt"
+    torch.save({"model": model.state_dict(), "config": saved}, path)
+    loaded = load_model(path)
+    assert not loaded.config.turn and loaded.config.roll
+    with torch.no_grad():
+        out = loaded(tiny_batch()["frames"])
+    assert "turn" not in out
+
+
+def test_huber_fit_ignores_outliers():
+    rng = np.random.default_rng(0)
+    yaw = rng.normal(0, 0.5, 2000)
+    stick = rng.choice([0.0, 1200.0, -1200.0], 2000, p=[0.8, 0.1, 0.1])
+    pitch = rng.normal(0, 0.4, 2000)
+    dx = 7.6 * yaw - 0.0092 * stick + rng.normal(0, 0.5, 2000)
+    dy = -5.0 * pitch + rng.normal(0, 0.5, 2000)
+    dx[:200] = rng.uniform(-20, 20, 200)  # cuts and hits
+    a, b = huber_fit(np.stack([yaw, stick], 1), dx)
+    assert a == pytest.approx(7.6, rel=0.05) and b == pytest.approx(-0.0092, rel=0.05)
+    samples = {
+        "yaw": yaw,
+        "pitch": pitch,
+        "stick": stick,
+        "dx": dx,
+        "dy": dy,
+        "frame_s": np.full(2000, 1 / 30),
+        "burst": np.arange(2000) // 20,
+    }
+    result = fit(samples, bootstrap=50)
+    assert result["c"] == pytest.approx(-5.0, rel=0.05)
+    assert result["aiming_s"] == pytest.approx(66.7, abs=0.1)
+    low, high = result["interval"]["b_over_a"]
+    assert low < -0.0092 / 7.6 < high and high - low < 0.0005
+
+
+def test_practice_sessions(tmp_path):
+    path = tmp_path / "sessions.json"
+    path.write_text(
+        '{"a": {"practice": true}, "b": {"turn": {}}, "c": {"practice": false}}'
+    )
+    assert practice_sessions(read_sessions(path)) == {"a"}
+    assert read_sessions(tmp_path / "none.json") == {}
 
 
 def test_cell_motion_finds_shifts():
@@ -321,12 +530,34 @@ def test_window_starts_cover_every_frame():
     assert np.allclose(w, w[::-1])
 
 
+def test_plain_videos_are_sampled_at_30_fps():
+    # The whole of a 2 s file: 60 frames, whatever its own rate
+    times = sample_times(0.0, 2.0, 0.0, None)
+    assert len(times) == 60 and times[1] == pytest.approx(1 / 30)
+    # A range: frame 0 at the start, none at or past the end
+    times = sample_times(0.5, 10.0, 1.0, 2.0)
+    assert times[0] == pytest.approx(1.5) and len(times) == 30
+    assert sample_times(0.0, 2.0, 1.9, 5.0).tolist() == pytest.approx(
+        [1.9, 1.9 + 1 / 30, 1.9 + 2 / 30]
+    )
+    assert len(sample_times(0.0, 2.0, 3.0, None)) == 0
+
+
 def test_predict_averages_windows_by_centrality():
     torch.manual_seed(0)
     model = IDM(TINY, pretrained=False).eval()
     video = tiny_batch(1, 21)["frames"][0]  # 21 frames, windows of 8
-    decoded = predict_frames(model, lambda a, b: video[a:b], len(video), stride=4)
+    reports = []
+    decoded = predict_frames(
+        model,
+        lambda a, b: video[a:b],
+        len(video),
+        stride=4,
+        progress=lambda done, total: reports.append((done, total)),
+    )
     assert decoded["gyro"].shape == (21, 3)
+    assert decoded["turn"].shape == (21, 2)
+    assert reports[-1] == (21, 21) and len(reports) == 2  # 5 windows, 4 per pass
     starts = window_starts(21, 8, 4)
     w = centre_weights(8)
     for frame in (0, 9, 20):
@@ -353,13 +584,32 @@ def test_onsets_and_metrics():
         "buttons": rng.random((frames, len(BUTTON_NAMES))) > 0.7,
         "sticks": rng.uniform(400, 3800, (frames, 4)).astype(np.float32),
         "gyro": rng.normal(0, 1, (frames, 3)).astype(np.float32),
+        "turn_coef": np.tile(np.array(COEF, np.float32), (frames, 1)),
     }
-    perfect = evaluate(truth, truth, np.ones(frames, bool))["summary"]
+    predicted = truth | {
+        "turn": turn(truth["gyro"], truth["sticks"], truth["turn_coef"])
+    }
+    perfect = evaluate(truth, predicted, np.ones(frames, bool))["summary"]
     assert perfect["button_f1"] == 1 and perfect["onset_f1"] == 1
     assert perfect["stick_bin_accuracy"] == 1 and perfect["gyro_mae"] == 0
     assert perfect["gyro_corr"] == pytest.approx(1)
     assert perfect["right_stick_corr"] == pytest.approx(1)
     assert perfect["gyro_corr_yaw"] == pytest.approx(1)
+    assert perfect["turn_corr_x"] == pytest.approx(1)
+    assert perfect["turn_corr_y_components"] == pytest.approx(1)
+    assert "gyro_corr_roll" not in perfect  # the game ignores roll
+    # Another mix of yaw and stick with the same turn: components off,
+    # the turn still perfect
+    a, b, _ = COEF
+    mixed = dict(predicted)
+    mixed["sticks"] = predicted["sticks"].copy()
+    mixed["sticks"][:, 2] = STICK_CENTER
+    mixed["gyro"] = predicted["gyro"].copy()
+    mixed["gyro"][:, 2] += b * (truth["sticks"][:, 2] - STICK_CENTER) / a
+    other = evaluate(truth, mixed, np.ones(frames, bool))["summary"]
+    assert other["turn_corr_x_components"] == pytest.approx(1)
+    assert other["gyro_corr_yaw"] < 0.9
     nothing = {k: np.zeros_like(v) for k, v in truth.items()}
     bad = evaluate(truth, nothing, np.ones(frames, bool))["summary"]
     assert bad["button_f1"] == 0 and bad["gyro_corr"] == 0
+    assert "turn_corr_x" not in bad  # no turn head

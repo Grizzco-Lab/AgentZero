@@ -15,6 +15,13 @@ context on one side only, so these are a little worse than
 windows, weighting each frame by how central it sits). ``last.pt`` is saved
 then, and ``best.pt`` when the validation loss is the lowest so far.
 
+Each training clip is augmented on the GPU (:mod:`agentzero.idm.augment`:
+colour, crop and mirror, the same for all its frames; ``--no-augment``
+turns it off). ``--freeze N`` keeps the first N pretrained ResNet stages
+(1: layer1, 2: layer1 and layer2) as ImageNet trained them; the stem, which
+takes the frame differences, keeps learning. Training stops early when the
+validation loss has not improved for ``--patience`` validations.
+
 Buttons are rare, so each button's pressed frames weigh more in the loss
 (``--pos-weight-cap``, see :func:`agentzero.idm.model.button_pos_weight`),
 by how rare the button is on the training split. After the last step,
@@ -31,7 +38,10 @@ Usage::
     uv run agentzero-train [--splits splits.json] [--out runs/NAME]
         [--steps 2000] [--batch 4] [--clip-len 64] [--lr 3e-4]
         [--encoder-lr 1e-4] [--pos-weight-cap 10] [--audio]
-        [--pool grid|attention] [--no-motion] [--no-flow]
+        [--pool grid|attention] [--no-motion] [--no-flow] [--no-turn]
+        [--no-augment] [--freeze 2] [--dropout 0.2] [--token-dropout 0.1]
+        [--component-weight 0.5] [--effect-weight 1] [--patience 4]
+        [--accumulate 2]
         [--resume runs/NAME/last.pt]
 """
 
@@ -40,6 +50,7 @@ import json
 import math
 import os
 import random
+import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
@@ -51,21 +62,26 @@ from torch.utils.data import DataLoader, Dataset, RandomSampler
 from agentzero.data.controllable import controllable_mask, read_controllable
 from agentzero.data.controller import BUTTON_NAMES
 from agentzero.data.dataset import ClipDataset
-from agentzero.data.session import load_session
+from agentzero.data.session import load_session, read_sessions
 from agentzero.idm.actions import BUTTON_THRESHOLD, decode, gyro_bias, targets
 from agentzero.idm.audio import COLUMNS_PER_FRAME, MEL_BANDS, frame_log_mel
+from agentzero.idm.augment import augment
 from agentzero.idm.evaluate import evaluate
 from agentzero.idm.model import (
     AUDIO_DROPOUT,
     CLIP_LEN,
+    COMPONENT_WEIGHT,
+    DROPOUT,
     IDM,
     POS_WEIGHT_CAP,
+    TOKEN_DROPOUT,
     IDMConfig,
     button_pos_weight,
     count_parameters,
     idm_loss,
 )
 from agentzero.idm.split import FrameRange, read_splits
+from agentzero.idm.turn import turn_coef
 
 BATCH = 4
 """Clips per step. On an RTX 4070 SUPER (12 GB), 4 x 64 frames at 360p with
@@ -88,6 +104,20 @@ THRESHOLD_MIN_PRESSED = 20
 """Pressed validation frames a button needs for its threshold to be tuned;
 the others keep :data:`BUTTON_THRESHOLD`."""
 
+WORKERS = 4
+"""DataLoader decoding processes. Each holds decoders and a few clips in
+memory; 4 keep up with the GPU (1.2 s per step) and leave the desktop room."""
+
+NICE = 10
+"""CPU priority increment training and long predictions start with, so the
+desktop stays responsive (their IO also runs at idle priority)."""
+
+FREEZE = 0
+"""Pretrained ResNet stages kept frozen by default."""
+
+PATIENCE = 4
+"""Validations without a new best loss before training stops."""
+
 
 class WindowDataset(Dataset):
     """Windows of ``clip_len`` frames inside frame ranges of the sessions.
@@ -98,7 +128,8 @@ class WindowDataset(Dataset):
     sound) and ``has_audio``. ``mask`` is also False on frames where the
     game ignores the controller (:mod:`agentzero.data.controllable`), and
     ``gyro`` has its segment's :func:`~agentzero.idm.actions.gyro_bias`
-    removed.
+    removed. ``turn_coef`` ``[3]`` is the session's camera turn fit
+    (:func:`~agentzero.idm.turn.turn_coef`), NaN without one.
     """
 
     def __init__(
@@ -135,6 +166,13 @@ class WindowDataset(Dataset):
             torch.from_numpy(gyro_bias(seg.actions.gyro, seg.actions.mask))
             for seg in clips.segments
         ]
+        sessions = read_sessions()
+        self.turn_coef = []
+        for seg in clips.segments:
+            coef = turn_coef(seg.video.parent.name, sessions)
+            self.turn_coef.append(
+                torch.full((3,), torch.nan) if coef is None else torch.from_numpy(coef)
+            )
         self.windows = [
             clips.item_index(segments[(r.session, r.segment)], start)
             for r in ranges
@@ -156,6 +194,7 @@ class WindowDataset(Dataset):
         stop = start + len(item["frames"])
         out["mask"] = item["mask"] & self.controllable[k][start:stop]
         out["gyro"] = item["gyro"] - self.gyro_bias[k]
+        out["turn_coef"] = self.turn_coef[k]
         if self.audio:
             fps = self.clips.segments[k].fps
             frames = len(item["frames"])
@@ -220,6 +259,8 @@ def tune_checkpoint(
     device: torch.device,
     pos_weight: torch.Tensor | None,
     log,
+    component_weight: float = COMPONENT_WEIGHT,
+    effect_weight: float = 1.0,
 ) -> None:
     """Tune a checkpoint's button thresholds on ``loader``'s windows
     (:func:`tune_thresholds`), save them in it and log the metrics before
@@ -227,12 +268,16 @@ def tune_checkpoint(
     checkpoint = torch.load(path, map_location="cpu", weights_only=False)
     model.load_state_dict(checkpoint["model"])
     model.button_thresholds.fill_(BUTTON_THRESHOLD)
-    val, frames = validate(model, loader, device, pos_weight)
+    val, frames = validate(
+        model, loader, device, pos_weight, component_weight, effect_weight
+    )
     thresholds = tune_thresholds(
         frames["button_probs"], frames["buttons"], frames["mask"]
     )
     model.button_thresholds.copy_(torch.from_numpy(thresholds))
-    tuned, _ = validate(model, loader, device, pos_weight)
+    tuned, _ = validate(
+        model, loader, device, pos_weight, component_weight, effect_weight
+    )
     checkpoint["model"] = model.state_dict()
     torch.save(checkpoint, path)
     chosen = {
@@ -251,6 +296,19 @@ def tune_checkpoint(
     )
 
 
+def yield_to_desktop() -> None:
+    """Lower this process's CPU priority by :data:`NICE` and its IO priority
+    to idle (``ionice -c3``, skipped when unavailable). DataLoader workers
+    started afterwards inherit both."""
+    os.nice(NICE)
+    try:
+        subprocess.run(
+            ["ionice", "-c3", "-p", str(os.getpid())], check=False, capture_output=True
+        )
+    except OSError:
+        pass
+
+
 def lr_factor(step: int, steps: int, warmup: int) -> float:
     """Learning rate multiplier: linear warmup over ``warmup`` steps, then a
     cosine decay to 0 at ``steps``."""
@@ -264,12 +322,15 @@ def make_optimizer(model: IDM, lr: float, encoder_lr: float) -> torch.optim.Adam
     """AdamW with the pretrained ResNet stages at ``encoder_lr`` and the rest
     at ``lr``, the stem included (it has to learn motion, which ImageNet
     did not teach it); weight decay only on tensors of two or more
-    dimensions (not on biases and norm scales)."""
+    dimensions (not on biases and norm scales). Frozen parameters are left
+    out."""
     groups = []
     pretrained = {id(p) for p in model.encoder.stages.parameters()}
     for is_pretrained, rate in ((True, encoder_lr), (False, lr)):
         params = [
-            p for p in model.parameters() if (id(p) in pretrained) == is_pretrained
+            p
+            for p in model.parameters()
+            if (id(p) in pretrained) == is_pretrained and p.requires_grad
         ]
         for decay in (True, False):
             chosen = [p for p in params if (p.ndim >= 2) == decay]
@@ -300,8 +361,12 @@ def validate(
     loader: DataLoader,
     device: torch.device,
     pos_weight: torch.Tensor | None = None,
+    component_weight: float = COMPONENT_WEIGHT,
+    effect_weight: float = 1.0,
 ) -> tuple[dict, dict[str, np.ndarray]]:
-    """Validation loss and headline metrics over every window of ``loader``.
+    """Validation loss and headline metrics over every window of ``loader``,
+    both per counted frame (v1 averaged the loss over windows, including
+    those without a counted frame, which made it look about half as large).
 
     Returns:
         The metrics, and every frame's ``button_probs`` ``[F, 22]``,
@@ -309,19 +374,33 @@ def validate(
     """
     model.eval()
     thresholds = model.button_thresholds.cpu().numpy()
-    sums, windows = {}, 0
-    truth = {"buttons": [], "sticks": [], "gyro": []}
+    roll = model.config.roll
+    sums, counted = {}, 0
+    truth = {"buttons": [], "sticks": [], "gyro": [], "turn_coef": []}
     predicted = {"buttons": [], "sticks": [], "gyro": [], "button_probs": []}
+    if model.config.turn:
+        predicted["turn"] = []
     masks = []
     for batch in loader:
         batch = to_device(batch, device)
         outputs = forward(model, batch)
-        losses = idm_loss(outputs, targets(batch), batch["mask"], pos_weight)
-        n = len(batch["frames"])
+        losses = idm_loss(
+            outputs,
+            targets(batch),
+            batch["mask"],
+            pos_weight,
+            component_weight,
+            roll,
+            effect_weight,
+        )
+        # The losses are means over the batch's counted frames
+        n = int(batch["mask"].sum())
         for key, value in losses.items():
             sums[key] = sums.get(key, 0.0) + value.item() * n
-        windows += n
-        decoded = decode(outputs, thresholds)
+        counted += n
+        decoded = decode(outputs, thresholds, roll)
+        t = batch["frames"].shape[1]
+        batch["turn_coef"] = batch["turn_coef"][:, None].expand(-1, t, -1)
         for key, rows in truth.items():
             rows.append(batch[key].flatten(0, 1).cpu().numpy())
         for key, rows in predicted.items():
@@ -332,7 +411,7 @@ def validate(
     predicted = {k: np.concatenate(v) for k, v in predicted.items()}
     mask = np.concatenate(masks)
     metrics = evaluate(truth, predicted, mask)
-    losses = {f"loss_{k}": v / windows for k, v in sums.items()}
+    losses = {f"loss_{k}": v / max(counted, 1) for k, v in sums.items()}
     frames = {
         "button_probs": predicted["button_probs"],
         "buttons": truth["buttons"],
@@ -362,8 +441,15 @@ def save(
 def load_model(path: str | Path, device: str | torch.device = "cpu") -> IDM:
     """Rebuild a trained IDM from a checkpoint, in eval mode."""
     checkpoint = torch.load(path, map_location="cpu", weights_only=False)
-    # Checkpoints from before v1 have neither frame differences nor a grid
-    config = {"motion": False, "pool": "attention", "flow": False}
+    # Checkpoints from before v1 have neither frame differences nor a grid,
+    # and those from before v2 no turn heads, and they trained roll
+    config = {
+        "motion": False,
+        "pool": "attention",
+        "flow": False,
+        "turn": False,
+        "roll": True,
+    }
     config |= checkpoint["config"]
     model = IDM(IDMConfig(**config), pretrained=False)
     state = checkpoint["model"]
@@ -384,7 +470,13 @@ def main() -> None:
     parser.add_argument("--root", type=Path, help="default: the one in splits.json")
     parser.add_argument("--out", type=Path, help="default runs/idm-<date>-<time>")
     parser.add_argument("--steps", type=int, default=2000)
-    parser.add_argument("--batch", type=int, default=BATCH)
+    parser.add_argument("--batch", type=int, default=BATCH, help="clips per step")
+    parser.add_argument(
+        "--accumulate",
+        type=int,
+        default=1,
+        help="run each step's clips in this many parts (less memory, same step)",
+    )
     parser.add_argument("--clip-len", type=int, default=CLIP_LEN)
     parser.add_argument("--lr", type=float, default=LR, help="all but the encoder")
     parser.add_argument("--encoder-lr", type=float, default=ENCODER_LR)
@@ -407,17 +499,49 @@ def main() -> None:
         action="store_true",
         help="no frame differences or temporal difference taps in the stem (v0)",
     )
+    parser.add_argument("--no-turn", action="store_true", help="no camera turn heads")
+    parser.add_argument(
+        "--no-augment", action="store_true", help="no colour, crop or mirroring"
+    )
+    parser.add_argument(
+        "--freeze", type=int, default=FREEZE, help="pretrained ResNet stages frozen"
+    )
+    parser.add_argument("--dropout", type=float, default=DROPOUT, help="transformer")
+    parser.add_argument(
+        "--token-dropout", type=float, default=TOKEN_DROPOUT, help="frame tokens"
+    )
+    parser.add_argument(
+        "--component-weight",
+        type=float,
+        default=COMPONENT_WEIGHT,
+        help="weight of gyro yaw and right stick x within their groups",
+    )
+    parser.add_argument(
+        "--effect-weight",
+        type=float,
+        default=1.0,
+        help="multiplies the camera turn and consistency losses (0: off)",
+    )
+    parser.add_argument(
+        "--patience",
+        type=int,
+        default=PATIENCE,
+        help="validations without a new best before stopping (0: never)",
+    )
     parser.add_argument(
         "--no-checkpointing",
         action="store_true",
         help="keep activations instead of recomputing them (faster, more memory)",
     )
-    parser.add_argument("--workers", type=int, default=8, help="decoding processes")
+    parser.add_argument(
+        "--workers", type=int, default=WORKERS, help="decoding processes"
+    )
     parser.add_argument("--log-every", type=int, default=10, help="steps")
     parser.add_argument("--val-every", type=int, default=250, help="steps")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--resume", type=Path, help="checkpoint to continue from")
     args = parser.parse_args()
+    yield_to_desktop()
 
     random.seed(args.seed)
     np.random.seed(args.seed)
@@ -464,9 +588,14 @@ def main() -> None:
         motion=not args.no_motion,
         pool=args.pool,
         flow=not args.no_flow,
+        turn=not args.no_turn,
+        dropout=args.dropout,
+        token_dropout=args.token_dropout,
     )
     model = IDM(config).to(device)
     model.encoder.checkpointing = not args.no_checkpointing
+    for stage in model.encoder.stages[: args.freeze]:
+        stage.requires_grad_(False)
     # Predictions add back the training sessions' mean gyro bias
     used = train_set.segment_indices()
     bias = torch.stack([train_set.gyro_bias[k] for k in used]).mean(0)
@@ -499,10 +628,14 @@ def main() -> None:
         "persistent_workers": args.workers > 0,
     }
     train_loader = DataLoader(train_set, sampler=sampler, drop_last=True, **loader_args)
-    val_loader = DataLoader(val_set, **loader_args)
+    # Validation runs one part's worth of clips at a time, like training
+    val_args = loader_args | {"batch_size": max(1, args.batch // args.accumulate)}
+    val_loader = DataLoader(val_set, **val_args)
 
     log = (args.out / "metrics.jsonl").open("a")
     model.train()
+    augmenter = torch.Generator(device).manual_seed(args.seed + step)
+    stale = 0  # validations since the last new best
     started = last = time.time()
     data_time = 0.0
     sums: dict[str, float] = {}
@@ -511,16 +644,32 @@ def main() -> None:
         fetched = time.time()
         data_time += fetched - last
         batch = to_device(batch, device)
+        if not args.no_augment:
+            batch = augment(batch, augmenter)
         if args.audio:  # audio dropout: sometimes pretend there is no sound
             drop = torch.rand(len(batch["has_audio"]), device=device) < AUDIO_DROPOUT
             batch["has_audio"] = batch["has_audio"] & ~drop
         for group in optimizer.param_groups:
             group["lr"] = group["base_lr"] * lr_factor(step, args.steps, args.warmup)
-        losses = idm_loss(
-            forward(model, batch), targets(batch), batch["mask"], pos_weight
-        )
         optimizer.zero_grad(set_to_none=True)
-        losses["total"].backward()
+        # Forward and backward in --accumulate parts, their gradients summed
+        losses = {}
+        parts = [
+            {k: v[i :: args.accumulate] for k, v in batch.items()}
+            for i in range(args.accumulate)
+        ]
+        for part in parts:
+            part_losses = idm_loss(
+                forward(model, part),
+                targets(part),
+                part["mask"],
+                pos_weight,
+                args.component_weight,
+                effect_weight=args.effect_weight,
+            )
+            (part_losses["total"] / len(parts)).backward()
+            for key, value in part_losses.items():
+                losses[key] = losses.get(key, 0.0) + value.detach() / len(parts)
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         optimizer.step()
         step += 1
@@ -547,7 +696,9 @@ def main() -> None:
             print(
                 f"step {step:5}/{args.steps}  loss {record['loss_total']:.3f} "
                 f"(buttons {record['loss_buttons']:.3f} sticks "
-                f"{record['loss_sticks']:.3f} gyro {record['loss_gyro']:.3f})  "
+                f"{record['loss_sticks']:.3f} gyro {record['loss_gyro']:.3f} "
+                f"turn {record.get('loss_turn', 0):.3f} consistency "
+                f"{record.get('loss_consistency', 0):.3f})  "
                 f"lr {record['lr']:.1e}  {record['s_per_step']:.2f} s/step "
                 f"(data wait {record['data_s_per_step']:.2f})  "
                 f"{record['gpu_gib']:.1f} GiB reserved  eta {eta:.0f} min",
@@ -556,16 +707,30 @@ def main() -> None:
             sums, data_time, started = {}, 0.0, time.time()
 
         if step % args.val_every == 0 or step == args.steps:
-            val, _ = validate(model, val_loader, device, pos_weight)
+            val, _ = validate(
+                model,
+                val_loader,
+                device,
+                pos_weight,
+                args.component_weight,
+                args.effect_weight,
+            )
             improved = val["loss_total"] < best
             best = min(best, val["loss_total"])
+            stale = 0 if improved else stale + 1
             log.write(json.dumps({"step": step, "split": "val"} | val) + "\n")
             log.flush()
             print(
                 f"  val {step:5}: loss {val['loss_total']:.3f}  button F1 "
                 f"{val['button_f1']:.3f}  onset F1 {val['onset_f1']:.3f}  stick "
                 f"bin acc {val['stick_bin_accuracy']:.3f}  gyro MAE "
-                f"{val['gyro_mae']:.3f} corr {val['gyro_corr']:.2f}"
+                f"{val['gyro_mae']:.3f} r pitch/yaw {val['gyro_corr_pitch']:.2f}/"
+                f"{val['gyro_corr_yaw']:.2f}  rx r {val['right_stick_x_corr']:.2f}"
+                + (
+                    f"  turn r x/y {val['turn_corr_x']:.2f}/{val['turn_corr_y']:.2f}"
+                    if "turn_corr_x" in val
+                    else ""
+                )
                 + ("  (best)" if improved else ""),
                 flush=True,
             )
@@ -575,10 +740,22 @@ def main() -> None:
                     args.out / "best.pt", model, optimizer, step, best, args, pos_weight
                 )
             started = last = time.time()
+            if args.patience and stale >= args.patience:
+                print(f"stopping: no new best in {stale} validations", flush=True)
+                break
 
     # Each button's threshold, tuned on the validation windows
     for name in ("best.pt", "last.pt"):
-        tune_checkpoint(args.out / name, model, val_loader, device, pos_weight, log)
+        tune_checkpoint(
+            args.out / name,
+            model,
+            val_loader,
+            device,
+            pos_weight,
+            log,
+            args.component_weight,
+            args.effect_weight,
+        )
     log.close()
     print(f"done; best validation loss {best:.3f}; checkpoints in {args.out}")
 

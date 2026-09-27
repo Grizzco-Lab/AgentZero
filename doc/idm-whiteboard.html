@@ -505,16 +505,18 @@
   <body>
     <main class="page">
       <header style="display: grid; gap: 12px">
-        <span class="eyebrow">AgentZero · inverse dynamics model · v1</span>
+        <span class="eyebrow">AgentZero · inverse dynamics model · v2</span>
         <h1>AgentZero IDM Whiteboard</h1>
         <p class="lede">
           The IDM watches a stretch of Salmon Run footage and says what the
           controller was doing at every frame. It is allowed to look at the
           future: a ZR press only becomes visible 200–400 ms later, so the
           evidence for frame <i>t</i> sits mostly in frames <i>t</i>+6 to
-          <i>t</i>+20. This page explains the v1 network, layer by layer (and
-          what changed from v0), and what it would cost to let it see a full
-          minute.
+          <i>t</i>+20. This page explains the network, layer by layer (what v1
+          changed from v0, and what v2 changed from v1: the camera turn as a
+          target of its own, augmentation and regularisation against
+          overfitting, and labels for any video), and what it would cost to let
+          it see a full minute.
         </p>
       </header>
 
@@ -531,7 +533,7 @@
           <svg
             viewBox="0 44 960 516"
             role="img"
-            aria-label="IDM v1 architecture diagram"
+            aria-label="IDM v2 architecture diagram"
           >
             <defs>
               <marker
@@ -1137,7 +1139,7 @@
                 font-size="12"
                 font-weight="600"
               >
-                gyro
+                gyro · camera turn
               </text>
               <text
                 x="866"
@@ -1146,7 +1148,7 @@
                 font-size="11"
                 class="t-muted"
               >
-                3 axes × 21 bins
+                3 × 21 · 2 × 21 bins
               </text>
               <text x="790" y="446" font-size="11" class="t-faint">
                 for each of the 64 frames
@@ -1469,7 +1471,14 @@ h = <span class="tk-v">self</span>.<span class="tk-f">transformer</span>(x + <sp
                 often each class occurs; a rare button's presses count up to 10×
                 more.
               </p>
-              <span class="shape">22 + 4×11 + 3×21 per frame</span>
+              <span class="shape">22 + 4×11 + 3×21 + 2×21 per frame</span>
+              <p>
+                v2 leaves gyro roll out of the loss: Splatoon moves the
+                crosshair in 2D only, so nothing on screen shows roll. Its head
+                stays (v1 checkpoints load as they are) and decodes to the
+                controller's reading at rest. v2 also adds two turn heads, next
+                section.
+              </p>
               <p>
                 The gyro is binned after removing the controller's reading at
                 rest (about +0.05, −0.06 and +0.01 °/frame, measured per session
@@ -1481,7 +1490,7 @@ h = <span class="tk-v">self</span>.<span class="tk-f">transformer</span>(x + <sp
               <figure class="code" style="--c: var(--head)">
                 <figcaption>
                   Masked: frames without controller data don&#x27;t count
-                  <span>Heads and loss</span>
+                  <span>Heads and loss (v1)</span>
                 </figcaption>
                 <pre><code><span class="tk-v">self</span>.heads = nn.<span class="tk-f">ModuleDict</span>({<span class="tk-s">"buttons"</span>: nn.<span class="tk-f">Linear</span>(<span class="tk-n">512</span>, <span class="tk-n">22</span>)}
     | {n: nn.<span class="tk-f">Linear</span>(<span class="tk-n">512</span>, <span class="tk-n">11</span>) <span class="tk-k">for</span> n <span class="tk-k">in</span> (<span class="tk-s">"lx"</span>, <span class="tk-s">"ly"</span>, <span class="tk-s">"rx"</span>, <span class="tk-s">"ry"</span>)}
@@ -1587,8 +1596,276 @@ stick = STICK.<span class="tk-f">centers</span>()[stick_logits.<span class="tk-f
         </div>
       </section>
 
+      <section aria-labelledby="h-v2">
+        <span class="eyebrow">4 · what changed in v2</span>
+        <h2 id="h-v2">Aiming as an effect, and less overfitting</h2>
+        <div class="components">
+          <article class="component" style="--c: var(--head)">
+            <div class="component-text">
+              <span class="tag">Camera turn</span>
+              <h3>Many mixes, one effect</h3>
+              <p>
+                The camera turns sideways with gyro yaw <i>and</i> the right
+                stick's x, and up and down with pitch alone (the stick's y does
+                nothing with motion controls). Players twist the controller
+                where they can and push the stick where the wrist can't go
+                further, so the same turn comes from many mixes, and the video
+                only shows the turn. Knowing each frame's exact sideways turn
+                still leaves 27% of yaw's entropy and 47% of the stick x's
+                undecided. v2 therefore also predicts the turn itself, in pixels
+                per frame at 640×360, from one linear map per game settings,
+                fitted to the picture's shift above the centre, where the
+                scenery moves with the camera and the character and HUD don't.
+              </p>
+              <span class="shape"
+                >turn_x = 7.68·yaw − 0.0105·(stick_x − 2100), turn_y =
+                −4.93·pitch</span
+              >
+              <p>
+                Every session's own fit agrees on how much yaw the stick is
+                worth (b/a −0.0011 to −0.0014, intervals overlapping) but not on
+                the scale a (7.4 to 11), which the game settings fix, so v2 uses
+                the fit over all sessions with the same settings. The stick is a
+                little convex (full deflection turns 25% more than the line); a
+                small curve could replace the line later.
+              </p>
+            </div>
+            <div class="component-code">
+              <figure class="code" style="--c: var(--head)">
+                <figcaption>
+                  Fit the map once, apply it to any controller state
+                  <span>idm/turn.py, actions.turn</span>
+                </figcaption>
+                <pre><code>motion = <span class="tk-f">frame_motion</span>(grey[:, <span class="tk-n">0</span>:<span class="tk-n">180</span>, <span class="tk-n">160</span>:<span class="tk-n">480</span>])  <span class="tk-c"># 4 cells, median shift</span>
+aim = <span class="tk-f">aiming_mask</span>(gyro, sticks, reports, fps) &amp; controllable
+a, b = <span class="tk-f">huber_fit</span>(np.<span class="tk-f">stack</span>([yaw[aim], stick_x[aim] - <span class="tk-n">2100</span>], <span class="tk-n">1</span>), dx[aim])
+(c,) = <span class="tk-f">huber_fit</span>(pitch[aim, <span class="tk-k">None</span>], dy[aim])  <span class="tk-c"># pooled per game settings</span>
+
+<span class="tk-k">def</span> <span class="tk-f">turn</span>(gyro, sticks, coef):              <span class="tk-c"># pixels per frame</span>
+    x = coef[..., <span class="tk-n">0</span>] * gyro[..., <span class="tk-n">2</span>] + coef[..., <span class="tk-n">1</span>] * (sticks[..., <span class="tk-n">2</span>] - <span class="tk-n">2100</span>)
+    y = coef[..., <span class="tk-n">2</span>] * gyro[..., <span class="tk-n">1</span>]
+    <span class="tk-k">return</span> torch.<span class="tk-f">stack</span>([x, y], -<span class="tk-n">1</span>)
+
+TURN = <span class="tk-f">MuLawBins</span>(n=<span class="tk-n">21</span>, center=<span class="tk-n">0.0</span>, scale=<span class="tk-n">30.0</span>, mu=<span class="tk-n">20</span>)  <span class="tk-c"># the gyro's bins x10</span>
+<span class="tk-v">self</span>.heads |= {n: nn.<span class="tk-f">Linear</span>(<span class="tk-n">512</span>, <span class="tk-n">21</span>) <span class="tk-k">for</span> n <span class="tk-k">in</span> (<span class="tk-s">"turn_x"</span>, <span class="tk-s">"turn_y"</span>)}</code></pre>
+              </figure>
+            </div>
+          </article>
+          <article class="component" style="--c: var(--head)">
+            <div class="component-text">
+              <span class="tag">Loss</span>
+              <h3>Judge the mix by what it does</h3>
+              <p>
+                Three terms carry aiming. The turn head's cross-entropy. A
+                consistency loss: the expected yaw, pitch and stick x of the
+                component heads' distributions, through the same map, must give
+                the true turn, which every equivalent mix does equally. And the
+                component heads themselves, still needed for replay, with yaw
+                and stick x at half weight so another equivalent mix costs less.
+                Binned heads already describe a distribution, so where the video
+                can't tell yaw from stick they can keep both, rather than
+                average them into a wrong middle; the consistency term uses
+                expected values and forces neither.
+              </p>
+              <p>
+                In the ablations the turn losses mattered: without them pitch r
+                fell from 0.62 to 0.51 and yaw, stick x and the implied turn by
+                0.01 to 0.03. The half weight made no measurable difference.
+              </p>
+            </div>
+            <div class="component-code">
+              <figure class="code" style="--c: var(--head)">
+                <figcaption>
+                  Turn, consistency and lighter components
+                  <span>model.idm_loss</span>
+                </figcaption>
+                <pre><code>gyro = <span class="tk-f">softmax</span>(out[<span class="tk-s">"gyro"</span>]) @ GYRO_CENTERS      <span class="tk-c"># expected values, [B, T, 3]</span>
+sticks = <span class="tk-f">softmax</span>(out[<span class="tk-s">"sticks"</span>]) @ STICK_CENTERS  <span class="tk-c"># [B, T, 4]</span>
+implied = <span class="tk-f">turn</span>(gyro, sticks, coef[:, <span class="tk-k">None</span>])
+norm = torch.<span class="tk-f">tensor</span>([<span class="tk-n">7.0</span>, <span class="tk-n">2.5</span>])                 <span class="tk-c"># the turn's spread, px</span>
+consistency = F.<span class="tk-f">smooth_l1_loss</span>(implied / norm, true_turn / norm)
+
+ce_sticks = ce_sticks * torch.<span class="tk-f">tensor</span>([<span class="tk-n">1</span>, <span class="tk-n">1</span>, <span class="tk-n">0.5</span>, <span class="tk-n">1</span>])   <span class="tk-c"># lx ly rx ry</span>
+ce_gyro = ce_gyro[..., [<span class="tk-n">1</span>, <span class="tk-n">2</span>]] * torch.<span class="tk-f">tensor</span>([<span class="tk-n">1</span>, <span class="tk-n">0.5</span>])  <span class="tk-c"># pitch, yaw; no roll</span>
+loss = (<span class="tk-n">4</span> * buttons + <span class="tk-n">1</span> * ce_sticks.<span class="tk-f">mean</span>() + <span class="tk-n">0.5</span> * ce_gyro.<span class="tk-f">mean</span>()
+        + <span class="tk-n">0.5</span> * ce_turn.<span class="tk-f">mean</span>() + <span class="tk-n">3</span> * consistency)  <span class="tk-c"># each about 1 at the start</span></code></pre>
+              </figure>
+            </div>
+          </article>
+          <article class="component" style="--c: var(--video)">
+            <div class="component-text">
+              <span class="tag">Augmentation</span>
+              <h3>Change the look, keep the motion</h3>
+              <p>
+                v1 memorised its 14 minutes by step 750. v2 gives every training
+                clip one random colour change (brightness, contrast, saturation
+                ±20%) and one crop of 85 to 100% scaled back to full size, the
+                same for all 64 frames, so the motion between frames is
+                untouched; the crop zooms the motion, so the clip's turn map
+                grows with it. Half the clips are mirrored, and the controller
+                with them: yaw and roll change sign, both sticks' x mirror
+                around the centre (walking and turning go the other way) and so
+                does the sideways turn. Buttons keep their meaning.
+              </p>
+            </div>
+            <div class="component-code">
+              <figure class="code" style="--c: var(--video)">
+                <figcaption>
+                  One draw per clip, on the GPU
+                  <span>idm/augment.py</span>
+                </figcaption>
+                <pre><code>x = frames[i][..., top:top + ch, left:left + cw]    <span class="tk-c"># [T, 3, h, w], all frames alike</span>
+x = F.<span class="tk-f">interpolate</span>(x, (<span class="tk-n">360</span>, <span class="tk-n">640</span>), mode=<span class="tk-s">"bilinear"</span>)
+<span class="tk-k">if</span> flip[i]:
+    x = x.<span class="tk-f">flip</span>(-<span class="tk-n">1</span>)
+x = x * brightness
+x = (x - x.<span class="tk-f">mean</span>()) * contrast + x.<span class="tk-f">mean</span>()
+x = (x - grey) * saturation + grey
+
+sign = torch.<span class="tk-f">where</span>(flip, -<span class="tk-n">1.0</span>, <span class="tk-n">1.0</span>)[:, <span class="tk-k">None</span>]
+gyro[..., <span class="tk-n">0</span>] *= sign; gyro[..., <span class="tk-n">2</span>] *= sign           <span class="tk-c"># roll, yaw</span>
+sticks[..., [<span class="tk-n">0</span>, <span class="tk-n">2</span>]] = <span class="tk-n">2100</span> + (sticks[..., [<span class="tk-n">0</span>, <span class="tk-n">2</span>]] - <span class="tk-n">2100</span>) * sign[..., <span class="tk-k">None</span>]
+turn_coef = turn_coef / crop                         <span class="tk-c"># zoomed motion</span></code></pre>
+              </figure>
+            </div>
+          </article>
+          <article class="component" style="--c: var(--time)">
+            <div class="component-text">
+              <span class="tag">Regularisation</span>
+              <h3>Freeze what ImageNet already knows</h3>
+              <p>
+                ResNet's layer1 and layer2 (edges, textures) stay as ImageNet
+                trained them; the stem keeps learning, since it takes the frame
+                differences. Dropout rises to 0.2 in the transformer, and 0.1 of
+                each frame's token is dropped before it. Training stops after 4
+                validations without a new best. Each step's 4 clips run as two
+                halves with their gradients summed: the same step, 5.4 GiB
+                instead of 9.0, and the process starts with nice +10 and idle IO
+                priority so the desktop stays responsive.
+              </p>
+            </div>
+            <div class="component-code">
+              <figure class="code" style="--c: var(--time)">
+                <figcaption>
+                  Frozen stages, more dropout, half-batches
+                  <span>train.py</span>
+                </figcaption>
+                <pre><code><span class="tk-k">for</span> stage <span class="tk-k">in</span> model.encoder.stages[:<span class="tk-n">2</span>]:     <span class="tk-c"># bn1 + layer1, layer2</span>
+    stage.<span class="tk-f">requires_grad_</span>(<span class="tk-k">False</span>)
+x = <span class="tk-v">self</span>.<span class="tk-f">transformer</span>(<span class="tk-v">self</span>.<span class="tk-f">token_dropout</span>(x) + <span class="tk-v">self</span>.position)
+
+<span class="tk-k">for</span> part <span class="tk-k">in</span> (batch[<span class="tk-n">0</span>::<span class="tk-n">2</span>], batch[<span class="tk-n">1</span>::<span class="tk-n">2</span>]):         <span class="tk-c"># --accumulate 2</span>
+    (<span class="tk-f">idm_loss</span>(<span class="tk-f">model</span>(<span class="tk-f">augment</span>(part)), ...)[<span class="tk-s">"total"</span>] / <span class="tk-n">2</span>).<span class="tk-f">backward</span>()
+optimizer.<span class="tk-f">step</span>()</code></pre>
+              </figure>
+            </div>
+          </article>
+          <article class="component" style="--c: var(--time)">
+            <div class="component-text">
+              <span class="tag">Any video</span>
+              <h3>Labels without a session</h3>
+              <p>
+                <code
+                  >agentzero-predict --video FILE [--start-s S --end-s E]</code
+                >
+                needs no controller log, calibration or mask. It samples the
+                file at the model's 30 fps (a 60 fps video gives every other
+                frame, a 25 fps one repeats some), scales it to 640×360, writes
+                frame 0 as the frame at S, adds each frame's predicted camera
+                turn, and reports progress on stderr for the studio's Predictor
+                app.
+              </p>
+            </div>
+            <div class="component-code">
+              <figure class="code" style="--c: var(--time)">
+                <figcaption>
+                  30 fps from any frame rate
+                  <span>predict.py</span>
+                </figcaption>
+                <pre><code>first = begin + start_s
+stop = end <span class="tk-k">if</span> end_s <span class="tk-k">is</span> <span class="tk-k">None</span> <span class="tk-k">else</span> <span class="tk-f">min</span>(end, begin + end_s)
+times = first + np.<span class="tk-f">arange</span>(<span class="tk-f">ceil</span>((stop - first) * <span class="tk-n">30</span>)) / <span class="tk-n">30</span>
+clip = decoder.<span class="tk-f">get_frames_played_at</span>(times[a:b].<span class="tk-f">tolist</span>()).data
+<span class="tk-f">print</span>(<span class="tk-s">f"progress {done}/{total}"</span>, file=sys.stderr)
+<span class="tk-c"># each line: {"frame": n, ..., "button_probs": {...}, "camera_turn": [x, y]}</span></code></pre>
+              </figure>
+            </div>
+          </article>
+        </div>
+        <p>
+          The result on the 1615 controllable validation frames (the last 15% of
+          each session; checkpoint and thresholds chosen on them, so a little
+          optimistic). v2 stopped at step 3000 with its best at 2000, where v1
+          was best at 750; with augmentation the training and validation losses
+          stay within 0.1 of each other up to step 1500, against 1.6 apart
+          without it.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Validation frames</th>
+                <th>Constant</th>
+                <th>v1</th>
+                <th>v2</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Gyro pitch r</td>
+                <td>0</td>
+                <td>0.48</td>
+                <td>0.70</td>
+              </tr>
+              <tr>
+                <td>Gyro yaw r</td>
+                <td>0</td>
+                <td>0.54</td>
+                <td>0.56</td>
+              </tr>
+              <tr>
+                <td>Right stick x r</td>
+                <td>0</td>
+                <td>0.50</td>
+                <td>0.70</td>
+              </tr>
+              <tr>
+                <td>Sideways turn r (head / from gyro and stick)</td>
+                <td>0</td>
+                <td>— / 0.61</td>
+                <td>0.81 / 0.75</td>
+              </tr>
+              <tr>
+                <td>Vertical turn r (head)</td>
+                <td>0</td>
+                <td>—</td>
+                <td>0.69</td>
+              </tr>
+              <tr>
+                <td>Gyro MAE, °/frame</td>
+                <td>0.260</td>
+                <td>0.220</td>
+                <td>0.207</td>
+              </tr>
+              <tr>
+                <td>Frame F1 ZR / ZL / B / A / R</td>
+                <td>0</td>
+                <td>0.85 / 0.90 / 0.55 / 0.66 / 0.18</td>
+                <td>0.83 / 0.92 / 0.57 / 0.61 / 0.22</td>
+              </tr>
+              <tr>
+                <td>Onset F1 (mean over buttons)</td>
+                <td>0</td>
+                <td>0.37</td>
+                <td>0.44</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       <section aria-labelledby="h-long">
-        <span class="eyebrow">4 · how far back it can see</span>
+        <span class="eyebrow">5 · how far back it can see</span>
         <h2 id="h-long">From 2 seconds to a full minute</h2>
         <p>
           v1 sees 64 frames, about 2.1 s. When it labels a whole video, every
@@ -1718,7 +1995,7 @@ prediction = <span class="tk-f">decode_probabilities</span>(acc / weight_sum[:, 
       </section>
 
       <section aria-labelledby="h-scale">
-        <span class="eyebrow">5 · scaling up</span>
+        <span class="eyebrow">6 · scaling up</span>
         <h2 id="h-scale">
           When it doesn't work well: what to grow, in what order
         </h2>
@@ -1740,9 +2017,9 @@ prediction = <span class="tk-f">decode_probabilities</span>(acc / weight_sum[:, 
               minutes of play it is here after about 750 steps (by step 3000 its
               training loss is 0.76 while the held-out loss rose from 1.60 to
               2.51).
-              <b>Grow the data, not the model.</b> Until then: stronger
-              augmentation (colour, crop, scaling the gyro as if the sensitivity
-              were different), more dropout, a frozen encoder.
+              <b>Grow the data, not the model.</b> Until then: augmentation and
+              a partly frozen encoder, which v2 added (section 4); next, scaling
+              the gyro as if the sensitivity were different.
             </p>
           </article>
           <article class="card" style="--c: var(--head)">
@@ -1904,7 +2181,7 @@ prediction = <span class="tk-f">decode_probabilities</span>(acc / weight_sum[:, 
       </section>
 
       <section aria-labelledby="h-next">
-        <span class="eyebrow">6 · what gets built now</span>
+        <span class="eyebrow">7 · what gets built now</span>
         <h2 id="h-next">The scripts you will run</h2>
         <ul class="plain">
           <li>
@@ -1919,17 +2196,25 @@ prediction = <span class="tk-f">decode_probabilities</span>(acc / weight_sum[:, 
           <li>
             <code>agentzero-predict</code>: labels a whole session and writes
             <code>out/&lt;run&gt;/&lt;session&gt;.pred.jsonl</code>, one line
-            per frame, in the same format the Inkspector reads.
+            per frame, in the same format the Inkspector reads; with
+            <code>--video</code>, any video file.
+          </li>
+          <li>
+            <code>python -m agentzero.idm.turn</code>: fits the camera turn map
+            per game settings into <code>sessions.json</code>, which also tags
+            the practice-area sessions a world model should skip.
           </li>
           <li>
             <code>agentzero-eval</code>: compares predictions with what you
-            actually pressed: per button, per stick axis and for the gyro.
+            actually pressed: per button, per stick axis, for pitch and yaw, and
+            for the camera turn.
           </li>
         </ul>
         <p class="note">
           Numbers on this page are estimates to reason with, except the step
-          time and memory of v1 (1.2 s and 9.0 GiB per step of 4 clips) and the
-          probe results, which were measured.
+          time and memory of v1 (1.2 s and 9.0 GiB per step of 4 clips; v2 5.4
+          GiB in half-batches), the probe results and the v2 ablations and
+          scores, which were measured.
         </p>
       </section>
     </main>

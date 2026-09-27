@@ -8,7 +8,12 @@ The IDM predicts, for every frame, three groups of outputs:
 - **sticks**: each of the four raw 12-bit axes (lx, ly, rx, ry) as one of
   :data:`STICK_BINS` classes;
 - **gyro**: each of the three axes (degrees per frame, x, y, z) as one of
-  :data:`GYRO_BINS` classes.
+  :data:`GYRO_BINS` classes; the game ignores roll (x), so only pitch and
+  yaw are trained (:data:`TRAINED_GYRO`) and roll decodes to the
+  controller's rest reading;
+- **turn**: the camera's turn per frame (x, y, pixels at 640 x 360; see
+  :mod:`agentzero.idm.turn`) as one of :data:`TURN_BINS` classes each: the
+  effect that gyro yaw and the right stick share.
 
 Continuous values become classes with mu-law bins (:class:`MuLawBins`): the
 value is scaled to ``[-1, 1]`` around a centre, compressed with
@@ -119,6 +124,27 @@ GYRO_NAMES: tuple[str, ...] = ("gx", "gy", "gz")
 """Names of the gyro axes, as used for heads and metrics: roll, pitch and
 yaw in the game (gy turns the view up and down, gz sideways)."""
 
+TRAINED_GYRO = (1, 2)
+"""Gyro axes in the loss and the metrics: pitch and yaw. Splatoon 3 ignores
+the controller's roll (gx), since the gyro only moves the crosshair in 2D;
+nothing on screen shows it."""
+
+TURN_MAX_PX = 30.0
+"""Largest camera turn per frame, in pixels at 640 x 360, that gets its own
+bins: the 99.5th percentile of the sideways turn on the training split
+(the vertical one stays under 13)."""
+
+TURN_BINS = 21
+"""Classes per turn axis; odd, so one bin sits on zero."""
+
+TURN = MuLawBins(TURN_BINS, 0.0, TURN_MAX_PX, GYRO_MU)
+"""Bins of both turn axes: a yaw of 1 degree per frame turns the camera by
+about 8 pixels, so these are the gyro's bins (same ``mu``) stretched by 10;
+the central bin is ±0.25 pixels."""
+
+TURN_NAMES: tuple[str, ...] = ("turn_x", "turn_y")
+"""Names of the turn axes, as used for heads and metrics."""
+
 GYRO_STILL_DEG = 0.3
 """Frames turning less than this on every axis (degrees per frame) count as
 "held still" when measuring a controller's gyro bias."""
@@ -144,41 +170,77 @@ def gyro_bias(gyro: np.ndarray, mask: np.ndarray) -> np.ndarray:
     return np.median(gyro[still], 0).astype(np.float32)
 
 
+def turn(gyro, sticks, coef):
+    """The camera turn of controller input, ``[..., 2]`` (x, y) in pixels
+    per frame at 640 x 360 (see :mod:`agentzero.idm.turn`)::
+
+        x = a * yaw + b * (stick_x - STICK_CENTER),  y = c * pitch
+
+    Args:
+        gyro: ``[..., 3]`` rotation in degrees per frame, rest bias removed.
+        sticks: ``[..., 4]`` raw sticks (lx, ly, rx, ry).
+        coef: ``[..., 3]`` the session's ``a``, ``b``, ``c``, broadcast
+            against the leading dimensions (e.g. ``[B, 1, 3]`` for clips).
+    """
+    lib = torch if isinstance(gyro, torch.Tensor) else np
+    x = coef[..., 0] * gyro[..., 2] + coef[..., 1] * (sticks[..., 2] - STICK_CENTER)
+    y = coef[..., 2] * gyro[..., 1]
+    return lib.stack([x, y], -1)
+
+
 def targets(batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
     """Classification targets of a batch of clips' actions.
 
     Args:
         batch: ``buttons`` bool ``[B, T, 22]``, ``sticks`` ``[B, T, 4]`` and
             ``gyro`` ``[B, T, 3]``, as :class:`~agentzero.data.dataset.ClipDataset`
-            yields them.
+            yields them, and optionally ``turn_coef`` ``[B, 3]``, each
+            clip's :func:`turn` fit (NaN when unknown).
 
     Returns:
         ``buttons`` float ``[B, T, 22]`` (0 or 1), ``sticks`` long
-        ``[B, T, 4]`` and ``gyro`` long ``[B, T, 3]`` bin indices.
+        ``[B, T, 4]`` and ``gyro`` long ``[B, T, 3]`` bin indices; with
+        ``turn_coef`` also ``turn`` long ``[B, T, 2]`` bin indices, the turn
+        itself as ``turn_value`` ``[B, T, 2]``, ``turn_coef`` (NaN replaced
+        by 0) and ``turn_known`` bool ``[B]``.
     """
-    return {
+    out = {
         "buttons": batch["buttons"].float(),
         "sticks": STICK.encode(batch["sticks"].float()),
         "gyro": GYRO.encode(batch["gyro"].float()),
     }
+    if "turn_coef" in batch:
+        coef = batch["turn_coef"].float()
+        known = ~coef.isnan().any(-1)
+        coef = torch.where(known[:, None], coef, 0.0)
+        value = turn(batch["gyro"].float(), batch["sticks"].float(), coef[:, None])
+        out |= {
+            "turn": TURN.encode(value),
+            "turn_value": value,
+            "turn_coef": coef,
+            "turn_known": known,
+        }
+    return out
 
 
 def probabilities(outputs: dict[str, torch.Tensor]) -> dict[str, np.ndarray]:
     """The model's logits as probabilities: ``buttons`` float ``[..., 22]``
-    (each button's sigmoid), ``sticks`` ``[..., 4, STICK_BINS]`` and
-    ``gyro`` ``[..., 3, GYRO_BINS]`` (softmax over each axis's bins).
-    Probabilities, unlike decoded actions, can be averaged over windows."""
-    return {
-        "buttons": torch.sigmoid(outputs["buttons"].float()).cpu().numpy(),
-        "sticks": torch.softmax(outputs["sticks"].float(), -1).cpu().numpy(),
-        "gyro": torch.softmax(outputs["gyro"].float(), -1).cpu().numpy(),
-    }
+    (each button's sigmoid), ``sticks`` ``[..., 4, STICK_BINS]``, ``gyro``
+    ``[..., 3, GYRO_BINS]`` and, from models with a turn head, ``turn``
+    ``[..., 2, TURN_BINS]`` (softmax over each axis's bins). Probabilities,
+    unlike decoded actions, can be averaged over windows."""
+    probs = {"buttons": torch.sigmoid(outputs["buttons"].float()).cpu().numpy()}
+    for key in ("sticks", "gyro", "turn"):
+        if key in outputs:
+            probs[key] = torch.softmax(outputs[key].float(), -1).cpu().numpy()
+    return probs
 
 
 def decode_probabilities(
     probs: dict[str, np.ndarray],
     thresholds: np.ndarray | None = None,
     gyro_bias: np.ndarray | None = None,
+    roll: bool = False,
 ) -> dict[str, np.ndarray]:
     """Turn :func:`probabilities` into actions.
 
@@ -188,36 +250,45 @@ def decode_probabilities(
     ``[3]`` is added back to give raw readings. A stick axis takes
     the centre of its most likely bin: sticks mostly rest or are pushed all
     the way, and averaging bins would drag them towards the middle. A gyro
-    axis takes the probability-weighted mean of its bin centres, a smooth
-    estimate of a continuous rotation.
+    or turn axis takes the probability-weighted mean of its bin centres, a
+    smooth estimate of a continuous rotation. Roll comes out as 0 plus the
+    bias (the controller's typical reading) unless ``roll``, for models
+    trained on it (v1).
 
     Returns:
         numpy arrays with the leading dimensions of the inputs:
         ``button_probs`` float ``[..., 22]``, ``buttons`` bool ``[..., 22]``,
         ``sticks`` float ``[..., 4]`` (raw), ``stick_bins`` int ``[..., 4]``,
-        ``gyro`` float ``[..., 3]`` (degrees per frame).
+        ``gyro`` float ``[..., 3]`` (degrees per frame) and, with ``turn``
+        probabilities, ``turn`` float ``[..., 2]`` (pixels per frame).
     """
     stick_bins = probs["sticks"].argmax(-1)
-    return {
+    gyro = (probs["gyro"] * GYRO.centers()).sum(-1)
+    if not roll:
+        gyro[..., 0] = 0.0
+    decoded = {
         "button_probs": probs["buttons"],
         "buttons": probs["buttons"]
         > (BUTTON_THRESHOLD if thresholds is None else thresholds),
         "sticks": STICK.centers()[stick_bins],
         "stick_bins": stick_bins,
-        "gyro": (
-            (probs["gyro"] * GYRO.centers()).sum(-1)
-            + (0.0 if gyro_bias is None else gyro_bias)
-        ).astype(np.float32),
+        "gyro": (gyro + (0.0 if gyro_bias is None else gyro_bias)).astype(np.float32),
     }
+    if "turn" in probs:
+        decoded["turn"] = (probs["turn"] * TURN.centers()).sum(-1).astype(np.float32)
+    return decoded
 
 
 def decode(
-    outputs: dict[str, torch.Tensor], thresholds: np.ndarray | None = None
+    outputs: dict[str, torch.Tensor],
+    thresholds: np.ndarray | None = None,
+    roll: bool = False,
 ) -> dict[str, np.ndarray]:
     """Turn the model's logits (``buttons`` ``[..., 22]``, ``sticks``
-    ``[..., 4, STICK_BINS]``, ``gyro`` ``[..., 3, GYRO_BINS]``) into actions,
-    as :func:`decode_probabilities` describes."""
-    return decode_probabilities(probabilities(outputs), thresholds)
+    ``[..., 4, STICK_BINS]``, ``gyro`` ``[..., 3, GYRO_BINS]``, optionally
+    ``turn`` ``[..., 2, TURN_BINS]``) into actions, as
+    :func:`decode_probabilities` describes (without the gyro bias)."""
+    return decode_probabilities(probabilities(outputs), thresholds, roll=roll)
 
 
 def prediction_labels(
@@ -225,9 +296,10 @@ def prediction_labels(
 ) -> list[dict]:
     """One label per frame of decoded predictions, in the labels format.
 
-    Predictions carry ``valid`` True (the model always makes a guess) and an
-    extra key ``button_probs``: each button's probability, for those at least
-    ``min_prob``.
+    Predictions carry ``valid`` True (the model always makes a guess) and
+    extra keys: ``button_probs``, each button's probability, for those at
+    least ``min_prob``, and, from models with a turn head, ``camera_turn``
+    ``[x, y]``, the predicted camera turn in pixels per frame at 640 x 360.
 
     Args:
         decoded: :func:`decode`'s output for ``[F]`` frames.
@@ -237,25 +309,26 @@ def prediction_labels(
     labels = []
     for i, probs in enumerate(decoded["button_probs"]):
         lx, ly, rx, ry = (round(float(v), 1) for v in decoded["sticks"][i])
-        labels.append(
-            {
-                "frame": first_frame + i,
-                "valid": True,
-                "buttons": [
-                    name
-                    for name, pressed in zip(BUTTON_NAMES, decoded["buttons"][i])
-                    if pressed
-                ],
-                "left_stick": [lx, ly],
-                "right_stick": [rx, ry],
-                "gyro_deg": [round(float(v), 4) for v in decoded["gyro"][i]],
-                "button_probs": {
-                    name: round(float(p), 3)
-                    for name, p in zip(BUTTON_NAMES, probs)
-                    if p >= min_prob
-                },
-            }
-        )
+        label = {
+            "frame": first_frame + i,
+            "valid": True,
+            "buttons": [
+                name
+                for name, pressed in zip(BUTTON_NAMES, decoded["buttons"][i])
+                if pressed
+            ],
+            "left_stick": [lx, ly],
+            "right_stick": [rx, ry],
+            "gyro_deg": [round(float(v), 4) for v in decoded["gyro"][i]],
+            "button_probs": {
+                name: round(float(p), 3)
+                for name, p in zip(BUTTON_NAMES, probs)
+                if p >= min_prob
+            },
+        }
+        if "turn" in decoded:
+            label["camera_turn"] = [round(float(v), 2) for v in decoded["turn"][i]]
+        labels.append(label)
     return labels
 
 
@@ -266,13 +339,16 @@ def label_arrays(labels: dict[int, dict], frames: int) -> dict[str, np.ndarray]:
     Returns:
         ``present`` bool ``[F]`` (the frame has a label with all keys),
         ``valid`` bool ``[F]``, ``buttons`` bool ``[F, 22]``, ``sticks``
-        float32 ``[F, 4]`` and ``gyro`` float32 ``[F, 3]``; zeros where absent.
+        float32 ``[F, 4]``, ``gyro`` float32 ``[F, 3]`` and ``turn`` float32
+        ``[F, 2]`` (``camera_turn``, NaN where a label has none); zeros where
+        absent.
     """
     present = np.zeros(frames, bool)
     valid = np.zeros(frames, bool)
     buttons = np.zeros((frames, len(BUTTON_NAMES)), bool)
     sticks = np.zeros((frames, len(STICK_NAMES)), np.float32)
     gyro = np.zeros((frames, 3), np.float32)
+    turn_px = np.full((frames, 2), np.nan, np.float32)
     index = {name: i for i, name in enumerate(BUTTON_NAMES)}
     keys = ("buttons", "left_stick", "right_stick", "gyro_deg")
     for n, label in labels.items():
@@ -284,10 +360,13 @@ def label_arrays(labels: dict[int, dict], frames: int) -> dict[str, np.ndarray]:
             buttons[n, index[name]] = True
         sticks[n] = [*label["left_stick"], *label["right_stick"]]
         gyro[n] = label["gyro_deg"]
+        if label.get("camera_turn") is not None:
+            turn_px[n] = label["camera_turn"]
     return {
         "present": present,
         "valid": valid,
         "buttons": buttons,
         "sticks": sticks,
         "gyro": gyro,
+        "turn": turn_px,
     }

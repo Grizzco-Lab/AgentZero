@@ -17,6 +17,9 @@ Shapes for a batch of ``B`` clips of ``T`` frames at 640x360::
     (+ sound)   per-frame log-mel -> MLP, added          -> [B, T, D_MODEL]
     transformer 4 bidirectional pre-norm layers          -> [B, T, D_MODEL]
     heads       one linear layer per output group        -> logits per frame
+
+(v1 onwards pools into a 3 x 5 grid instead of attending, and adds each
+frame's :class:`CellMotion`; v2 adds the camera turn heads.)
 """
 
 from dataclasses import asdict, dataclass
@@ -29,7 +32,18 @@ from torch.utils.checkpoint import checkpoint
 
 from agentzero.data.controller import BUTTON_NAMES, STICK_NAMES
 from agentzero.data.dataset import HEIGHT, WIDTH
-from agentzero.idm.actions import BUTTON_THRESHOLD, GYRO_BINS, GYRO_NAMES, STICK_BINS
+from agentzero.idm.actions import (
+    BUTTON_THRESHOLD,
+    GYRO,
+    GYRO_BINS,
+    GYRO_NAMES,
+    STICK,
+    STICK_BINS,
+    TRAINED_GYRO,
+    TURN_BINS,
+    TURN_NAMES,
+    turn,
+)
 from agentzero.idm.audio import COLUMNS_PER_FRAME, MEL_BANDS
 
 CLIP_LEN = 64
@@ -49,6 +63,10 @@ MLP_RATIO = 4
 
 DROPOUT = 0.1
 """Dropout in the transformer."""
+
+TOKEN_DROPOUT = 0.0
+"""Dropout on each frame's token before the transformer (video, sound and
+motion summed)."""
 
 STEM_TIME = 5
 """Frames the temporal stem sees at once (the frame and 2 on each side)."""
@@ -87,14 +105,41 @@ AUDIO_DROPOUT = 0.2
 """Chance, per clip during training, of replacing the sound by the "no
 sound" embedding, so the model does not come to rely on it."""
 
-LOSS_WEIGHTS = {"buttons": 4.0, "sticks": 1.0, "gyro": 0.5}
+LOSS_WEIGHTS = {
+    "buttons": 4.0,
+    "sticks": 1.0,
+    "gyro": 0.5,
+    "turn": 0.5,
+    "consistency": 3.0,
+}
 """Weight of each group's loss (a per-button or per-axis mean) in the total.
 
 Chosen so that each group adds about 1 to the total when the model knows
 nothing but how often each class occurs (on the training split): 0.24 per
 button (binary cross-entropy with :data:`POS_WEIGHT_CAP`), 1.25 per stick
-axis (a resting right stick is easy, the left one is not) and 2.6 per gyro
-axis (21 bins, all in use)."""
+axis (a resting right stick is easy, the left one is not), 2.6 per gyro
+axis (21 bins, all in use) and 2.6 per turn axis (2.9 sideways, 2.4
+vertical); the consistency loss (see :func:`idm_loss`) is 0.29 for a model
+predicting no turn at all."""
+
+COMPONENT_WEIGHT = 0.5
+"""Weight of the gyro yaw and right stick x cross-entropies within their
+groups (the other axes weigh 1).
+
+The camera turns sideways by ``a * yaw + b * stick_x``, and many mixes give
+the same turn. On the training split, even knowing each frame's exact
+sideways turn leaves 0.75 of yaw's 2.80 nats (27%) and 0.26 of the stick
+x's 0.56 (47%) undecided: that part of their loss no picture can remove,
+and a prediction with another, equivalent mix pays it. Halved, each of
+the two weighs 0.125 per nat in the total (0.25 at full weight), while the
+sideways turn, which does not care about the mix, weighs 0.25 per nat of
+its cross-entropy plus 1.5 per unit of the consistency loss. Pitch has no
+stick alternative, so it keeps weight 1."""
+
+TURN_NORM = (7.0, 2.5)
+"""Pixels per frame the turn is divided by in the consistency loss: about
+its standard deviation on the training split (6.8 sideways, 2.4
+vertical), so both directions count alike."""
 
 POS_WEIGHT_CAP = 10.0
 """Largest weight of a button's pressed frames in its loss. Each button's
@@ -130,6 +175,13 @@ class IDMConfig:
     flow: bool = True
     """Add each frame's :class:`CellMotion` (via :class:`FlowEncoder`) to
     its token (v1)."""
+    turn: bool = True
+    """Heads for the camera turn (v2)."""
+    roll: bool = False
+    """Whether gyro roll is trained and decoded from its head (v1); without,
+    it decodes to the controller's rest reading."""
+    token_dropout: float = TOKEN_DROPOUT
+    """Dropout on each frame's token before the transformer."""
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -438,6 +490,7 @@ class IDM(nn.Module):
         )
         self.audio = AudioEncoder(c.d_model) if c.audio else None
         self.flow = FlowEncoder(c.height, c.width, c.d_model) if c.flow else None
+        self.token_dropout = nn.Dropout(c.token_dropout)
         # Learned rather than rotary positions: windows always have the same
         # length, and a frame's absolute place in it matters (frames near the
         # edges lack context on one side).
@@ -458,6 +511,11 @@ class IDM(nn.Module):
             {"buttons": nn.Linear(c.d_model, len(BUTTON_NAMES))}
             | {name: nn.Linear(c.d_model, STICK_BINS) for name in STICK_NAMES}
             | {name: nn.Linear(c.d_model, GYRO_BINS) for name in GYRO_NAMES}
+            | (
+                {name: nn.Linear(c.d_model, TURN_BINS) for name in TURN_NAMES}
+                if c.turn
+                else {}
+            )
         )
         self.register_buffer(
             "button_thresholds", torch.full((len(BUTTON_NAMES),), BUTTON_THRESHOLD)
@@ -485,8 +543,9 @@ class IDM(nn.Module):
             has_audio: bool ``[B]``, which clips have sound.
 
         Returns:
-            ``buttons`` ``[B, T, 22]``, ``sticks`` ``[B, T, 4, STICK_BINS]``
-            and ``gyro`` ``[B, T, 3, GYRO_BINS]`` logits.
+            ``buttons`` ``[B, T, 22]``, ``sticks`` ``[B, T, 4, STICK_BINS]``,
+            ``gyro`` ``[B, T, 3, GYRO_BINS]`` and, with ``turn``, ``turn``
+            ``[B, T, 2, TURN_BINS]`` logits.
         """
         b, t = frames.shape[:2]
         x = self.encoder(frames)
@@ -497,13 +556,34 @@ class IDM(nn.Module):
             x = x + self.audio(mel, has_audio)
         if self.flow is not None:
             x = x + self.flow(frames)
-        x = self.transformer(x + self.position[:, :t])
+        x = self.transformer(self.token_dropout(x) + self.position[:, :t])
         heads = self.heads
-        return {
+        outputs = {
             "buttons": heads["buttons"](x),
             "sticks": torch.stack([heads[n](x) for n in STICK_NAMES], -2),
             "gyro": torch.stack([heads[n](x) for n in GYRO_NAMES], -2),
         }
+        if self.config.turn:
+            outputs["turn"] = torch.stack([heads[n](x) for n in TURN_NAMES], -2)
+        return outputs
+
+
+GYRO_CENTERS = torch.from_numpy(GYRO.centers())
+"""Value at the centre of each gyro bin."""
+
+STICK_CENTERS = torch.from_numpy(STICK.centers())
+"""Value at the centre of each stick bin."""
+
+
+def implied_turn(outputs: dict[str, torch.Tensor], coef: torch.Tensor) -> torch.Tensor:
+    """The camera turn ``[B, T, 2]`` that the predicted gyro and stick
+    distributions imply: each axis's expected value (probability-weighted
+    bin centres) through the clip's :func:`~agentzero.idm.actions.turn` fit
+    ``coef`` ``[B, 3]``. Differentiable, so a mix of yaw and stick is
+    judged by the turn it makes."""
+    gyro = torch.softmax(outputs["gyro"].float(), -1) @ GYRO_CENTERS.to(coef)
+    sticks = torch.softmax(outputs["sticks"].float(), -1) @ STICK_CENTERS.to(coef)
+    return turn(gyro, sticks, coef[:, None])
 
 
 def idm_loss(
@@ -511,14 +591,23 @@ def idm_loss(
     targets: dict[str, torch.Tensor],
     mask: torch.Tensor,
     pos_weight: torch.Tensor | None = None,
+    component_weight: float = COMPONENT_WEIGHT,
+    roll: bool = False,
+    effect_weight: float = 1.0,
 ) -> dict[str, torch.Tensor]:
     """The training loss, averaged over frames with controller reports.
 
     Buttons: binary cross-entropy averaged over the 22 buttons. Sticks and
-    gyro: cross-entropy over the bins, averaged over the axes. So each
-    group's loss is per button or per axis, whatever the batch size and
-    number of frames; the total is their sum weighted by
-    :data:`LOSS_WEIGHTS`.
+    gyro: cross-entropy over the bins, averaged over the axes (four sticks;
+    pitch and yaw, and roll only if ``roll``), with yaw and the right stick
+    x weighted ``component_weight`` (see :data:`COMPONENT_WEIGHT`). With a
+    turn head and ``targets["turn"]``, also ``turn``, its cross-entropy
+    averaged over x and y, and ``consistency``, a smooth L1 between the
+    turn the gyro and stick predictions imply (:func:`implied_turn`) and the
+    true one, per axis in units of :data:`TURN_NORM`; both over clips whose
+    session has a turn fit. So each group's loss is per button or per axis,
+    whatever the batch size and number of frames; the total is their sum
+    weighted by :data:`LOSS_WEIGHTS`.
 
     Args:
         outputs: :meth:`IDM.forward`'s logits.
@@ -526,6 +615,10 @@ def idm_loss(
         mask: bool ``[B, T]``, frames with controller reports.
         pos_weight: float ``[22]``, weight of each button's pressed frames
             (:func:`button_pos_weight`); None weighs them as 1.
+        component_weight: weight of the yaw and right stick x axes.
+        roll: also train gyro roll (v1).
+        effect_weight: multiplies the ``turn`` and ``consistency`` weights
+            (0 leaves the turn out of the total).
 
     Returns:
         ``total`` and each group's loss (scalars).
@@ -539,13 +632,41 @@ def idm_loss(
         pos_weight=pos_weight,
     ).mean(-1)
     losses = {"buttons": (bce * weight).sum() / frames}
+    gyro_axes = [0, *TRAINED_GYRO] if roll else list(TRAINED_GYRO)
+    axis_weights = {
+        "sticks": [1.0, 1.0, component_weight, 1.0],
+        "gyro": [component_weight if i == 2 else 1.0 for i in gyro_axes],
+    }
     for group in ("sticks", "gyro"):
-        logits = outputs[group].float()
+        logits, target = outputs[group].float(), targets[group]
+        if group == "gyro":
+            logits, target = logits[..., gyro_axes, :], target[..., gyro_axes]
         ce = F.cross_entropy(
-            logits.flatten(0, -2), targets[group].flatten(), reduction="none"
-        ).view(targets[group].shape)
-        losses[group] = (ce.mean(-1) * weight).sum() / frames
-    losses["total"] = sum(LOSS_WEIGHTS[k] * losses[k] for k in LOSS_WEIGHTS)
+            logits.flatten(0, -2), target.flatten(), reduction="none"
+        ).view(target.shape)
+        w = ce.new_tensor(axis_weights[group])
+        losses[group] = ((ce * w).mean(-1) * weight).sum() / frames
+    if "turn" in outputs and "turn" in targets:
+        known = weight * targets["turn_known"][:, None].float()
+        count = known.sum().clamp(min=1.0)
+        ce = F.cross_entropy(
+            outputs["turn"].float().flatten(0, -2),
+            targets["turn"].flatten(),
+            reduction="none",
+        ).view(targets["turn"].shape)
+        losses["turn"] = (ce.mean(-1) * known).sum() / count
+        norm = targets["turn_value"].new_tensor(TURN_NORM)
+        implied = implied_turn(outputs, targets["turn_coef"])
+        gap = F.smooth_l1_loss(
+            implied / norm, targets["turn_value"] / norm, reduction="none"
+        )
+        losses["consistency"] = (gap.mean(-1) * known).sum() / count
+    scale = {"turn": effect_weight, "consistency": effect_weight}
+    losses["total"] = sum(
+        LOSS_WEIGHTS[k] * scale.get(k, 1.0) * losses[k]
+        for k in LOSS_WEIGHTS
+        if k in losses
+    )
     return losses
 
 

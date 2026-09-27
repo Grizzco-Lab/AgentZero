@@ -10,13 +10,23 @@ probability under ``button_probs``; open it in the studio's Inkspector next
 to the truth, or score it with ``agentzero-eval``.
 
 The input is a recorded session (``--segment`` picks the video, default the
-first) or a plain video file without controller data; frames are decoded at
-the model's size (larger videos are scaled down, smaller ones refused).
+first) or any video file (``--video``, or a file in place of the session),
+which needs no controller log, calibration or mask: its frames are taken at
+the model's 30 fps from ``--start-s`` to ``--end-s`` (default the whole
+file), whatever the file's own frame rate (a 60 fps video gives every other
+frame, a 25 fps one repeats some), and frame 0 of the output is the frame
+shown at ``--start-s``. Frames are decoded at the model's size (larger
+videos are scaled down, smaller ones refused). Models with a turn head
+also write the camera turn per frame (``camera_turn``, pixels per frame at
+640 x 360). While it runs, ``progress <done>/<total>`` lines (frames) go to
+stderr for a UI to follow.
 
 Usage::
 
-    uv run agentzero-predict <session_dir | video_file> --checkpoint
-        runs/NAME/best.pt [--segment video-01.mkv] [-o FILE.pred.jsonl]
+    uv run agentzero-predict <session_dir> --checkpoint runs/NAME/best.pt
+        [--segment video-01.mkv] [-o FILE.pred.jsonl]
+    uv run agentzero-predict --video FILE [--start-s S] [--end-s E]
+        --checkpoint runs/NAME/best.pt [-o FILE.pred.jsonl]
 
 The output defaults to ``out/NAME/<session>.pred.jsonl`` (NAME being the
 checkpoint's folder; ``<session>-<segment>`` for sessions with several
@@ -24,6 +34,8 @@ segments, the file's name for a video file).
 """
 
 import argparse
+import math
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -41,10 +53,13 @@ from agentzero.idm.actions import (
 )
 from agentzero.idm.audio import frame_log_mel
 from agentzero.idm.model import IDM
-from agentzero.idm.train import load_model
+from agentzero.idm.train import load_model, yield_to_desktop
 
 BATCH = 4
 """Windows per forward pass."""
+
+FPS = 30.0
+"""Frame rate the models are trained at, and plain videos are sampled at."""
 
 
 def window_starts(frames: int, clip_len: int, stride: int) -> list[int]:
@@ -57,6 +72,19 @@ def window_starts(frames: int, clip_len: int, stride: int) -> list[int]:
     if starts[-1] != frames - clip_len:
         starts.append(frames - clip_len)
     return starts
+
+
+def sample_times(
+    begin: float, end: float, start_s: float, end_s: float | None, fps: float = FPS
+) -> np.ndarray:
+    """Display times (seconds in the file) of the frames a plain video is
+    sampled at: every ``1 / fps`` from ``start_s`` after the stream's
+    ``begin`` until ``end_s`` after it (default the stream's ``end``), each
+    before the stream ends."""
+    first = begin + start_s
+    stop = end if end_s is None else min(end, begin + end_s)
+    count = max(0, math.ceil((stop - first) * fps - 1e-6))
+    return first + np.arange(count) / fps
 
 
 def centre_weights(length: int) -> np.ndarray:
@@ -75,6 +103,7 @@ def predict_frames(
     stride: int | None = None,
     get_mel: Callable[[int, int], torch.Tensor | None] | None = None,
     batch: int = BATCH,
+    progress: Callable[[int, int], None] | None = None,
 ) -> dict[str, np.ndarray]:
     """Predict every frame of a video with sliding windows.
 
@@ -90,6 +119,8 @@ def predict_frames(
         get_mel: ``(start, stop)`` -> the frames' log-mel columns, or None
             without sound; only used by models trained with audio.
         batch: windows per forward pass.
+        progress: called after each forward pass with the frames done so
+            far and the total.
 
     Returns:
         :func:`~agentzero.idm.actions.decode`'s arrays, one row per frame.
@@ -119,6 +150,8 @@ def predict_frames(
                 w = weights.reshape(-1, *[1] * (value.ndim - 2))
                 sums[key][start : start + length] += w * value[i]
             weight_sum[start : start + length] += weights
+        if progress is not None:
+            progress(chosen[-1] + length, frames)
     return decode_probabilities(
         {
             k: (v / weight_sum.reshape(-1, *[1] * (v.ndim - 1))).astype(np.float32)
@@ -126,6 +159,7 @@ def predict_frames(
         },
         model.button_thresholds.cpu().numpy(),
         model.gyro_bias.cpu().numpy(),
+        model.config.roll,
     )
 
 
@@ -138,10 +172,18 @@ def file_has_sound(path: Path) -> bool:
     return True
 
 
+def report_progress(done: int, total: int) -> None:
+    """Print ``progress <done>/<total>`` to stderr."""
+    print(f"progress {done}/{total}", file=sys.stderr, flush=True)
+
+
 def main() -> None:
     """Command line entry point."""
     parser = argparse.ArgumentParser(description="Label a video with a trained IDM.")
-    parser.add_argument("input", type=Path, help="session folder or video file")
+    parser.add_argument("input", type=Path, nargs="?", help="session folder")
+    parser.add_argument("--video", type=Path, help="any video file instead")
+    parser.add_argument("--start-s", type=float, default=0.0, help="video file")
+    parser.add_argument("--end-s", type=float, help="video file, default its end")
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--segment", help="video file of a session, default the first")
     parser.add_argument(
@@ -150,42 +192,57 @@ def main() -> None:
     parser.add_argument("--stride", type=int, help="default half a window")
     parser.add_argument("--batch", type=int, default=BATCH)
     args = parser.parse_args()
+    video = args.video
+    if video is None and args.input is not None and not args.input.is_dir():
+        video = args.input
+    if video is None and args.input is None:
+        parser.error("give a session folder or --video FILE")
+    yield_to_desktop()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = load_model(args.checkpoint, device)
     height, width = model.config.height, model.config.width
-    if args.input.is_dir():
+    if video is None:
         session = load_session(args.input)
         segment = session.segment(args.segment)
         decoder = open_video(segment, height, width)
-        frames, fps = decodable_frames(segment), segment.fps
+        frames, fps, start_s = decodable_frames(segment), segment.fps, 0.0
         sound = segment.video if segment.has_audio else None
         name = session.name
         if len(session.segments) > 1:
             name += f"-{segment.video.stem}"
+
+        def get_frames(start: int, stop: int) -> torch.Tensor:
+            return decoder.get_frames_in_range(start, stop).data
+
     else:
-        decoder = open_video_file(args.input, height, width)
-        frames = decoder.metadata.num_frames
-        fps = decoder.metadata.average_fps
-        sound = args.input if file_has_sound(args.input) else None
-        name = args.input.stem
+        decoder = open_video_file(video, height, width)
+        meta = decoder.metadata
+        times = sample_times(
+            meta.begin_stream_seconds, meta.end_stream_seconds, args.start_s, args.end_s
+        )
+        if len(times) == 0:
+            parser.error(f"no frames between {args.start_s} and {args.end_s} s")
+        frames, fps, start_s = len(times), FPS, float(times[0])
+        sound = video if file_has_sound(video) else None
+        name = video.stem
+
+        def get_frames(start: int, stop: int) -> torch.Tensor:
+            return decoder.get_frames_played_at(times[start:stop].tolist()).data
 
     get_mel = None
     if model.config.audio and sound is not None:
         audio = AudioDecoder(sound)
 
         def get_mel(start: int, stop: int) -> torch.Tensor:
-            samples = audio.get_samples_played_in_range(start / fps, stop / fps)
+            samples = audio.get_samples_played_in_range(
+                start_s + start / fps, start_s + stop / fps
+            )
             return frame_log_mel(samples.data, samples.sample_rate, stop - start, fps)
 
-    print(f"predicting {frames} frames of {name}")
+    print(f"predicting {frames} frames of {name}", file=sys.stderr, flush=True)
     decoded = predict_frames(
-        model,
-        lambda start, stop: decoder.get_frames_in_range(start, stop).data,
-        frames,
-        args.stride,
-        get_mel,
-        args.batch,
+        model, get_frames, frames, args.stride, get_mel, args.batch, report_progress
     )
     run = args.checkpoint.resolve().parent.name
     output = args.output or Path("out") / run / f"{name}.pred.jsonl"
