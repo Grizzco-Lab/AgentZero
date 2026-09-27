@@ -74,10 +74,54 @@ repository root; override with ``AGENTZERO_SESSIONS``)::
 - ``practice``: recorded in the lobby's practice area, not in a job. Such
   footage ties actions to the view, so the IDM trains on it, but it is not
   the game a world model or a policy should learn; they skip these sessions
-  (:func:`practice_sessions`). Set by hand; absent means false.
+  (:func:`practice_sessions`). Set by hand, or by ``agentzero-refresh``
+  from the HUD (then with ``practice_source: "hud"`` and the waves it found
+  under ``hud``); absent means false.
 - ``turn``: the session's camera turn fit, written by
   :mod:`agentzero.idm.turn`.
+- ``game_settings`` (a copy of the session's) and ``refreshed`` (when
+  ``agentzero-refresh`` finished with the session), see
+  :mod:`agentzero.refresh`.
 """
+
+
+PROXY_DIR = Path(
+    os.environ.get(
+        "AGENTZERO_PROXY", Path(__file__).resolve().parents[3] / ".cache" / "proxy"
+    )
+)
+"""Local 360p copies of recordings larger than 360p, ``<session>/<file>``
+(override with ``AGENTZERO_PROXY``). Every model input is 640 x 360 and
+decoding 720p to it costs three to four times a 360p decode, so
+``agentzero-refresh`` makes a proxy of each larger segment
+(:func:`make_proxy`) and :func:`load_session` decodes it when it exists;
+``Segment.source`` keeps the recorded file. The Dataset folder itself is
+never written to."""
+
+PROXY_SIZE = (360, 640)
+"""Height and width of a proxy: the model's input size."""
+
+
+def proxy_path(session: str, file: str) -> Path:
+    """Where a segment's proxy lives, whether or not it exists."""
+    return PROXY_DIR / session / file
+
+
+def make_proxy(source: Path, target: Path) -> None:
+    """Transcode ``source`` to a 360p ``target`` (H.264 at high quality, a
+    keyframe every second like the recordings, the sound track copied),
+    written to a temporary name first so a half-made proxy is never used."""
+    height, width = PROXY_SIZE
+    target.parent.mkdir(parents=True, exist_ok=True)
+    partial = target.with_name(target.name + ".part.mkv")
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-i", str(source)]
+        + ["-vf", f"scale={width}:{height}:flags=lanczos"]
+        + ["-c:v", "libx264", "-preset", "fast", "-crf", "18", "-g", "30"]
+        + ["-pix_fmt", "yuv420p", "-c:a", "copy", str(partial)],
+        check=True,
+    )
+    partial.replace(target)
 
 
 def read_sessions(path: Path = SESSIONS_FILE) -> dict[str, dict]:
@@ -245,6 +289,13 @@ class Segment:
     video can be opened and seeked without scanning it."""
     actions: FrameActions
     """Actions aligned to every frame of the video."""
+    source: Path | None = None
+    """The recorded file; ``video`` is the file decoded, the same or its
+    360p proxy (see :data:`PROXY_DIR`)."""
+
+    def __post_init__(self) -> None:
+        if self.source is None:
+            self.source = self.video
 
     def __len__(self) -> int:
         return len(self.actions)
@@ -326,6 +377,7 @@ def load_session(
         if "start_unix_ms" not in entry:
             continue  # no frame was recorded
         video = path / entry["file"]
+        proxy = proxy_path(path.name, entry["file"])
         start = entry["start_unix_ms"]
         fps = info["video"].get("fps")
         count = header_frame_count(video, fps) if fps else None
@@ -342,12 +394,13 @@ def load_session(
         actions = align(controller, frame_time_ms, 1000 / fps, controller_shift_ms)
         segments.append(
             Segment(
-                video,
+                proxy if proxy.is_file() else video,
                 entry["start_unix_ms"],
                 float(fps),
                 "audio_start_unix_ms" in entry,
                 count is not None,
                 actions,
+                video,
             )
         )
     settings = info.get("game_settings")

@@ -46,7 +46,7 @@ from agentzero.data.controllable import controllable_mask
 from agentzero.data.controller import BUTTON_NAMES, STICK_NAMES
 from agentzero.data.dataset import decodable_frames
 from agentzero.data.labels import read_labels
-from agentzero.data.session import load_session
+from agentzero.data.session import Segment, Session, load_session
 from agentzero.idm.actions import (
     GYRO_NAMES,
     STICK,
@@ -309,6 +309,33 @@ def print_report(metrics: dict, tolerance: int) -> None:
     )
 
 
+def truth_arrays(
+    session: Session, segment: Segment, frames: int
+) -> tuple[dict[str, np.ndarray], np.ndarray]:
+    """The truth of a segment's first ``frames`` frames as :func:`evaluate`
+    takes it, and the gyro's rest bias, which is removed from the truth and
+    must be removed from the predictions alike (the turn fit expects gyro
+    without it; differences, and so the scores, stay the same).
+
+    Returns:
+        ``buttons``, ``sticks``, ``gyro`` (bias removed) and ``turn_coef``
+        (the session's turn fit per frame, NaN without one), and the bias
+        ``[3]``.
+    """
+    actions = segment.actions
+    bias = gyro_bias(actions.gyro, actions.mask)
+    coef = turn_coef(session.name)
+    truth = {
+        "buttons": actions.buttons[:frames],
+        "sticks": actions.sticks[:frames],
+        "gyro": actions.gyro[:frames] - bias,
+        "turn_coef": np.tile(
+            np.full(3, np.nan, np.float32) if coef is None else coef, (frames, 1)
+        ),
+    }
+    return truth, bias
+
+
 def main() -> None:
     """Command line entry point."""
     parser = argparse.ArgumentParser(description="Score predictions against truth.")
@@ -336,22 +363,10 @@ def main() -> None:
     session = load_session(args.session, video_delay_ms=args.video_delay_ms)
     segment = session.segment(args.segment)
     frames = decodable_frames(segment)
-    actions = segment.actions
-    # Gyro without the controller's rest bias on both sides, as the turn
-    # fit expects (differences, and so the scores, stay the same)
-    bias = gyro_bias(actions.gyro, actions.mask)
-    coef = turn_coef(session.name)
-    truth = {
-        "buttons": actions.buttons[:frames],
-        "sticks": actions.sticks[:frames],
-        "gyro": actions.gyro[:frames] - bias,
-        "turn_coef": np.tile(
-            np.full(3, np.nan, np.float32) if coef is None else coef, (frames, 1)
-        ),
-    }
+    truth, bias = truth_arrays(session, segment, frames)
     predicted = label_arrays(read_labels(args.predictions), frames)
     predicted["gyro"] = predicted["gyro"] - bias
-    mask = actions.mask[:frames] & predicted["present"]
+    mask = segment.actions.mask[:frames] & predicted["present"]
     if not args.all_frames:
         mask &= controllable_mask(session.name, segment.video.name, frames)
     mask[: args.start] = False

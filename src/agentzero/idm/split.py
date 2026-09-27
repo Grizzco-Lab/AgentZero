@@ -39,6 +39,7 @@ Usage::
 import argparse
 import json
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from pathlib import Path
 
 from agentzero.data.dataset import decodable_frames
@@ -153,11 +154,17 @@ def write_splits(
     root: str | Path,
     mode: str,
     clip_len: int,
+    version: int | None = None,
 ) -> None:
-    """Write a split to ``splits.json``."""
-    data = {"mode": mode, "root": str(root), "clip_len": clip_len} | {
-        part: [asdict(r) for r in ranges] for part, ranges in split.items()
-    }
+    """Write a split to ``splits.json``, with its ``version`` and the date
+    when ``agentzero-refresh`` numbers it (see :mod:`agentzero.refresh`)."""
+    data = {"mode": mode, "root": str(root), "clip_len": clip_len}
+    if version is not None:
+        data |= {
+            "version": version,
+            "updated": datetime.now().astimezone().date().isoformat(),
+        }
+    data |= {part: [asdict(r) for r in ranges] for part, ranges in split.items()}
     Path(path).write_text(json.dumps(data, indent=2) + "\n")
 
 

@@ -11,6 +11,7 @@ dependencies = [
     "gameplay-data",
     "numpy>=2.5.3",
     "pillow>=12.3.0",
+    "scipy>=1.18.1",
     "torch>=2.14.0",
     "torchcodec>=0.16.0",
     "torchvision>=0.29.0",
@@ -26,7 +27,10 @@ agentzero-split = "agentzero.idm.split:main"
 agentzero-train = "agentzero.idm.train:main"
 agentzero-predict = "agentzero.idm.predict:main"
 agentzero-eval = "agentzero.idm.evaluate:main"
+agentzero-refresh = "agentzero.refresh:main"
 agentzero-track-serve = "agentzero.track.serve:main"
+agentzero-detect = "agentzero.detect.cli:main"
+agentzero-detect-serve = "agentzero.detect.serve:main"
 agentzero-vtext = "agentzero.vtext.cli:main"
 
 [build-system]

@@ -1,0 +1,438 @@
+"""The labeled frames: reading the annotations, caching the pictures,
+splitting them and serving them to the trainer.
+
+**Annotations.** The studio's labeling mode writes
+``<annotations>/<session>/<segment stem>.objects.jsonl``: one JSON line per
+frame, ``{"frame": n, "boxes": [{"class", "x", "y", "w", "h", "by", "score",
+"id"}]}`` with boxes as fractions of the frame (top-left corner and size).
+``by`` is ``user`` for a box a person drew or accepted and ``model`` for a
+prelabel (a detector's or Follow's) still waiting for review; a missing
+``by`` counts as ``user``, like in the studio. Class names are those of
+``<annotations>/classes.json``.
+
+A frame is **labeled** when it holds a user box, or no box at all (the
+tool's "nothing here", a negative). Only its user boxes are truth; model
+boxes still on it are neither truth nor negatives, so a frame with many is
+better reviewed before training (``status`` counts them as *pending*).
+
+**Cache.** Labeled frames are decoded once from the session's video at its
+recorded size and kept as PNG under ``<cache>/frames/<session>/<stem>/
+<frame>.png``; the boxes are re-read from the annotations every time, so
+correcting a label needs no rebuild.
+
+**Split.** Held-out frames come from whole sessions when there are enough
+labeled sessions for that (:func:`split_frames`, ``session`` mode); until
+then the last :data:`VAL_FRACTION` of each segment's labeled frames, in
+frame order, is held out (``tail`` mode), which is optimistic since the
+same stage and lighting are seen in training.
+"""
+
+import json
+import math
+import random
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import torch
+from torchcodec.decoders import VideoDecoder
+from torchvision import tv_tensors
+from torchvision.io import decode_image, write_png
+from torchvision.transforms import v2
+
+ANNOTATIONS = Path("/home/cjr/DropboxRemote/SalmonRun/Annotations")
+"""The studio's annotations folder (``[inspect] annotations``)."""
+
+DATASET = Path("/home/cjr/DropboxRemote/SalmonRun/Dataset")
+"""The recorded sessions, whose videos the labels refer to."""
+
+CACHE = Path("~/.cache/agentzero/detect").expanduser()
+"""Where the labeled frames are cached as PNG."""
+
+OBJECTS_EXT = ".objects.jsonl"
+CLASSES_FILE = "classes.json"
+
+TARGET_FRAMES = 200
+"""Labeled frames the first real training round waits for."""
+
+PRIORITY = [
+    "stinger",
+    "steelhead",
+    "big_shot",
+    "flyfish",
+    "steel_eel",
+    "smallfry",
+    "chum",
+    "cohock",
+    "golden_egg",
+    "basket",
+    "dead_player",
+]
+"""Classes the reviewers of the VOD comments name most: the bosses that
+decide a wave, the lessers, eggs, the basket and teammates to rescue."""
+
+VAL_FRACTION = 0.2
+"""Share of the labeled frames held out for evaluation."""
+
+MIN_VAL_FRAMES = 10
+"""Fewest held-out frames a session split must give, else the tail split."""
+
+MIN_SPLIT_SESSIONS = 4
+"""Fewest labeled sessions for a session split."""
+
+
+@dataclass
+class Box:
+    """A labeled object, as fractions of the frame."""
+
+    cls: str
+    x: float
+    y: float
+    w: float
+    h: float
+    by: str = "user"
+    score: float | None = None
+    id: int | None = None
+
+    @classmethod
+    def from_json(cls, value: dict) -> Box:
+        return cls(
+            value["class"],
+            float(value["x"]),
+            float(value["y"]),
+            float(value["w"]),
+            float(value["h"]),
+            value.get("by", "user"),
+            value.get("score"),
+            value.get("id"),
+        )
+
+    def to_json(self) -> dict:
+        value = {
+            "class": self.cls,
+            "x": self.x,
+            "y": self.y,
+            "w": self.w,
+            "h": self.h,
+        }
+        if self.id is not None:
+            value["id"] = self.id
+        value["by"] = self.by
+        if self.score is not None:
+            value["score"] = self.score
+        return value
+
+    def xyxy(self, width: float = 1.0, height: float = 1.0) -> list[float]:
+        """Corners, scaled to ``width`` x ``height``."""
+        return [
+            self.x * width,
+            self.y * height,
+            (self.x + self.w) * width,
+            (self.y + self.h) * height,
+        ]
+
+
+@dataclass
+class LabeledFrame:
+    """A frame a person has labeled: its user boxes, and how many model
+    boxes still wait on it."""
+
+    session: str
+    stem: str
+    frame: int
+    boxes: list[Box] = field(default_factory=list)
+    pending: int = 0
+
+    @property
+    def key(self) -> tuple[str, str, int]:
+        return (self.session, self.stem, self.frame)
+
+
+def read_classes(annotations: Path = ANNOTATIONS) -> list[str]:
+    """Class names of ``classes.json``, in its order."""
+    entries = json.loads((annotations / CLASSES_FILE).read_text())
+    return [entry["name"] for entry in entries]
+
+
+def read_objects(path: Path) -> list[dict]:
+    """The lines of an objects file, sorted by frame; a missing file has
+    none."""
+    if not path.is_file():
+        return []
+    lines = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    lines.sort(key=lambda line: line["frame"])
+    return lines
+
+
+def write_objects(path: Path, lines: list[dict]) -> None:
+    """Write an objects file, sorted by frame, through a temporary file."""
+    lines = sorted(lines, key=lambda line: line["frame"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with tmp.open("w") as file:
+        for line in lines:
+            file.write(json.dumps(line, separators=(",", ":")) + "\n")
+    tmp.replace(path)
+
+
+def is_reviewed(line: dict) -> bool:
+    """Whether a person has looked at the frame: it holds a box that is not
+    a model's, or no box at all (the studio's rule)."""
+    boxes = line.get("boxes") or []
+    return not boxes or any(box.get("by", "user") != "model" for box in boxes)
+
+
+def merge_model_boxes(existing: list[dict], predicted: list[dict]) -> dict[str, int]:
+    """Merge model boxes into ``existing`` lines in place, by the studio's
+    prelabel rule: a reviewed frame is never changed, a frame with only model
+    boxes gets the new ones instead, a frame without a line gets one.
+    Predicted frames without boxes add nothing.
+
+    Returns:
+        ``{"added", "replaced", "kept"}`` counts.
+    """
+    stats = {"added": 0, "replaced": 0, "kept": 0}
+    by_frame = {line["frame"]: line for line in existing}
+    for new in predicted:
+        boxes = [box for box in new.get("boxes") or [] if box.get("by") == "model"]
+        if not boxes:
+            continue
+        old = by_frame.get(new["frame"])
+        if old is None:
+            line = {**new, "boxes": boxes}
+            by_frame[new["frame"]] = line
+            existing.append(line)
+            stats["added"] += 1
+        elif is_reviewed(old):
+            stats["kept"] += 1
+        else:
+            old["boxes"] = boxes
+            stats["replaced"] += 1
+    return stats
+
+
+def labeled_frames(annotations: Path = ANNOTATIONS) -> list[LabeledFrame]:
+    """Every labeled frame of the annotations folder, by session, segment
+    and frame."""
+    frames = []
+    for path in sorted(annotations.glob(f"*/*{OBJECTS_EXT}")):
+        session = path.parent.name
+        stem = path.name[: -len(OBJECTS_EXT)]
+        for line in read_objects(path):
+            if not is_reviewed(line):
+                continue
+            boxes = [Box.from_json(b) for b in line.get("boxes") or []]
+            frames.append(
+                LabeledFrame(
+                    session,
+                    stem,
+                    int(line["frame"]),
+                    [b for b in boxes if b.by != "model"],
+                    sum(b.by == "model" for b in boxes),
+                )
+            )
+    return frames
+
+
+def count_boxes(frames: list[LabeledFrame]) -> tuple[Counter, Counter]:
+    """Boxes and frames per class over ``frames``."""
+    boxes, with_class = Counter(), Counter()
+    for frame in frames:
+        classes = Counter(box.cls for box in frame.boxes)
+        boxes.update(classes)
+        with_class.update(classes.keys())
+    return boxes, with_class
+
+
+def split_frames(
+    frames: list[LabeledFrame],
+    val_sessions: list[str] | None = None,
+    val_fraction: float = VAL_FRACTION,
+) -> tuple[list[LabeledFrame], list[LabeledFrame], str]:
+    """Training and held-out frames, and the mode used (``session`` or
+    ``tail``).
+
+    Named ``val_sessions`` are held out whole. Otherwise, with at least
+    :data:`MIN_SPLIT_SESSIONS` labeled sessions, the smallest sessions are
+    held out until they make ``val_fraction`` of the frames, if that gives
+    :data:`MIN_VAL_FRAMES`; else each segment's last ``val_fraction`` of
+    labeled frames, in frame order.
+    """
+    if val_sessions:
+        val = [f for f in frames if f.session in val_sessions]
+        return [f for f in frames if f.session not in val_sessions], val, "session"
+    per_session = Counter(f.session for f in frames)
+    if len(per_session) >= MIN_SPLIT_SESSIONS:
+        chosen, held = set(), 0
+        for session, count in sorted(
+            per_session.items(), key=lambda kv: (kv[1], kv[0])
+        ):
+            if held >= val_fraction * len(frames):
+                break
+            chosen.add(session)
+            held += count
+        if held >= MIN_VAL_FRAMES and len(frames) - held >= MIN_VAL_FRAMES:
+            val = [f for f in frames if f.session in chosen]
+            return [f for f in frames if f.session not in chosen], val, "session"
+    train, val = [], []
+    segments: dict[tuple[str, str], list[LabeledFrame]] = {}
+    for frame in frames:
+        segments.setdefault((frame.session, frame.stem), []).append(frame)
+    for group in segments.values():
+        group.sort(key=lambda f: f.frame)
+        held = int(len(group) * val_fraction)
+        train.extend(group[: len(group) - held])
+        val.extend(group[len(group) - held :])
+    return train, val, "tail"
+
+
+def cache_path(cache: Path, frame: LabeledFrame) -> Path:
+    return cache / "frames" / frame.session / frame.stem / f"{frame.frame:06d}.png"
+
+
+def video_path(dataset: Path, session: str, stem: str) -> Path:
+    """The segment video of a session; recordings are ``.mkv``."""
+    folder = dataset / session
+    for candidate in (folder / f"{stem}.mkv", folder / f"{stem}.mp4"):
+        if candidate.is_file():
+            return candidate
+    raise FileNotFoundError(f"no video {stem}.mkv in {folder}")
+
+
+def build_cache(
+    frames: list[LabeledFrame],
+    dataset: Path = DATASET,
+    cache: Path = CACHE,
+    log=print,
+) -> int:
+    """Decode the frames not yet in the cache, at the video's own size.
+
+    Returns:
+        How many were decoded.
+    """
+    missing: dict[tuple[str, str], list[LabeledFrame]] = {}
+    for frame in frames:
+        if not cache_path(cache, frame).is_file():
+            missing.setdefault((frame.session, frame.stem), []).append(frame)
+    done = 0
+    for (session, stem), group in sorted(missing.items()):
+        video = video_path(dataset, session, stem)
+        decoder = VideoDecoder(video, seek_mode="exact")
+        group.sort(key=lambda f: f.frame)
+        log(f"decoding {len(group)} frame(s) of {session}/{video.name}")
+        for start in range(0, len(group), 16):
+            chunk = group[start : start + 16]
+            batch = decoder.get_frames_at([f.frame for f in chunk])
+            for frame, picture in zip(chunk, batch.data, strict=True):
+                path = cache_path(cache, frame)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                write_png(picture, str(path))
+                done += 1
+    return done
+
+
+class DetectionDataset(torch.utils.data.Dataset):
+    """Labeled frames as ``(pixel_values, target, meta)``.
+
+    ``pixel_values`` is a float ``[3, size, size]`` in ``[0, 1]`` (D-FINE
+    takes no mean/std normalization), ``target`` has ``class_labels``
+    (``[N]``) and ``boxes`` (``[N, 4]``, center and size as fractions of the
+    picture), and ``meta`` the frame's key and its original size.
+    """
+
+    def __init__(
+        self,
+        frames: list[LabeledFrame],
+        classes: list[str],
+        cache: Path = CACHE,
+        size: int = 640,
+        transform: v2.Transform | None = None,
+        mosaic: float = 0.0,
+    ):
+        self.frames = frames
+        self.classes = classes
+        self.index = {name: i for i, name in enumerate(classes)}
+        self.cache = cache
+        self.size = size
+        self.transform = transform
+        self.mosaic = mosaic
+        self.finish = v2.Compose(
+            [
+                v2.Resize((size, size), antialias=True),
+                v2.SanitizeBoundingBoxes(min_size=1),
+                v2.ToDtype(torch.float32, scale=True),
+            ]
+        )
+
+    def __len__(self) -> int:
+        return len(self.frames)
+
+    def load(
+        self, index: int
+    ) -> tuple[tv_tensors.Image, tv_tensors.BoundingBoxes, torch.Tensor]:
+        """A frame's picture (uint8), its boxes (XYXY in pixels) and class
+        indices, before augmentation."""
+        frame = self.frames[index]
+        image = decode_image(str(cache_path(self.cache, frame)), mode="RGB")
+        _, height, width = image.shape
+        boxes = [box for box in frame.boxes if box.cls in self.index]
+        xyxy = torch.tensor(
+            [box.xyxy(width, height) for box in boxes], dtype=torch.float32
+        ).reshape(-1, 4)
+        labels = torch.tensor([self.index[box.cls] for box in boxes], dtype=torch.long)
+        return (
+            tv_tensors.Image(image),
+            tv_tensors.BoundingBoxes(xyxy, format="XYXY", canvas_size=(height, width)),
+            labels,
+        )
+
+    def __getitem__(self, index: int) -> tuple[torch.Tensor, dict, dict]:
+        frame = self.frames[index]
+        image, boxes, labels = self.load(index)
+        meta = {"key": frame.key, "height": image.shape[1], "width": image.shape[2]}
+        if self.mosaic and random.random() < self.mosaic:
+            from agentzero.detect.augment import mosaic
+
+            others = [self.load(random.randrange(len(self))) for _ in range(3)]
+            image, boxes, labels = mosaic([(image, boxes, labels), *others], self.size)
+        sample = {"image": image, "boxes": boxes, "labels": labels}
+        if self.transform is not None:
+            sample = self.transform(sample)
+        sample = self.finish(sample)
+        image, boxes, labels = sample["image"], sample["boxes"], sample["labels"]
+        height, width = boxes.canvas_size
+        xyxy = boxes.as_subclass(torch.Tensor)
+        cxcywh = torch.stack(
+            [
+                (xyxy[:, 0] + xyxy[:, 2]) / 2 / width,
+                (xyxy[:, 1] + xyxy[:, 3]) / 2 / height,
+                (xyxy[:, 2] - xyxy[:, 0]) / width,
+                (xyxy[:, 3] - xyxy[:, 1]) / height,
+            ],
+            dim=1,
+        ).reshape(-1, 4)
+        target = {"class_labels": labels, "boxes": cxcywh}
+        return image.as_subclass(torch.Tensor), target, meta
+
+
+def collate(batch: list[tuple]) -> tuple[torch.Tensor, list[dict], list[dict]]:
+    """Stack the pictures; targets and metas stay lists."""
+    images, targets, metas = zip(*batch, strict=True)
+    return torch.stack(images), list(targets), list(metas)
+
+
+def recording_in_progress(dataset: Path = DATASET) -> str | None:
+    """The session being recorded right now (its ``session.json`` has no
+    ``stopped_at_unix_ms``), if any: the studio needs the GPU then."""
+    for path in sorted(dataset.glob("*/session.json")):
+        try:
+            info = json.loads(path.read_text())
+        except OSError, ValueError:
+            continue
+        if "stopped_at_unix_ms" not in info:
+            return path.parent.name
+    return None
+
+
+def batches_per_epoch(frames: int, batch_size: int) -> int:
+    return max(1, math.ceil(frames / batch_size))

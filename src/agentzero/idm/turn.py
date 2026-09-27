@@ -233,8 +233,31 @@ def main() -> None:
     for path in paths:
         session = load_session(path)
         samples[session.name] = aiming_samples(session)
-        settings[session.name] = json.dumps(session.info.get("game_settings"))
+        settings[session.name] = settings_key(session)
     entries = read_sessions()
+    for name, result in fit_sessions(samples, settings).items():
+        entries.setdefault(name, {})["turn"] = result
+        print(describe(name, result), flush=True)
+    SESSIONS_FILE.write_text(json.dumps(entries, indent=2, sort_keys=True) + "\n")
+
+
+def settings_key(session: Session) -> str:
+    """The game settings a session was played with, as a string that groups
+    the sessions sharing one turn fit."""
+    return json.dumps(session.info.get("game_settings"), sort_keys=True)
+
+
+def fit_sessions(
+    samples: dict[str, dict[str, np.ndarray]], settings: dict[str, str]
+) -> dict[str, dict]:
+    """Each session's ``turn`` entry: the fit pooled over the sessions with
+    the same game settings (``source: settings``) and its own fit under
+    ``own``, both with bootstrap intervals.
+
+    Args:
+        samples: each session's :func:`aiming_samples`.
+        settings: each session's :func:`settings_key`.
+    """
     groups: dict[str, dict] = {}
     for key in set(settings.values()):
         same = [samples[n] for n in samples if settings[n] == key]
@@ -249,21 +272,22 @@ def main() -> None:
             for k in same[0]
         }
         groups[key] = fit(pooled, BOOTSTRAP)
-    for name, own in samples.items():
-        result = groups[settings[name]] | {
-            "source": "settings",
-            "own": fit(own, BOOTSTRAP),
-        }
-        entries.setdefault(name, {})["turn"] = result
-        mine = result["own"]
-        print(
-            f"{name}: own fit a {mine['a']} px/deg, b {mine['b']} px/unit, "
-            f"c {mine['c']} px/deg (R² x {mine.get('r2_x')}, y "
-            f"{mine.get('r2_y')}; {mine['aiming_s']} s aiming); uses its "
-            f"settings' fit a {result['a']}, b {result['b']}, c {result['c']}",
-            flush=True,
-        )
-    SESSIONS_FILE.write_text(json.dumps(entries, indent=2, sort_keys=True) + "\n")
+    return {
+        name: groups[settings[name]]
+        | {"source": "settings", "own": fit(own, BOOTSTRAP)}
+        for name, own in samples.items()
+    }
+
+
+def describe(name: str, result: dict) -> str:
+    """One line about a session's turn fit."""
+    mine = result["own"]
+    return (
+        f"{name}: own fit a {mine['a']} px/deg, b {mine['b']} px/unit, "
+        f"c {mine['c']} px/deg (R² x {mine.get('r2_x')}, y "
+        f"{mine.get('r2_y')}; {mine['aiming_s']} s aiming); uses its "
+        f"settings' fit a {result['a']}, b {result['b']}, c {result['c']}"
+    )
 
 
 if __name__ == "__main__":

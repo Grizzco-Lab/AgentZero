@@ -2,6 +2,8 @@
   "mode": "time",
   "root": "/home/cjr/DropboxRemote/SalmonRun/Dataset",
   "clip_len": 64,
+  "version": 1,
+  "updated": "2026-09-27",
   "train": [
     {
       "session": "2026-09-25_11-26-22",

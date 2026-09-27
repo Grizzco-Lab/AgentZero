@@ -132,6 +132,53 @@ uv run agentzero-eval $D/2026-09-25_11-26-22 \
 #    unseen in training; the rest shows how well the model fits.
 ```
 
+**One command after new recordings.** `agentzero-refresh` runs steps 1 to
+3 (and the calibration and the job/practice tags below) for the sessions
+that are new since its last run, and with `--train` also steps 4 to 6:
+
+```bash
+uv run agentzero-refresh --dry-run        # what would be done, nothing written
+uv run agentzero-refresh                  # calibrate, mask, tag and split the new sessions
+uv run agentzero-refresh --train          # ... then train runs/v3, label every
+                                          # session into out/v3/, write out/v3/eval.md
+uv run agentzero-refresh --train --run v4 # another run (a run with a best.pt is not retrained)
+```
+
+It finds the sessions under the dataset (`--root`, default
+`AGENTZERO_DATASET` or the Dataset folder), logs each segment's source size,
+frame rate and length, and makes a local 360p proxy of every segment larger
+than 360p (`.cache/proxy/<session>/<file>`, or `AGENTZERO_PROXY`; `--no-proxy`
+skips it): the model always sees 640×360, larger recordings are scaled down
+while decoding, but a 720p decode costs three to four times a 360p one, so
+`load_session` decodes the proxy whenever it exists (`Segment.source` keeps
+the recorded file) and nothing is ever written into the Dataset folder.
+Then, for each session that lacks a current entry: it measures its video delay (`calibration.json`; delays set by
+hand are kept), finds the frames the game ignores (`controllable.json`),
+records its game settings and asks procon-rs's HUD reader
+(`gameplay-vision hud scan`, built in `../procon-rs/target/release/`, or
+`GAMEPLAY_VISION`) for the waves' countdown: a session with a wave is a job,
+one without is tagged `"practice": true` (with `"practice_source": "hud"`;
+a tag set by hand is kept and compared), then refits the camera turn map of
+every game-settings group that gained a session (each session's aiming
+samples are cached in `.cache/turn/`). Sessions that went through every step
+get `"refreshed"` in `sessions.json`, which is what "new" means next time.
+Then `splits.json`: while there are fewer than 8 job sessions, the `time`
+split (old segments keep their ranges); from 8 on, whole sessions are held
+out, about 20% of the job sessions (every fifth in start order; practice
+sessions always train), and a session's part never changes once assigned.
+The file gets a `version` that grows whenever the ranges change. `--train`
+trains with v2's recipe for as many steps as the data asks (12 passes over
+the training frames, at least 2000 steps, at most 12000, early stopping;
+`--steps` overrides), labels every session with the new run and, where not
+yet done, with the baseline (`--baseline v2`), and writes `out/<run>/eval.md`
+and `eval.json`: validation scores per signal over controllable frames for
+the constant prediction, the baseline and the run, and the run's per session.
+GPU work is one job at a time: it refuses to start while the studio records
+(a session without `stopped_at_unix_ms`) or another process holds 1 GiB or
+more of the GPU, and runs with `nice` and 4 decoding workers. Every step is
+idempotent and logged to the console and `refresh.log`; `--runs-dir` and
+`--out-dir` move the checkpoints and predictions (for a test run).
+
 **Splits.** `--mode session` holds out whole sessions, so validation measures
 labelling a recording the model has never seen; it needs more sessions than
 today's six, two of which hold 85% of the frames. The default, `--mode time`,
@@ -158,9 +205,11 @@ entry count as controllable throughout.
 job. They tie actions to the view, so the IDM trains on them (only the lobby
 menus are masked), but they are not the game a world model or a policy
 should learn. `sessions.json` at the repository root tags them
-`"practice": true`; code for those models leaves them out with
-`agentzero.data.session.practice_sessions()`. The same file holds each
-session's camera turn fit (below).
+`"practice": true` (by hand for these four; `agentzero-refresh` tags new
+sessions from the HUD's wave countdown); code for those models leaves them
+out with `agentzero.data.session.practice_sessions()`. The same file holds
+each session's game settings, the waves the HUD reader found and its camera
+turn fit (below).
 
 **Gyro roll.** Splatoon 3 ignores the controller's roll: the gyro only moves
 the crosshair in 2D (pitch and yaw). Nothing on screen shows roll, so v2
@@ -339,6 +388,40 @@ turn head, and implied by the gyro and stick predictions), all over controllable
 reports (`--all-frames` counts the others too; `--json` saves them). Keep each run's
 predictions in `out/<run>/` next to a short `README.txt` (checkpoint, steps,
 held-out frames, scores).
+
+## Salmon Run detector
+
+`src/agentzero/detect/` trains an object detector on the frames labeled in
+the studio's Inkspector (`Annotations/<session>/<segment
+stem>.objects.jsonl`, boxes as fractions of the frame, classes from
+`classes.json`; only frames a person labeled count, and only their boxes:
+prelabels still marked `by: model` are neither truth nor background until
+accepted). The model is D-FINE-S (`ustc-community/dfine-small-obj2coco`,
+Apache-2.0, 10M parameters) from transformers, pretrained on Objects365 and
+COCO, with a new head for our classes; training augments with mosaic,
+colour, zoom-out, IoU crops and flips at 640 px, keeps an EMA of the
+weights and saves the epoch with the best mAP50 on held-out frames (whole
+sessions once four are labeled, else the last fifth of each segment's
+labeled frames). The labeled frames are cached as PNG under
+`~/.cache/agentzero/detect`.
+
+```bash
+uv run agentzero-detect status                       # frames and boxes per class, progress to 200
+nice -n 10 uv run agentzero-detect train --out runs/detect [--epochs 60]
+uv run agentzero-detect eval --checkpoint runs/detect/best   # AP50 / AP per class
+uv run agentzero-detect predict $D/2026-09-25_13-06-16/video-01.mkv --start 0 --count 300 --step 10
+uv run agentzero-detect-serve --port 7341 --checkpoint runs/detect/best
+```
+
+`predict` writes prelabels (`by: model` with a score) to
+`out/detect/<session>/<stem>.objects.jsonl`, merged by the studio's rule
+(frames a person labeled are never touched), so `--out` may point at the
+annotations file itself. `agentzero-detect-serve` is the detector as a local
+HTTP service for the studio's Vision app, like `agentzero-track-serve` for
+Follow: `GET /health`, `POST /detect` (`{"video", "start", "count", "step",
+"min_score"}`, JSON lines per frame) and `POST /detect/image` (one JPEG or
+PNG). Training and evaluation run at `nice` 10 and refuse to start while a
+session is being recorded.
 
 ## Data
 

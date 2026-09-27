@@ -715,8 +715,8 @@ def update_calibration(
     return cache
 
 
-def print_result(name: str, entry: dict) -> None:
-    """One line per session: the applied delay and both own estimates."""
+def result_line(name: str, entry: dict) -> str:
+    """One line about a session: the applied delay and both own estimates."""
     own = entry.get("computed", entry)
 
     def delay(e: dict) -> str:
@@ -726,12 +726,16 @@ def print_result(name: str, entry: dict) -> None:
 
     applied = entry.get("setup", entry).get("video_delay_ms")
     applied = "—" if applied is None else f"{applied:.0f} ms"
-    print(
+    return (
         f"{name}  {applied:>7} ({entry.get('source') or 'unknown'})  "
         f"aiming {delay(own.get('aiming', {}))} ({own.get('aiming', {}).get('aiming_s')} s)  "
-        f"events {delay(own.get('events', {}))} ({own.get('events', {}).get('events')} presses)",
-        flush=True,
+        f"events {delay(own.get('events', {}))} ({own.get('events', {}).get('events')} presses)"
     )
+
+
+def print_result(name: str, entry: dict) -> None:
+    """Print :func:`result_line`."""
+    print(result_line(name, entry), flush=True)
 
 
 if __name__ == "__main__":
