@@ -594,16 +594,17 @@ def test_latest_frame_reads_whole_frames():
     assert index == 2 and [i for _, _, i in seen] == sorted({i for _, _, i in seen})
 
 
-def shared_frames(slots: int, frames: dict[int, int]) -> int:
-    """A memfd laid out as the studio's shared frames, frame ``n`` (filled
-    with the byte ``n``) in slot ``n % slots`` for each ``n`` of
-    ``frames``, whose value is the number the slot's header gives."""
-    size = play.HEIGHT * play.WIDTH * 3
+def shared_frames(slots: int, frames: dict[int, int], width=64, height=36) -> int:
+    """A memfd laid out as the studio's shared frames, frame ``n`` (YUYV of
+    ``width`` x ``height``, every byte ``n``) in slot ``n % slots`` for each
+    ``n`` of ``frames``, whose value is the number the slot's header
+    gives."""
+    size = width * height * 2
     stride = -(-size // 4096) * 4096
     fd = os.memfd_create("frames")
     os.ftruncate(fd, 4096 + slots * stride)
     header = play.SHARED_HEADER.pack(
-        play.SHARED_MAGIC, 1, slots, play.WIDTH, play.HEIGHT, size, stride, 4096
+        play.SHARED_MAGIC, 2, slots, play.YUYV, 0, stride, 4096
     )
     os.pwrite(fd, header, 0)
     for number, recorded in frames.items():
@@ -613,6 +614,10 @@ def shared_frames(slots: int, frames: dict[int, int]) -> int:
     return fd
 
 
+def notice(number: int, slot: int, published: int, width=64, height=36) -> bytes:
+    return play.NOTICE.pack(number, slot, 10, published, width, height)
+
+
 def test_shared_frames_take_the_newest():
     """The studio's frames in shared memory: of the notices that came while
     the model was busy, the newest; a slot overwritten meanwhile is
@@ -620,27 +625,69 @@ def test_shared_frames_take_the_newest():
     fd = shared_frames(4, {n: n for n in range(3, 7)})
     notices_out, notices_in = os.pipe()
     for number in range(3, 7):
-        os.write(notices_in, play.NOTICE.pack(number, number % 4, 10, 20 + number))
+        os.write(notices_in, notice(number, number % 4, 20 + number))
     frames = play.SharedFrames(fd, notices_out)
     frame, arrived, index = next(iter(frames))
     assert index == 6 and frames.read == 4 and frames.skipped == 3
-    assert frame.shape == (3, play.HEIGHT, play.WIDTH) and frame.dtype == torch.uint8
-    assert int(frame[0, 0, 0]) == int(frame[2, -1, -1]) == 6
+    assert frame.shape == (36, 128) and frame.dtype == torch.uint8
+    assert int(frame[0, 0]) == int(frame[-1, -1]) == 6
     assert arrived == pytest.approx(26e-9)  # published, on the monotonic clock
+    rgb = frames.place(frame)
+    assert rgb.shape == (3, play.HEIGHT, play.WIDTH) and rgb.dtype == torch.uint8
     # Frame 7's slot already holds frame 11: skipped, and the notices end
     os.pwrite(fd, struct.pack("<Q", 11), play.SLOT_SEQ_AT + 8 * 3)
-    os.write(notices_in, play.NOTICE.pack(7, 3, 30, 40))
+    os.write(notices_in, notice(7, 3, 40))
     os.close(notices_in)
     assert list(frames) == [] and frames.read == 5 and frames.skipped == 4
-    assert frames.take(6, 2) is not None and frames.take(5, 2) is None
+    assert frames.take(6, 2, 64, 36) is not None and frames.take(5, 2, 64, 36) is None
+    # A frame larger than a slot is never read
+    assert frames.take(6, 2, 1920, 1080) is None
     frames.close()
     os.close(fd)
     os.close(notices_out)
 
 
-def test_shared_frames_refuse_another_size():
+def test_shared_frames_refuse_another_layout():
     fd = shared_frames(2, {})
-    os.pwrite(fd, struct.pack("<II", 320, 180), 16)
-    with pytest.raises(ValueError, match="320x180"):
+    os.pwrite(fd, struct.pack("<I", 1), 8)  # version 1: RGB frames of one size
+    with pytest.raises(ValueError, match="YUYV frames of version 2"):
         play.SharedFrames(fd, 0)
     os.close(fd)
+
+
+def yuyv(width: int, height: int, y, u, v) -> torch.Tensor:
+    """A YUYV frame whose planes are ``y`` (``[H, W]``), ``u`` and ``v``
+    (``[H, W / 2]``), numbers or tensors."""
+    planes = [
+        torch.as_tensor(p, dtype=torch.uint8).expand(height, w)
+        for p, w in ((y, width), (u, width // 2), (v, width // 2))
+    ]
+    frame = torch.empty(height, width // 2, 4, dtype=torch.uint8)
+    frame[..., 0], frame[..., 2] = planes[0][:, 0::2], planes[0][:, 1::2]
+    frame[..., 1], frame[..., 3] = planes[1], planes[2]
+    return frame.view(height, width * 2)
+
+
+def test_yuyv_to_rgb_as_training_saw_frames():
+    """BT.601 limited range, chroma to 4:2:0, scaled to the policy's size."""
+    for (y, u, v), rgb in [
+        ((126, 128, 128), (128, 128, 128)),  # grey
+        ((81, 90, 240), (255, 0, 0)),  # red
+        ((145, 54, 34), (0, 255, 0)),  # green
+        ((41, 240, 110), (0, 0, 255)),  # blue
+        ((16, 128, 128), (0, 0, 0)),
+        ((235, 128, 128), (255, 255, 255)),
+    ]:
+        out = play.yuyv_to_rgb(yuyv(1280, 720, y, u, v))
+        assert out.shape == (3, play.HEIGHT, play.WIDTH) and out.dtype == torch.uint8
+        got = out.int().flatten(1)
+        assert (got.min(1).values == got.max(1).values).all()  # flat stays flat
+        assert (got[:, 0] - torch.tensor(rgb)).abs().max() <= 2, (y, u, v, got[:, 0])
+    # Chroma rows alternating around grey average to grey (4:2:0)
+    rows = torch.tensor([100, 156]).repeat(360)[:, None]
+    grey = play.yuyv_to_rgb(yuyv(1280, 720, 126, rows, rows))
+    assert (grey.int() - 128).abs().max() <= 1
+    # A ramp down the rows stays a ramp, scaled 3:1 from 1080p
+    ramp = torch.linspace(16, 235, 1080).round()[:, None]
+    out = play.yuyv_to_rgb(yuyv(1920, 1080, ramp, 128, 128))[0, :, 320].int()
+    assert (out.diff() >= 0).all() and out[0] <= 2 and out[-1] >= 253

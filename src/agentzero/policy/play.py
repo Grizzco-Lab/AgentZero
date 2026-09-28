@@ -8,12 +8,14 @@ send; send them to the Switch only when told twice.
   ``--realtime`` paces it at 30 fps as if it were live, skipping a frame
   when the next one is due already (as a live source does).
 - ``--shared-frames``: the studio's live capture (procon-rs, its
-  Predictor's online mode), which holds the capture card: its grabber
-  already scales frames to 640 x 360 RGB (bilinear, as training's decoder
-  does) at 30 fps, and the studio writes each into shared memory (a memfd
-  it passes as file descriptor 3: a header, then a ring of slots) with a
-  notice on stdin (:class:`SharedFrames`). No ffmpeg, no pipe of pictures
-  and no thread here: the newest notice names the frame to take.
+  Predictor's online mode), which holds the capture card: 30 frames a second
+  as the card delivers them (YUYV, 1080p or 720p), which the studio writes
+  into shared memory (a memfd it passes as file descriptor 3: a header, then
+  a ring of slots) with a notice on stdin (:class:`SharedFrames`). No
+  ffmpeg, no pipe of pictures and no thread here: the newest notice names
+  the frame to take, which goes onto the model's device as it is (through
+  pinned memory on a GPU) and is scaled there to 640 x 360 RGB
+  (:func:`yuyv_to_rgb`, as training's frames were).
 - ``--capture "FFMPEG INPUT"``: anything ffmpeg can open, e.g. ``"-f v4l2
   -i /dev/video0"`` for the capture card (only while the studio does not
   hold it: choose no input there) or ``"-re -i game.mkv"`` to replay a file
@@ -115,6 +117,7 @@ from urllib.parse import urlparse
 
 import numpy as np
 import torch
+from torch.nn import functional as F
 
 from agentzero.data.controllable import controllable_mask
 from agentzero.data.controller import BUTTON_NAMES
@@ -275,53 +278,89 @@ SHARED_MAGIC = b"PCFRAME1"
 """The first bytes of the studio's shared frames (procon-rs
 ``src/predictor/online.rs``, ``SharedFrames``), whose layout follows."""
 
-SHARED_HEADER = struct.Struct("<8sIIIIQQQ")
-"""The shared memory's header: magic, version, slots, width, height, bytes
-of a frame, bytes from one slot to the next, where slot 0 starts."""
+SHARED_HEADER = struct.Struct("<8sIIIIQQ")
+"""The shared memory's header: magic, version, slots, the frames' fourcc,
+0, bytes from one slot to the next, where slot 0 starts."""
 
-SHARED_VERSION = 1
+SHARED_VERSION = 2
 """The layout this reader knows."""
+
+YUYV = int.from_bytes(b"YUYV", "little")
+"""The frames' fourcc (``V4L2_PIX_FMT_YUYV``): 4:2:2, bytes Y0 U Y1 V."""
 
 SLOT_SEQ_AT = 64
 """Where the slots' numbers start in the header: slot ``i``'s is the ``u64``
 at ``64 + 8 * i``, the number of the frame it holds, all ones while the
 studio writes it."""
 
-NOTICE = struct.Struct("<QQQQ")
+NOTICE = struct.Struct("<QQQQII")
 """A frame's notice on stdin, as the studio writes it once the frame is in
 its slot: the frame's number, its slot, when it was captured and when it
-was published (``CLOCK_MONOTONIC``, ns)."""
+was published (``CLOCK_MONOTONIC``, ns), its width and height."""
+
+
+def yuyv_to_rgb(
+    frame: torch.Tensor, size: tuple[int, int] = (HEIGHT, WIDTH)
+) -> torch.Tensor:
+    """A YUYV frame (uint8 ``[H, 2W]``, on any device) as uint8 RGB ``[3,
+    *size]`` on that device, made as training's frames were made from the
+    recordings: chroma averaged down pairs of rows to 4:2:0 (the
+    recordings' own), each plane scaled with the anti-aliased bilinear
+    filter (swscale's ``bilinear``, which torchcodec's ``Resize`` uses; the
+    scaled planes match swscale's within 0.04 levels on average), then
+    BT.601 limited range to full-range RGB (swscale's choice for untagged
+    video). On real frames it comes within 1.6 levels on average of
+    torchcodec's own frame of a recording."""
+    height, width = frame.shape[0], frame.shape[1] // 2
+    yuyv = frame.view(height, width // 2, 4).float()
+    y = yuyv[..., 0::2].reshape(1, 1, height, width)
+    uv = yuyv[..., 1::2].permute(2, 0, 1)
+    uv = ((uv[:, 0::2] + uv[:, 1::2]) / 2)[None]
+    y = F.interpolate(y, size, mode="bilinear", antialias=True, align_corners=False)
+    uv = F.interpolate(uv, size, mode="bilinear", antialias=True, align_corners=False)
+    y = (y[0, 0] - 16) * (255 / 219)
+    u = (uv[0, 0] - 128) * (255 / 224)
+    v = (uv[0, 1] - 128) * (255 / 224)
+    rgb = torch.stack([y + 1.402 * v, y - 0.344136 * u - 0.714136 * v, y + 1.772 * u])
+    return rgb.round_().clamp_(0, 255).to(torch.uint8)
 
 
 class SharedFrames:
     """The studio's frames from shared memory (see the module docs): the
-    memfd at ``fd`` holds a header and a ring of slots of 640 x 360 RGB,
-    and ``notices`` (stdin) gets a :data:`NOTICE` per frame written. Each
-    time the model is free, the newest notice names the frame to take; the
-    others are skipped (and counted). A frame is copied out of its slot and
-    checked against the slot's number afterwards, so one the studio began
-    to overwrite meanwhile is skipped too. Frames are numbered as the studio
-    numbers them, and ``arrived`` is when the studio published each, on the
-    same clock as ``time.monotonic``."""
+    memfd at ``fd`` holds a header and a ring of slots of YUYV frames, and
+    ``notices`` (stdin) gets a :data:`NOTICE` per frame written. Each time
+    the model is free, the newest notice names the frame to take; the
+    others are skipped (and counted). A frame is copied out of its slot
+    (into pinned memory for a GPU ``device``) and checked against the
+    slot's number afterwards, so one the studio began to overwrite
+    meanwhile is skipped too; :meth:`place` puts it on the model's device
+    as RGB. Frames are numbered as the studio numbers them, and ``arrived``
+    is when the studio published each, on the same clock as
+    ``time.monotonic``."""
 
-    def __init__(self, fd: int = 3, notices: int = 0):
+    def __init__(self, fd: int = 3, notices: int = 0, device=None):
         self.memory = mmap.mmap(fd, os.fstat(fd).st_size, prot=mmap.PROT_READ)
-        header = SHARED_HEADER.unpack_from(self.memory)
-        magic, version, slots, width, height, frame_bytes, slot_bytes, offset = header
-        if magic != SHARED_MAGIC or version != SHARED_VERSION:
-            raise ValueError(f"fd {fd} holds no shared frames of version 1")
-        if (height, width) != (HEIGHT, WIDTH) or frame_bytes != HEIGHT * WIDTH * 3:
+        magic, version, slots, fourcc, _, slot_bytes, offset = (
+            SHARED_HEADER.unpack_from(self.memory)
+        )
+        if (magic, version, fourcc) != (SHARED_MAGIC, SHARED_VERSION, YUYV):
             raise ValueError(
-                f"shared frames are {width}x{height}; the policy takes {WIDTH}x{HEIGHT} RGB"
+                f"fd {fd} holds no shared YUYV frames of version {SHARED_VERSION}"
             )
         self.slots, self.slot_bytes, self.offset = slots, slot_bytes, offset
-        self.frame_bytes = frame_bytes
+        self.device = torch.device("cpu" if device is None else device)
+        # A GPU takes a frame through pinned memory, one copy out of its slot
+        self.pinned = (
+            torch.empty(slot_bytes, dtype=torch.uint8, pin_memory=True)
+            if self.device.type == "cuda"
+            else None
+        )
         self.notices = notices
         self.pending = b""
         self.read = 0
         self.skipped = 0
 
-    def _newest(self) -> tuple[int, int, int, int] | None:
+    def _newest(self) -> tuple[int, ...] | None:
         """Wait for a notice, then take every other one that came meanwhile:
         the newest, or None once the studio closed the notices."""
         while True:
@@ -344,21 +383,44 @@ class SharedFrames:
     def _slot_number(self, slot: int) -> int:
         return struct.unpack_from("<Q", self.memory, SLOT_SEQ_AT + 8 * slot)[0]
 
-    def take(self, number: int, slot: int) -> torch.Tensor | None:
-        """Frame ``number`` out of ``slot`` as uint8 ``[3, H, W]``, or None
-        when the slot holds another frame by the end of the copy."""
-        if slot >= self.slots or self._slot_number(slot) != number:
+    def take(
+        self, number: int, slot: int, width: int, height: int
+    ) -> torch.Tensor | None:
+        """Frame ``number`` (``width`` x ``height`` YUYV) out of ``slot`` as
+        uint8 ``[height, 2 * width]``, or None when the slot holds another
+        frame by the end of the copy."""
+        size = width * height * 2
+        if (
+            slot >= self.slots
+            or size > self.slot_bytes
+            or self._slot_number(slot) != number
+        ):
             return None
         start = self.offset + slot * self.slot_bytes
-        pixels = np.frombuffer(self.memory, np.uint8, self.frame_bytes, start).copy()
+        pixels = np.frombuffer(self.memory, np.uint8, size, start)
+        if self.pinned is not None:
+            frame = self.pinned[:size]
+            np.copyto(frame.numpy(), pixels)
+        else:
+            frame = torch.from_numpy(pixels.copy())
         if self._slot_number(slot) != number:
             return None
-        return torch.from_numpy(pixels).view(HEIGHT, WIDTH, 3).permute(2, 0, 1)
+        return frame.view(height, width * 2)
+
+    def place(self, frame: torch.Tensor) -> torch.Tensor:
+        """A frame of this source on the model's device, uint8 RGB ``[3,
+        HEIGHT, WIDTH]``: onto a GPU as it is, then scaled there. Waits for
+        the GPU, so that the time taken is the upload's and the scaling's
+        (and the pinned memory is free for the next frame)."""
+        frame = yuyv_to_rgb(frame.to(self.device, non_blocking=True))
+        if self.device.type == "cuda":
+            torch.cuda.synchronize(self.device)
+        return frame
 
     def __iter__(self) -> Iterator[tuple[torch.Tensor, float, int]]:
         while (notice := self._newest()) is not None:
-            number, slot, _, published_ns = notice
-            frame = self.take(number, slot)
+            number, slot, _, published_ns, width, height = notice
+            frame = self.take(number, slot, width, height)
             if frame is None:
                 self.skipped += 1
                 continue
@@ -635,6 +697,8 @@ def run(
     lead = model.config.lead
     buttons = button_latch(model)
     stream = Stream(model)
+    # A source may put its frames on the device itself (converting them)
+    place = getattr(frames, "place", None)
     model_ms, age_ms, actions = [], [], []
     began = time.monotonic()
     # Monotonic times as Unix ms, the clock the studio reads
@@ -642,7 +706,7 @@ def run(
     last_report = began
     for count, (frame, arrived, index) in enumerate(frames):
         tick = time.monotonic()
-        frame = frame.to(device, non_blocking=True)
+        frame = place(frame) if place else frame.to(device, non_blocking=True)
         placed = time.monotonic()
         with torch.autocast(device.type, torch.bfloat16):
             outputs = stream.step(frame)
@@ -766,7 +830,7 @@ def main() -> None:
     if args.video is not None:
         frames = VideoFrames(args.video, args.start_s, args.end_s, args.realtime)
     elif args.shared_frames:
-        frames = SharedFrames()
+        frames = SharedFrames(device=device)
     else:
         if args.capture is not None:
             process = ffmpeg_decoder(shlex.split(args.capture))

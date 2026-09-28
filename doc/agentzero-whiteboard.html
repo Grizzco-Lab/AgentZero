@@ -2470,14 +2470,25 @@
               </tr>
               <tr>
                 <td>
-                  … or from the studio (<code>--shared-frames</code>: its
-                  grabber scales, shared memory, the newest frame taken)
+                  … or from the studio (<code>--shared-frames</code>: its own
+                  V4L2 reader, shared memory, the newest frame taken)
                 </td>
-                <td class="num">2.2 ms (p99 5.0)</td>
+                <td class="num">17.8 ms (p99 24.9)</td>
                 <td>
-                  measured: a file played as live, from ffmpeg's decode to the
-                  policy taking the frame; the card's USB transfer and V4L2 read
-                  come on top
+                  measured on the Elgato at 1080p60 from the card's timestamp to
+                  the policy taking the frame; 16.6 of it the card's transfer of
+                  a frame over one frame period (720p60 the same, 720p120 8.3)
+                </td>
+              </tr>
+              <tr>
+                <td>
+                  Its YUYV frame onto the GPU and scaled to 360p RGB
+                  (<code>yuyv_to_rgb</code>)
+                </td>
+                <td class="num">0.3 + ≤2.7 ms</td>
+                <td>
+                  measured: the pinned upload, then the scaling on a GPU another
+                  job kept at 100% (about 15 small kernels; less on an idle GPU)
                 </td>
               </tr>
               <tr>
@@ -2560,11 +2571,11 @@
           studio has no input selected, since V4L2 is exclusive, or a file with
           <code>-re</code> to simulate live) and <code>--preview</code> (the
           studio's live preview over its WebSocket; set it to 30 fps and at
-          least 360p), and <code>--shared-frames</code> (the studio's own: its
-          grabber's 640 x 360 frames in shared memory, taken newest first; how
-          the studio's Predictor runs it). <code>--record</code> writes a
-          <code>.jsonl</code> the studio's Replay panel plays; every run ends
-          with what it would have pressed.
+          least 360p), and <code>--shared-frames</code> (the studio's own: the
+          capture card's YUYV frames in shared memory, the newest taken and
+          scaled on the GPU; how the studio's Predictor runs it).
+          <code>--record</code> writes a <code>.jsonl</code> the studio's Replay
+          panel plays; every run ends with what it would have pressed.
         </p>
       </section>
 
