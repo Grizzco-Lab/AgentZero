@@ -29,6 +29,7 @@ import argparse
 import fcntl
 import os
 import subprocess
+import textwrap
 import threading
 from collections import Counter
 from contextlib import ExitStack, contextmanager
@@ -271,7 +272,7 @@ def clip(corpus: Corpus, job: dict, out: Path, before_s: float = 16.0) -> None:
     note = out.with_suffix(".txt")
     note.write_text(
         f"{job['id']} job {job['job']} at {clock(end)}: {verdict} "
-        f"(score {job['dive_score']:.2f})\n{job['dive_reason']}"
+        f"(score {job['dive_score']:.2f})\n{textwrap.fill(job['dive_reason'], 58)}"
     )
     text = f"textfile={note}:x=10:y=h-th-10:fontsize=18:fontcolor=white:box=1:boxcolor=black@0.6"
     subprocess.run(
