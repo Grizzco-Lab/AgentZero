@@ -7,6 +7,7 @@ import socket
 import struct
 import subprocess
 import sys
+import time
 
 import numpy as np
 import pytest
@@ -371,6 +372,53 @@ def test_press_counts():
     assert not presses[2:].any() and not held[2:].any()
 
 
+def test_json_lines_for_the_studio():
+    """``--json``: a label per frame, for the frame ``lead`` after the one
+    seen, with what would be sent and when."""
+    model = tiny_policy()
+    lead = model.config.lead
+    frames = [
+        (frame, time.monotonic(), 10 + 2 * i)
+        for i, frame in enumerate(random_frames(1, 4)[0])
+    ]
+    events, log = io.StringIO(), io.StringIO()
+    result = play.run(model, frames, events=events, log=log, paced=True)
+    rows = [json.loads(line) for line in events.getvalue().splitlines()]
+    assert len(rows) == len(result["actions"]) == 4
+    for (_, _, index), row in zip(frames, rows):
+        assert row["event"] == "action" and row["valid"] is True
+        assert row["seen"] == index and row["frame"] == index + lead
+        assert set(row["send"]) <= REPLAY_KEYS
+        assert len(row["left_stick"]) == 2 and len(row["gyro_deg"]) == 3
+        assert "camera_turn" in row and isinstance(row["button_probs"], dict)
+        # Unix times, the studio's clock
+        assert abs(row["ready_ms"] / 1000 - time.time()) < 60
+        assert row["arrived_ms"] <= row["ready_ms"] and row["model_ms"] >= 0
+    assert len(result["age_ms"]) == 4
+
+
+def test_video_frames_paced_as_if_live(counting_video, monkeypatch):
+    path, _ = counting_video
+    # The tiny test video stands for a 640 x 360 one
+    monkeypatch.setattr(play, "HEIGHT", 64)
+    monkeypatch.setattr(play, "WIDTH", 96)
+    fast = play.VideoFrames(path, 0.0, 1.0, realtime=False)
+    frames = list(fast)
+    assert [i for _, _, i in frames] == list(range(30)) and fast.skipped == 0
+    # In order: frame i is a little brighter than frame i - 1
+    levels = [f.float().mean().item() for f, _, _ in frames]
+    assert levels == sorted(levels) and levels[-1] > levels[0]
+    paced = play.VideoFrames(path, 0.0, 1.0, realtime=True)
+    seen, began = [], time.monotonic()
+    for frame, due, index in paced:
+        seen.append(index)
+        if index == 5:  # a slow step: the frames due meanwhile are skipped
+            time.sleep(0.2)
+    assert time.monotonic() - began > 0.9  # paced at 30 fps
+    assert paced.read == 30 and len(seen) + paced.skipped == 30
+    assert 4 <= paced.skipped <= 8 and seen == sorted(seen) and seen[-1] == 29
+
+
 def test_latest_frame_reads_whole_frames():
     """ffmpeg's frames arrive through an unbuffered pipe in pieces."""
     size = play.HEIGHT * play.WIDTH * 3
@@ -387,5 +435,7 @@ def test_latest_frame_reads_whole_frames():
     seen = list(frames)
     process.wait()
     assert frames.read == 3 and len(seen) + frames.skipped == 3
-    frame, _ = seen[-1]
+    frame, _, index = seen[-1]
     assert frame.shape == (3, play.HEIGHT, play.WIDTH) and frame.dtype == torch.uint8
+    # Numbered in the stream, skipped frames included
+    assert index == 2 and [i for _, _, i in seen] == sorted({i for _, _, i in seen})

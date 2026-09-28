@@ -4,19 +4,25 @@ send; send them to the Switch only when told twice.
 **Sources** (one of):
 
 - ``--video FILE``: any video, sampled at 30 fps from ``--start-s`` to
-  ``--end-s`` (as ``agentzero-predict`` does), as fast as the model goes
-  (``--realtime`` paces it at 30 fps).
+  ``--end-s`` (as ``agentzero-predict`` does), as fast as the model goes;
+  ``--realtime`` paces it at 30 fps as if it were live, skipping a frame
+  when the next one is due already (as a live source does).
 - ``--capture "FFMPEG INPUT"``: anything ffmpeg can open, e.g. ``"-f v4l2
   -i /dev/video0"`` for the capture card (only while the studio does not
   hold it: choose no input there) or ``"-re -i game.mkv"`` to replay a file
-  as if live. Frames are scaled to 640 x 360 by ffmpeg.
+  as if live. Frames are scaled to 640 x 360 by ffmpeg. ffmpeg shares this
+  command's stdin, so ``"-f rawvideo -pix_fmt yuv420p -video_size
+  1920x1080 -framerate 30 -i pipe:0"`` reads raw frames piped in: the
+  studio's Predictor hands over its captured frames this way, since the
+  capture card opens only once.
 - ``--preview ws://HOST:PORT/ws``: the studio's live preview (the
   fragmented MP4 its dashboard plays), decoded by ffmpeg. Set the preview
   to 30 fps and at least 360p in the studio.
 
 A live source keeps only the newest frame: when the model falls behind,
 frames are skipped (and counted) rather than queued, so the action always
-answers the latest picture.
+answers the latest picture. Every frame keeps its number in the source
+(``seen`` below), skipped ones included.
 
 **Each frame** goes through the policy's :class:`~agentzero.policy.model.Stream`
 (the per-frame parts once, then the causal transformer over the last 64
@@ -29,10 +35,31 @@ apply ``lead`` frames after the frame (see :mod:`agentzero.policy.actions`).
 **Output.** A summary line per second (``--print`` prints every action),
 ``--record FILE`` writes the actions as a ``.jsonl`` with ``t_ms`` that
 the studio's Replay panel plays, and ``--timings FILE`` one JSON line per
-frame with the time spent in the model and, for live sources, the frame's
-age when its action was ready. At the end, the model's time per frame
-(median, 95th percentile, max) and what it would have pressed
+frame with the time spent in the model and, for live and paced sources, the
+frame's age when its action was ready. At the end, the model's time per
+frame (median, 95th percentile, max) and what it would have pressed
 (:func:`press_summary`).
+
+``--json`` makes stdout a stream of JSON lines for a program to follow
+(the studio's Predictor; everything else goes to stderr), each with an
+``event``:
+
+- ``start``, once the model is loaded and the source open: ``checkpoint``,
+  ``device``, ``lead`` and ``context`` (frames), ``fps``, ``camera``,
+  ``live`` and ``target_ms``, how long after a frame's capture the input
+  its action stands for is due (``lead`` frames less the setup's video
+  delay, see :mod:`agentzero.policy.actions`).
+- ``action``, per frame: the prediction as a label of the labels format
+  (``frame``, ``valid``, ``buttons``, ``left_stick``, ``right_stick``,
+  ``gyro_deg``, ``button_probs``, ``camera_turn``) for ``frame`` = ``seen``
+  + ``lead``, the frame whose input it predicts; ``seen``, the number of
+  the frame it saw in the source (for a file, frame ``n`` is ``n / 30`` s
+  after ``--start-s``); ``send``, the replay line's fields it would send;
+  ``model_ms``; ``arrived_ms`` and ``ready_ms``, Unix times (ms) when the
+  frame was there (a paced file's frame: when it was due) and when its
+  action was ready; ``skipped``, frames skipped so far.
+- ``end``: ``frames`` predicted, ``read`` and ``skipped``, and the
+  ``model_ms`` and ``age_ms`` percentiles.
 
 **Sending** (``--send HOST:PORT``, the proxy's replay port, 7332): the
 policy's action replaces the controller's input while connected (``--mix``
@@ -56,6 +83,7 @@ import argparse
 import base64
 import json
 import os
+import queue
 import shlex
 import socket
 import struct
@@ -72,10 +100,17 @@ import torch
 
 from agentzero.data.controller import BUTTON_NAMES
 from agentzero.data.dataset import HEIGHT, WIDTH, open_video_file
-from agentzero.idm.actions import STICK_CENTER, decode_probabilities, probabilities
+from agentzero.idm.actions import (
+    STICK_CENTER,
+    decode_probabilities,
+    prediction_labels,
+    probabilities,
+)
 from agentzero.idm.predict import FPS, sample_times
 from agentzero.policy.actions import (
+    FRAME_MS,
     GYRO_DPS_PER_LSB,
+    VIDEO_DELAY_MS,
     camera_as_gyro,
     neutral_action,
     replay_action,
@@ -111,34 +146,66 @@ def send_refusal(args: argparse.Namespace) -> str | None:
 # ---------------------------------------------------------------- sources
 
 
-def video_frames(
-    path: Path, start_s: float, end_s: float | None, realtime: bool
-) -> Iterator[tuple[torch.Tensor, float]]:
+PREFETCH = 64
+"""Frames of a video file decoded ahead of the model (about 2 s)."""
+
+
+class VideoFrames:
     """Frames of a file at 30 fps as uint8 ``[3, H, W]``, each with the time
-    it became available (``time.monotonic``)."""
-    decoder = open_video_file(path, HEIGHT, WIDTH)
-    meta = decoder.metadata
-    times = sample_times(
-        meta.begin_stream_seconds, meta.end_stream_seconds, start_s, end_s
-    )
-    began = time.monotonic()
-    for first in range(0, len(times), 32):
-        chunk = decoder.get_frames_played_at(times[first : first + 32].tolist()).data
-        for i, frame in enumerate(chunk):
-            if realtime:
-                due = began + (first + i) / FPS
-                time.sleep(max(0.0, due - time.monotonic()))
-            yield frame, time.monotonic()
+    it became available (``time.monotonic``) and its number, frame 0 being
+    the one shown at ``start_s``. A thread decodes ahead, so decoding in
+    chunks never holds the frames up; ``realtime`` hands each frame out at
+    its time (1 / 30 s apart) and skips one whose next frame is due already,
+    as a live source keeps only the newest (``read`` and ``skipped`` count
+    them alike)."""
+
+    def __init__(self, path: Path, start_s: float, end_s: float | None, realtime: bool):
+        self.decoder = open_video_file(path, HEIGHT, WIDTH)
+        meta = self.decoder.metadata
+        self.times = sample_times(
+            meta.begin_stream_seconds, meta.end_stream_seconds, start_s, end_s
+        )
+        self.realtime = realtime
+        self.read = 0
+        self.skipped = 0
+
+    def _decode(self, frames: queue.Queue) -> None:
+        for first in range(0, len(self.times), 32):
+            chosen = self.times[first : first + 32].tolist()
+            chunk = self.decoder.get_frames_played_at(chosen).data
+            for i, frame in enumerate(chunk):
+                frames.put((first + i, frame))
+        frames.put(None)
+
+    def __iter__(self) -> Iterator[tuple[torch.Tensor, float, int]]:
+        frames: queue.Queue = queue.Queue(PREFETCH)
+        threading.Thread(target=self._decode, args=(frames,), daemon=True).start()
+        began = None
+        while (item := frames.get()) is not None:
+            index, frame = item
+            self.read += 1
+            if not self.realtime:
+                yield frame, time.monotonic(), index
+                continue
+            # The clock starts with the first frame, once decoding has begun
+            began = time.monotonic() - index / FPS if began is None else began
+            due = began + index / FPS
+            if time.monotonic() >= due + 1 / FPS:
+                self.skipped += 1
+                continue
+            time.sleep(max(0.0, due - time.monotonic()))
+            yield frame, due, index
 
 
 class LatestFrame:
     """Raw 640 x 360 RGB frames from an ffmpeg process's stdout, read on a
-    thread that keeps only the newest (see the module docs)."""
+    thread that keeps only the newest (see the module docs), each with the
+    time it arrived and its number in the stream."""
 
     def __init__(self, process: subprocess.Popen):
         self.process = process
         self.condition = threading.Condition()
-        self.frame: tuple[torch.Tensor, float] | None = None
+        self.frame: tuple[torch.Tensor, float, int] | None = None
         self.read = 0
         self.skipped = 0
         self.done = False
@@ -157,14 +224,14 @@ class LatestFrame:
             with self.condition:
                 if self.frame is not None:
                     self.skipped += 1
-                self.frame = (frame, time.monotonic())
+                self.frame = (frame, time.monotonic(), self.read)
                 self.read += 1
                 self.condition.notify()
         with self.condition:
             self.done = True
             self.condition.notify()
 
-    def __iter__(self) -> Iterator[tuple[torch.Tensor, float]]:
+    def __iter__(self) -> Iterator[tuple[torch.Tensor, float, int]]:
         while True:
             with self.condition:
                 while self.frame is None and not self.done:
@@ -361,9 +428,34 @@ def percentiles(values: list[float]) -> str:
     )
 
 
+def percentile_values(values: list[float]) -> dict[str, float] | None:
+    """``median``, ``p95`` and ``max`` of a list of milliseconds, for
+    ``--json``; None for an empty list."""
+    if not values:
+        return None
+    a = np.array(values)
+    return {
+        "median": round(float(np.median(a)), 2),
+        "p95": round(float(np.percentile(a, 95)), 2),
+        "max": round(float(a.max()), 2),
+    }
+
+
+def action_event(
+    decoded: dict[str, np.ndarray], action: dict, index: int, lead: int
+) -> dict:
+    """The ``action`` line of ``--json`` (see the module docs) without its
+    timings, for the frame numbered ``index`` in its source: the decoded
+    prediction as the label of frame ``index + lead``, the frame seen and
+    what would be sent."""
+    rows = {key: np.asarray(value)[None] for key, value in decoded.items()}
+    label = prediction_labels(rows, first_frame=index + lead)[0]
+    return {"event": "action", **label, "seen": index, "send": action}
+
+
 def run(
     model: Policy,
-    frames: Iterator,
+    frames,
     sender: Sender | None = None,
     record=None,
     timings=None,
@@ -371,24 +463,37 @@ def run(
     max_seconds: float | None = None,
     live: bool = False,
     camera: str = "gyro",
+    paced: bool | None = None,
+    events=None,
+    log=None,
 ) -> dict[str, list[float]]:
     """Feed frames through the policy and send, print or record each
-    action. ``camera`` ``gyro`` sends the predicted camera turn as gyro
-    alone (:func:`~agentzero.policy.actions.camera_as_gyro`; the
-    predicted gyro and stick when the policy has no turn head or fit),
-    ``components`` the predicted gyro and right stick as they are. Returns
-    the model's time per frame and, for live sources, each frame's age when
-    its action was ready (ms), and the ``actions``."""
+    action. ``frames`` yields ``(frame, arrived, index)``: the frame, when
+    it became available (``time.monotonic``) and its number in the source;
+    it may count ``skipped`` frames. ``camera`` ``gyro`` sends the
+    predicted camera turn as gyro alone
+    (:func:`~agentzero.policy.actions.camera_as_gyro`; the predicted gyro
+    and stick when the policy has no turn head or fit), ``components`` the
+    predicted gyro and right stick as they are. ``events``, a text stream,
+    gets each frame's ``action`` line (``--json``), ``log`` the lines for
+    people (stdout by default). Returns the model's time per frame and, for
+    live and ``paced`` sources (live ones by default), each frame's age
+    when its action was ready (ms), and the ``actions``."""
+    paced = live if paced is None else paced
+    log = sys.stdout if log is None else log
     device = next(model.parameters()).device
     thresholds = model.button_thresholds.cpu().numpy()
     bias = model.gyro_bias.cpu().numpy()
     coef = model.turn_coef.cpu().numpy()
     as_gyro = camera == "gyro" and model.config.turn and not np.isnan(coef).any()
+    lead = model.config.lead
     stream = Stream(model)
     model_ms, age_ms, actions = [], [], []
     began = time.monotonic()
+    # Monotonic times as Unix ms, the clock the studio reads
+    unix = time.time() - began
     last_report = began
-    for count, (frame, arrived) in enumerate(frames):
+    for count, (frame, arrived, index) in enumerate(frames):
         tick = time.monotonic()
         with torch.autocast(device.type, torch.bfloat16):
             outputs = stream.step(frame.to(device, non_blocking=True))
@@ -401,31 +506,41 @@ def run(
         actions.append(action)
         ready = time.monotonic()
         model_ms.append((ready - tick) * 1000)
-        if live:
+        if paced:
             age_ms.append((ready - arrived) * 1000)
         if sender is not None:
             sender.send(action)
+        if events is not None:
+            row = action_event(decoded, action, index, lead) | {
+                "model_ms": round(model_ms[-1], 2),
+                "arrived_ms": round((arrived + unix) * 1000, 2),
+                "ready_ms": round((ready + unix) * 1000, 2),
+                "skipped": getattr(frames, "skipped", 0),
+            }
+            events.write(json.dumps(row, separators=(",", ":")) + "\n")
+            events.flush()
         # A file's frames are 1/30 s apart; a live source's when they came
-        t_ms = round((arrived - began) * 1000 if live else count * 1000 / FPS)
+        t_ms = round((arrived - began) * 1000 if live else index * 1000 / FPS)
         if record is not None:
             record.write(replay_line(action, t_ms) + "\n")
         if timings is not None:
-            row = {"frame": count, "model_ms": round(model_ms[-1], 2)}
-            if live:
+            row = {"frame": index, "model_ms": round(model_ms[-1], 2)}
+            if paced:
                 row["age_ms"] = round(age_ms[-1], 2)
             timings.write(json.dumps(row) + "\n")
         if print_actions:
-            print(replay_line(action, t_ms), flush=True)
+            print(replay_line(action, t_ms), file=log, flush=True)
         if ready - last_report >= 1.0 and not print_actions:
             last_report = ready
             print(
                 f"{count + 1} frames  model {model_ms[-1]:.1f} ms"
-                + (f"  age {age_ms[-1]:.1f} ms" if live else "")
+                + (f"  age {age_ms[-1]:.1f} ms" if paced else "")
                 + f"  {replay_line(action)}",
+                file=log,
                 flush=True,
             )
         if max_seconds is not None and ready - began > max_seconds:
-            print(f"stopping after {max_seconds:.0f} s", flush=True)
+            print(f"stopping after {max_seconds:.0f} s", file=log, flush=True)
             break
     return {"model_ms": model_ms, "age_ms": age_ms, "actions": actions}
 
@@ -461,10 +576,15 @@ def main() -> None:
     parser.add_argument("--record", type=Path, help="actions as a replayable .jsonl")
     parser.add_argument("--timings", type=Path, help="per-frame timings (.jsonl)")
     parser.add_argument("--print", action="store_true", help="print every action")
+    parser.add_argument(
+        "--json", action="store_true", help="JSON lines on stdout (see the docs)"
+    )
     parser.add_argument("--cpu", action="store_true")
     args = parser.parse_args()
     if refusal := send_refusal(args):
         parser.error(refusal)
+    # With --json, stdout is for a program; people read stderr
+    log = sys.stderr if args.json else sys.stdout
 
     device = torch.device(
         "cuda" if torch.cuda.is_available() and not args.cpu else "cpu"
@@ -473,11 +593,12 @@ def main() -> None:
     print(
         f"policy {args.checkpoint}: context {model.config.context} frames, "
         f"lead {model.config.lead} frames, on {device}",
+        file=log,
         flush=True,
     )
     process = None
     if args.video is not None:
-        frames = video_frames(args.video, args.start_s, args.end_s, args.realtime)
+        frames = VideoFrames(args.video, args.start_s, args.end_s, args.realtime)
     else:
         if args.capture is not None:
             process = ffmpeg_decoder(shlex.split(args.capture))
@@ -489,13 +610,32 @@ def main() -> None:
     if args.send is not None:
         max_seconds = max_seconds or MAX_SEND_S
         sender = Sender(args.send, args.mix)
-        print(f"sending to {args.send} for at most {max_seconds:.0f} s", flush=True)
+        print(
+            f"sending to {args.send} for at most {max_seconds:.0f} s",
+            file=log,
+            flush=True,
+        )
     record = args.record.open("w") if args.record else None
     timings = args.timings.open("w") if args.timings else None
+    events = sys.stdout if args.json else None
+    if events is not None:
+        start = {
+            "event": "start",
+            "checkpoint": str(args.checkpoint),
+            "device": device.type,
+            "lead": model.config.lead,
+            "context": model.config.context,
+            "fps": FPS,
+            "camera": args.camera,
+            "live": process is not None,
+            "target_ms": round(model.config.lead * FRAME_MS - VIDEO_DELAY_MS, 2),
+        }
+        events.write(json.dumps(start) + "\n")
+        events.flush()
     try:
         result = run(
             model,
-            iter(frames),
+            frames,
             sender,
             record,
             timings,
@@ -503,6 +643,9 @@ def main() -> None:
             max_seconds,
             live=process is not None,
             camera=args.camera,
+            paced=process is not None or args.realtime,
+            events=events,
+            log=log,
         )
     except KeyboardInterrupt:
         result = None
@@ -515,14 +658,25 @@ def main() -> None:
             if file is not None:
                 file.close()
     if result:
-        print(f"model per frame: {percentiles(result['model_ms'][10:])}")
+        print(f"model per frame: {percentiles(result['model_ms'][10:])}", file=log)
         if result["age_ms"]:
-            print(f"frame age at action: {percentiles(result['age_ms'][10:])}")
-        if process is not None:
-            print(f"frames read {frames.read}, skipped {frames.skipped}")
-        print(f"it would have pressed, over {len(result['actions'])} frames:")
+            ages = percentiles(result["age_ms"][10:])
+            print(f"frame age at action: {ages}", file=log)
+        print(f"frames read {frames.read}, skipped {frames.skipped}", file=log)
+        print(f"it would have pressed, over {len(result['actions'])} frames:", file=log)
         for line in press_summary(result["actions"]):
-            print(f"  {line}")
+            print(f"  {line}", file=log)
+        if events is not None:
+            end = {
+                "event": "end",
+                "frames": len(result["actions"]),
+                "read": frames.read,
+                "skipped": frames.skipped,
+                "model_ms": percentile_values(result["model_ms"][10:]),
+                "age_ms": percentile_values(result["age_ms"][10:]),
+            }
+            events.write(json.dumps(end) + "\n")
+            events.flush()
 
 
 if __name__ == "__main__":
