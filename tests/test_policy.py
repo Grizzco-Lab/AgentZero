@@ -42,7 +42,7 @@ from agentzero.policy.model import (
     Stream,
     init_from_idm,
 )
-from agentzero.policy.tokens import TokenWindows, corpus_tracks
+from agentzero.policy.tokens import TokenWindows, calibrated, corpus_tracks
 
 TINY = PolicyConfig(context=8, d_model=32, layers=1, heads=2, height=64, width=96)
 """A policy small enough for the CPU."""
@@ -263,6 +263,11 @@ def test_token_windows(tmp_path):
     # Targets past the waves do not count
     last = windows[len(windows) - 1]
     assert not last["mask"][-1]
+    # An IDM trained with pressed frames weighing 3 says 0.5 for odds of 1/3
+    np.testing.assert_allclose(
+        calibrated(np.array([0.5, 0.0, 1.0]), np.array([3.0, 3.0, 3.0])),
+        [0.25, 0.0, 1.0],
+    )
 
 
 @pytest.fixture(scope="module")

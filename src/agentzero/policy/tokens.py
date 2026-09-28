@@ -68,7 +68,7 @@ from agentzero.policy.corpus import CACHE
 from agentzero.policy.data import session_tracks, window_starts
 from agentzero.policy.model import Policy, PolicyConfig, init_from_idm, load_policy
 from agentzero.policy.train import MIN_CONTEXT, forward, make_optimizer, save, validate
-from agentzero.refresh import is_recording
+from agentzero.refresh import ROOT, is_recording
 
 
 @dataclass
@@ -95,10 +95,49 @@ class TokenTrack:
     """Frame ranges windows (and their targets) stay inside."""
 
 
-def corpus_tracks(cache: Path, turn_coef: np.ndarray, bias: np.ndarray) -> list:
+def idm_pos_weight(run: Path) -> np.ndarray:
+    """float ``[22]``: the weight each button's pressed frames had in the
+    loss of the IDM trained in ``run`` (its ``args.json``: the split's
+    training frames, the cap), recomputed as its trainer did."""
+    args = json.loads((run / "args.json").read_text())
+    cap = args.get("pos_weight_cap", 10.0)
+    if not cap:
+        return np.ones(len(BUTTON_NAMES), np.float32)
+    splits = read_splits(Path(args["splits"]))
+    root = Path(args.get("root") or splits["root"])
+    pressed, frames = np.zeros(len(BUTTON_NAMES)), 0
+    loaded = {}
+    for r in splits["train"]:
+        if r.session not in loaded:
+            loaded[r.session] = load_session(root / r.session)
+        actions = loaded[r.session].segment(r.segment).actions
+        mask = actions.mask[r.start : r.stop]
+        pressed += actions.buttons[r.start : r.stop][mask].sum(0)
+        frames += int(mask.sum())
+    rates = torch.tensor(pressed / max(frames, 1), dtype=torch.float32)
+    return button_pos_weight(rates, cap).numpy()
+
+
+def calibrated(probs: np.ndarray, pos_weight: np.ndarray) -> np.ndarray:
+    """An IDM's button probabilities as probabilities: trained with each
+    button's pressed frames weighing ``pos_weight``, it overstates the odds
+    of a press by that factor (the weighted loss is least at odds ``w p /
+    (1 - p)``), so the odds are divided by it."""
+    q = probs.astype(np.float32)
+    return q / np.maximum(q + pos_weight * (1 - q), 1e-6)
+
+
+def corpus_tracks(
+    cache: Path,
+    turn_coef: np.ndarray,
+    bias: np.ndarray,
+    pos_weight: np.ndarray | None = None,
+) -> list:
     """One track per labelled corpus job under ``cache`` (``<video
     id>/job-NN.npz``, see :func:`agentzero.policy.corpus.save_job`): frames
-    with a token inside a wave count."""
+    with a token inside a wave count; the button probabilities are the
+    soft targets, :func:`calibrated` with the labelling IDM's
+    ``pos_weight`` when given."""
     tracks = []
     for path in sorted(cache.glob("*/job-*.npz")):
         if path.parent.name == "sessions":
@@ -110,7 +149,9 @@ def corpus_tracks(cache: Path, turn_coef: np.ndarray, bias: np.ndarray) -> list:
                 name=f"{path.parent.name}/{path.stem}",
                 tokens=data["tokens"],
                 mask=data["in_wave"],
-                buttons=data["button_probs"].astype(np.float32),
+                buttons=data["button_probs"].astype(np.float32)
+                if pos_weight is None
+                else calibrated(data["button_probs"], pos_weight),
                 sticks=data["sticks"],
                 gyro=data["gyro"],
                 bias=bias,
@@ -282,7 +323,17 @@ def main() -> None:
     bias = np.mean([t.bias for t in own_train], 0).astype(np.float32)
     coefs = [t.turn_coef for t in own_train if not np.isnan(t.turn_coef).any()]
     coef = np.mean(coefs, 0).astype(np.float32)
-    train_tracks = corpus_tracks(args.cache, coef, bias) if args.corpus else own_train
+    if args.corpus:
+        # The labels' IDM: runs/<the cache's name>
+        weight = idm_pos_weight(ROOT / "runs" / args.cache.name)
+        print(
+            "labels calibrated for the IDM's button weights: "
+            + ", ".join(f"{n} {w:.1f}" for n, w in zip(BUTTON_NAMES, weight) if w != 1),
+            flush=True,
+        )
+        train_tracks = corpus_tracks(args.cache, coef, bias, weight)
+    else:
+        train_tracks = own_train
     train_set = TokenWindows(train_tracks, args.context, args.lead, 1, args.min_context)
     val_set = TokenWindows(
         val_tracks, args.context, args.lead, args.context, args.min_context
