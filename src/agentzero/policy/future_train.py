@@ -761,6 +761,7 @@ def train_readout(args, model: PredictThenAct, store: FeatureStore, device) -> N
                 + ("  (best)" if improved else ""),
                 flush=True,
             )
+            save_v2(args.out / "last.pt", model, step=step, best=best, args=vars_(args))
             if improved:
                 save_v2(
                     args.out / "best.pt", model, step=step, best=best, args=vars_(args)

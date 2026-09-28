@@ -19,15 +19,20 @@ checks that the two agree). Rows:
   what v2 would score with a perfect predictor reaching ``K`` frames past
   the newest one seen; ``oracle-full`` centres the window on the action
   (the IDM as it labels);
-- ``v2-K``: the checkpoint's predictor with the IDM's readout reading
-  ``K`` frames of predicted future (its own readout for its own
-  ``ahead``, as ``v2``).
+- ``v2``: the checkpoint's predictor and readout (``--readout``: other
+  checkpoints' readouts over the same predictions);
+- ``v2-K`` (``--frozen``): the IDM's readout as trained reading ``K``
+  frames of predicted future.
+
+With an IDM checkpoint instead of a v2 one, only the oracle and
+``--policy`` rows.
 
 Usage::
 
     uv run agentzero-future-eval --checkpoint runs/policy/v2/best.pt
         [--policy runs/policy/v1/best.pt ...] [--aheads 4 8 16 20] [--json FILE]
-        [--latency] [--preview DIR]
+        [--frozen 4 8] [--latency] [--preview DIR]
+    uv run agentzero-future-eval --checkpoint runs/v4/best.pt --aheads 4 8 16 20
 """
 
 import argparse
@@ -52,9 +57,12 @@ from agentzero.policy.evaluate import print_scores, score
 from agentzero.policy.future import (
     LAG,
     READ_WINDOW,
+    FutureConfig,
     FutureStream,
     PredictThenAct,
     Readout,
+    init_from_idm,
+    is_v2,
     load_v2,
 )
 from agentzero.policy.future_train import (
@@ -123,15 +131,16 @@ def track_rows(
     readouts: dict[str, tuple[Readout, int]],
     policies: dict[str, Policy],
     oracle: Readout,
+    frozen: list[int] = (),
 ) -> tuple[np.ndarray, dict[str, dict]]:
     """Every row's probabilities for a labelled track's targets.
 
     Args:
-        aheads: ``K`` of the ``oracle-K`` rows, and of the ``v2-K`` rows up
-            to the predictor's horizon.
-        readouts: further ``v2`` rows: name -> (readout, its ``ahead``).
+        aheads: ``K`` of the ``oracle-K`` rows.
+        readouts: ``v2`` rows: name -> (readout, its ``ahead``).
         policies: v1 policies by row name.
         oracle: the IDM's readout (the IDM's weights as trained).
+        frozen: ``K`` of the ``v2-K`` rows, at most the predictor's horizon.
 
     Returns:
         The targets (local frames) and the probabilities by row name.
@@ -148,21 +157,23 @@ def track_rows(
     g_first, g_seen = first + track.offset, seen + track.offset
     # The predictor over the last `context` tokens of each frame seen
     begin = np.maximum(g_first, g_seen - c.context + 1)
-    predicted = [k for k in aheads if k <= c.horizon]
-    horizon = max(predicted + [a for _, a in readouts.values()])
+    horizon = max([*frozen, *(a for _, a in readouts.values())], default=0)
     future = torch.zeros(n, LAG + horizon, c.d_model, device=device)
     parts_v1 = {name: [] for name in policies}
     for length, rows in grouped(g_seen - begin + 1):
         index = torch.from_numpy(begin[rows][:, None] + np.arange(length)).to(device)
         with torch.autocast(device.type, torch.bfloat16):
             tokens = store.policy_tokens(model, index)
-            frames, motion = model.predictor(
-                tokens, store.frame[index - LAG].float(), store.motion[index].float()
-            )
-            known = store.motion[index[:, -1:] + torch.arange(-1, 1, device=device)]
-            future[rows] = model.future_tokens(
-                frames[:, -1], motion[:, -1], known.float(), horizon
-            ).float()
+            if horizon:
+                frames, motion = model.predictor(
+                    tokens,
+                    store.frame[index - LAG].float(),
+                    store.motion[index].float(),
+                )
+                last = index[:, -1:] + torch.arange(-1, 1, device=device)
+                future[rows] = model.future_tokens(
+                    frames[:, -1], motion[:, -1], store.motion[last].float(), horizon
+                ).float()
             for name, policy in policies.items():
                 out = policy.temporal(tokens)
                 parts_v1[name].append((rows, {k: v[:, -1] for k, v in out.items()}))
@@ -191,7 +202,7 @@ def track_rows(
     stop = np.minimum(target + READ_WINDOW // 2, last_vector + track.offset + 1)
     start = np.maximum(g_first, stop - READ_WINDOW)
     run("oracle-full", oracle, start, stop, target - start)
-    rows = [(f"v2-{k}", oracle, k) for k in predicted]
+    rows = [(f"v2-{k}", oracle, k) for k in frozen]
     rows += [(name, readout, k) for name, (readout, k) in readouts.items()]
     for name, readout, k in rows:
         stop = g_seen - LAG + 1  # measured up to t - LAG
@@ -429,7 +440,14 @@ def main() -> None:
         default=[],
         help="v1 policies (frame encoder frozen at the IDM's) to score alongside",
     )
-    parser.add_argument("--aheads", type=int, nargs="*", default=[4, 6, 8, 12])
+    parser.add_argument("--aheads", type=int, nargs="*", default=[4, 8, 12, 16, 20])
+    parser.add_argument(
+        "--frozen",
+        type=int,
+        nargs="*",
+        default=[],
+        help="v2-K rows: the IDM's readout as trained reading K predicted frames",
+    )
     parser.add_argument("--splits", type=Path, default=Path("splits.json"))
     parser.add_argument("--cache", type=Path, help="default .cache/corpus/<idm run>")
     parser.add_argument("--corpus-dir", type=Path, default=CORPUS)
@@ -441,16 +459,27 @@ def main() -> None:
     args = parser.parse_args()
     yield_to_desktop()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model = load_v2(args.checkpoint, device)
     saved = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
-    idm_path = Path(saved["args"]["idm"])
-    idm = torch.load(idm_path, map_location="cpu", weights_only=False)
+    if is_v2(saved):
+        model = load_v2(args.checkpoint, device)
+        idm_path = Path(saved["args"]["idm"])
+        idm = torch.load(idm_path, map_location="cpu", weights_only=False)
+        readouts = {"v2": (model.readout, model.config.ahead)}
+    else:  # an IDM: its parts, no predictor rows
+        idm_path, idm = args.checkpoint, saved
+        sizes = FutureConfig.__dataclass_fields__
+        config = FutureConfig(**{k: v for k, v in idm["config"].items() if k in sizes})
+        model = PredictThenAct(config)
+        init_from_idm(model, idm)
+        model.to(device).eval()
+        readouts, args.frozen = {}, []
+        args.latency = args.preview = None
+    args.frozen = [k for k in args.frozen if k <= model.config.horizon]
     oracle = Readout(model.config.idm_config())
     oracle.load_state_dict(
         {k: v for k, v in idm["model"].items() if k in oracle.state_dict()}
     )
     oracle.to(device).eval()
-    readouts = {"v2": (model.readout, model.config.ahead)}
     for path in args.readout:
         other = load_v2(path, device)
         readouts[path.parent.name] = (other.readout, other.config.ahead)
@@ -470,7 +499,14 @@ def main() -> None:
     if not args.no_score:
         for track in tracks:
             target, probs = track_rows(
-                store, model, track, args.aheads, readouts, policies, oracle
+                store,
+                model,
+                track,
+                args.aheads,
+                readouts,
+                policies,
+                oracle,
+                args.frozen,
             )
             for name, p in probs.items():
                 source = policies.get(name, model)
