@@ -1,0 +1,3387 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AgentZero Policy Whiteboard</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap"
+    />
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0f1216;
+        --panel: #161b21;
+        --inset: #1d232b;
+        --line: #2b333d;
+        --text: #e7eaef;
+        --muted: #9aa5b3;
+        --faint: #6b7686;
+        --video: #4d9bff;
+        --audio: #f0a93a;
+        --time: #2fb5a4;
+        --head: #e46f8e;
+        --video-bg: rgba(77, 155, 255, 0.12);
+        --audio-bg: rgba(240, 169, 58, 0.13);
+        --time-bg: rgba(47, 181, 164, 0.13);
+        --head-bg: rgba(228, 111, 142, 0.13);
+        --sans:
+          "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI",
+          sans-serif;
+        --code-bg: #161b22;
+        --code-line: #30363d;
+        --code-text: #e6edf3;
+        --tk-k: #ff7b72;
+        --tk-f: #d2a8ff;
+        --tk-s: #a5d6ff;
+        --tk-n: #79c0ff;
+        --tk-c: #8b949e;
+        --tk-v: #ffa657;
+        --mono:
+          "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+      }
+      @media (prefers-color-scheme: light) {
+        :root:not([data-theme="dark"]) {
+          color-scheme: light;
+          --bg: #f4f6f8;
+          --panel: #ffffff;
+          --inset: #eef1f5;
+          --line: #d7dde5;
+          --text: #121821;
+          --muted: #536072;
+          --faint: #7a8698;
+          --video: #1f6fe0;
+          --audio: #b86e00;
+          --time: #0f8a7b;
+          --head: #c23d62;
+          --video-bg: rgba(31, 111, 224, 0.09);
+          --audio-bg: rgba(184, 110, 0, 0.1);
+          --time-bg: rgba(15, 138, 123, 0.1);
+          --head-bg: rgba(194, 61, 98, 0.09);
+          --code-bg: #f6f8fa;
+          --code-line: #d0d7de;
+          --code-text: #1f2328;
+          --tk-k: #cf222e;
+          --tk-f: #8250df;
+          --tk-s: #0a3069;
+          --tk-n: #0550ae;
+          --tk-c: #6e7781;
+          --tk-v: #953800;
+        }
+      }
+      :root[data-theme="light"] {
+        color-scheme: light;
+        --bg: #f4f6f8;
+        --panel: #ffffff;
+        --inset: #eef1f5;
+        --line: #d7dde5;
+        --text: #121821;
+        --muted: #536072;
+        --faint: #7a8698;
+        --video: #1f6fe0;
+        --audio: #b86e00;
+        --time: #0f8a7b;
+        --head: #c23d62;
+        --video-bg: rgba(31, 111, 224, 0.09);
+        --audio-bg: rgba(184, 110, 0, 0.1);
+        --time-bg: rgba(15, 138, 123, 0.1);
+        --head-bg: rgba(194, 61, 98, 0.09);
+        --code-bg: #f6f8fa;
+        --code-line: #d0d7de;
+        --code-text: #1f2328;
+        --tk-k: #cf222e;
+        --tk-f: #8250df;
+        --tk-s: #0a3069;
+        --tk-n: #0550ae;
+        --tk-c: #6e7781;
+        --tk-v: #953800;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font: 15px/1.6 var(--sans);
+      }
+      .page {
+        max-width: 980px;
+        margin: 0 auto;
+        padding-inline: 20px;
+        padding-block: 36px 72px;
+        display: grid;
+        gap: 40px;
+      }
+      h1,
+      h2,
+      h3 {
+        text-wrap: balance;
+        line-height: 1.2;
+        margin: 0;
+      }
+      h1 {
+        font-size: clamp(28px, 4.2vw, 40px);
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+      h2 {
+        font-size: 22px;
+        font-weight: 650;
+        letter-spacing: -0.01em;
+      }
+      h3 {
+        font-size: 15px;
+        font-weight: 650;
+      }
+      p {
+        margin: 0;
+        max-width: 68ch;
+      }
+      .lede {
+        color: var(--muted);
+        font-size: 17px;
+      }
+      .eyebrow {
+        font: 600 11.5px/1 var(--mono);
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        color: var(--faint);
+      }
+      section {
+        display: grid;
+        gap: 16px;
+      }
+      code,
+      .mono {
+        font-family: var(--mono);
+        font-size: 0.9em;
+      }
+      code {
+        background: var(--inset);
+        padding: 1px 5px;
+        border-radius: 4px;
+      }
+      .board {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 18px;
+        overflow-x: auto;
+      }
+      .board svg {
+        display: block;
+        min-width: 880px;
+        width: 100%;
+        height: auto;
+      }
+      svg text {
+        font-family: var(--mono);
+        fill: var(--text);
+      }
+      .t-muted {
+        fill: var(--muted);
+      }
+      .t-faint {
+        fill: var(--faint);
+      }
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 18px;
+        font: 12.5px var(--mono);
+        color: var(--muted);
+      }
+      .legend span::before {
+        content: "";
+        display: inline-block;
+        width: 10px;
+        height: 10px;
+        border-radius: 3px;
+        margin-right: 6px;
+        vertical-align: -1px;
+        background: var(--c);
+      }
+      .cards {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+        gap: 14px;
+      }
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 16px;
+        display: grid;
+        gap: 8px;
+        align-content: start;
+      }
+      .card .tag {
+        font: 600 11px/1 var(--mono);
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--c);
+      }
+      .card p {
+        color: var(--muted);
+        font-size: 14px;
+      }
+      .card .shape {
+        font: 12.5px var(--mono);
+        color: var(--text);
+        background: var(--inset);
+        border-radius: 6px;
+        padding: 6px 8px;
+      }
+      .table-wrap {
+        overflow-x: auto;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--panel);
+      }
+      table {
+        border-collapse: collapse;
+        width: 100%;
+        min-width: 640px;
+        font-size: 14px;
+      }
+      th,
+      td {
+        text-align: left;
+        padding: 10px 14px;
+        border-bottom: 1px solid var(--line);
+        vertical-align: top;
+      }
+      th {
+        font: 600 11.5px var(--mono);
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--faint);
+      }
+      tr:last-child td {
+        border-bottom: 0;
+      }
+      td.num {
+        font-family: var(--mono);
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+      }
+      .calc {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+        gap: 18px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 18px;
+      }
+      .controls {
+        display: grid;
+        gap: 16px;
+        align-content: start;
+      }
+      .control {
+        display: grid;
+        gap: 6px;
+      }
+      .control label {
+        display: flex;
+        justify-content: space-between;
+        font-size: 13.5px;
+        color: var(--muted);
+      }
+      .control output {
+        font: 600 13.5px var(--mono);
+        color: var(--text);
+      }
+      input[type="range"] {
+        width: 100%;
+        accent-color: var(--time);
+      }
+      .seg {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .seg button {
+        font: 500 13px var(--sans);
+        color: var(--muted);
+        background: var(--inset);
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        padding: 5px 12px;
+        cursor: pointer;
+      }
+      .seg button[aria-pressed="true"] {
+        color: var(--text);
+        border-color: var(--time);
+        background: var(--time-bg);
+      }
+      .seg button:focus-visible,
+      input:focus-visible {
+        outline: 2px solid var(--time);
+        outline-offset: 2px;
+      }
+      .results {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+      }
+      .result {
+        background: var(--inset);
+        border-radius: 8px;
+        padding: 10px 12px;
+        display: grid;
+        gap: 2px;
+      }
+      .result .k {
+        font-size: 12.5px;
+        color: var(--muted);
+      }
+      .result .v {
+        font: 600 18px var(--mono);
+        font-variant-numeric: tabular-nums;
+      }
+      .result .n {
+        font-size: 12px;
+        color: var(--faint);
+      }
+      .result.bad .v {
+        color: var(--head);
+      }
+      .result.ok .v {
+        color: var(--time);
+      }
+      .verdict {
+        grid-column: 1 / -1;
+        font-size: 14px;
+        color: var(--muted);
+        border-left: 3px solid var(--c, var(--time));
+        padding: 2px 0 2px 12px;
+      }
+      .note {
+        font-size: 13px;
+        color: var(--faint);
+      }
+      .components {
+        display: grid;
+        gap: 14px;
+      }
+      .component {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 14px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 16px;
+      }
+      .component-text {
+        display: grid;
+        gap: 8px;
+        align-content: start;
+      }
+      .component-text .tag {
+        font: 600 11px/1 var(--mono);
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--c);
+      }
+      .component-text p {
+        color: var(--muted);
+        font-size: 14px;
+        max-width: 78ch;
+      }
+      .component-text .shape {
+        font: 12.5px var(--mono);
+        background: var(--inset);
+        border-radius: 6px;
+        padding: 6px 8px;
+      }
+      .component-code {
+        display: grid;
+        gap: 10px;
+        align-content: start;
+        min-width: 0;
+      }
+      .code-single {
+        max-width: 100%;
+      }
+      @media (max-width: 820px) {
+        .component {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
+      .code-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+        gap: 14px;
+      }
+      @media (max-width: 480px) {
+        .code-grid {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
+      figure.code {
+        margin: 0;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        overflow: hidden;
+        display: grid;
+      }
+      figure.code figcaption {
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 10px 14px;
+        border-bottom: 1px solid var(--line);
+        font-size: 13.5px;
+        font-weight: 600;
+      }
+      figure.code figcaption span {
+        font: 600 11px var(--mono);
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--c);
+        align-self: center;
+      }
+      pre code {
+        padding: 0;
+        background: none;
+        border-radius: 0;
+        font-size: inherit;
+      }
+      figure.code pre {
+        margin: 0;
+        padding: 12px 14px;
+        overflow-x: auto;
+        font: 12.5px/1.55 var(--mono);
+        color: var(--code-text);
+        background: var(--code-bg);
+      }
+      figure.code {
+        border-color: var(--code-line);
+      }
+      .tk-k {
+        color: var(--tk-k);
+      }
+      .tk-f {
+        color: var(--tk-f);
+      }
+      .tk-s {
+        color: var(--tk-s);
+      }
+      .tk-n {
+        color: var(--tk-n);
+      }
+      .tk-c {
+        color: var(--tk-c);
+      }
+      .tk-v {
+        color: var(--tk-v);
+      }
+      .cm {
+        color: var(--faint);
+      }
+      ul.plain {
+        margin: 0;
+        padding-left: 18px;
+        display: grid;
+        gap: 6px;
+        max-width: 70ch;
+      }
+      @media (max-width: 720px) {
+        .calc {
+          grid-template-columns: 1fr;
+        }
+      }
+      @media (max-width: 420px) {
+        .results {
+          grid-template-columns: 1fr;
+        }
+      }
+      .zh {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 18px;
+        font-family:
+          "Inter", "Noto Sans SC", "PingFang SC", "Microsoft YaHei",
+          ui-sans-serif, system-ui, sans-serif;
+      }
+      .zh ul.plain {
+        max-width: none;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="page">
+      <header style="display: grid; gap: 12px">
+        <span class="eyebrow">AgentZero · policy · v0</span>
+        <h1>AgentZero Policy Whiteboard</h1>
+        <p class="lede">
+          The policy is the bot itself: it watches the game as it happens and
+          decides what the controller does next. Unlike the IDM it may not look
+          ahead, so it runs frame by frame on the live picture and sends its
+          actions to the proxy's replay port. This page says what it should
+          learn from and in which order, what the controller does in a job and
+          why weapons and specials need their own coverage, how the network and
+          the real-time loop work, what v0 learned from your own jobs and what
+          it costs on this machine, how to tell whether it plays, and which
+          questions only you can answer.
+        </p>
+      </header>
+
+      <section aria-labelledby="h-zh" lang="zh-Hans" class="zh">
+        <span class="eyebrow">中文摘要</span>
+        <h2 id="h-zh">一页看懂</h2>
+        <ul class="plain">
+          <li>
+            <b>目标：</b>做一个能在鲑鱼跑（打工）里自己打工的
+            bot。它只看过去的画面（因果模型），每帧（30
+            fps）输出下一步手柄动作，通过 procon 代理的 replay 端口（7332）发给
+            Switch。只在练习场和私人打工里、你在场时运行，绝不进公开打工。
+          </li>
+          <li>
+            <b>数据（实测）：</b>你自己的打工录像 15 局，带真实手柄数据，共 1.70
+            小时（可操作 1.51 小时，波次内 1.27 小时）；按整局划分：训练 12
+            局、验证 3 局。练习场 18 段共 0.16 小时，只给 IDM 用。#vod-review
+            的视频在盘上有 128 个文件、44.5
+            小时，但这些玩家大多不如你，不作为策略的学习对象。<b
+              >世界顶级玩家的视频目前为 0</b
+            >，需要你指定来源。
+          </li>
+          <li>
+            <b>路线（VPT 式）：</b>① 用你自己的数据做行为克隆（v0，已跑通）；②
+            用 IDM 给顶级玩家的大量视频打标签，做行为克隆预训练；③
+            用你的真实手柄数据微调；④
+            以后再考虑“你随时接管”的干预学习，强化学习最后再说（或者不做）。
+          </li>
+          <li>
+            <b>模型：</b>复用 IDM 的帧编码器（ResNet-18 + 网格池化 +
+            光流），时间卷积改成只看过去，Transformer 加因果掩码，从 IDM v3
+            的权重初始化（205 个张量全部复用）。输出空间与 IDM 相同（22
+            个键、摇杆、陀螺仪、镜头转动），数值是“我们的手柄在我们的灵敏度 4.5
+            / 5
+            下”的读数，所以其他玩家的设置无关紧要。镜头默认只用陀螺仪发送。预测的是
+            6 帧（200 ms）之后的动作：抵消画面延迟和 bot
+            自身延迟，也约等于人的反应时间。
+          </li>
+          <li>
+            <b>按键：</b>打工里真正起作用的是 10 个键。15 局里：ZR 按下 3,110
+            次、ZL 2,089 次、B 2,077 次，而<b>大招（按下右摇杆）只有 28 次</b
+            >（每班只有 2 次），十字键上（“来这里”，倒地时是“求救”）58
+            次，下（“赞”）192 次。稀有但关键：IDM v3 对大招的 F1 只有约 0.05。
+          </li>
+          <li>
+            <b>武器与大招：</b>Lean 的数据里打工有 71 把武器、11
+            类（射击枪、爆破枪、滚筒、画笔、蓄力狙击枪、泼桶、旋转枪、机动枪、防空伞、猎鱼弓、刮水刀）。同一个
+            ZR
+            在不同武器上意思完全不同：滚筒的滚与甩、蓄力后松开才射出、旋转枪松开后还在射、机动枪按
+            B 翻滚、刮水刀的横斩与蓄力竖斩……Inkipedia 列出 9
+            种打工大招，样子各不相同。IDM
+            和策略都需要按武器类别和大招分别有足够的样本。
+          </li>
+          <li>
+            <b>练习录制计划（只喂 IDM，永远不喂策略）：</b>每类武器 5 分钟 × 11
+            = 55 分钟；每种大招 3 分钟 × 9 = 27 分钟（每种至少用 10 次）；信号 3
+            分钟；今天录的 8 个技巧各补到约 2 分钟 = 16 分钟。共约 1.7
+            小时，每段用工作室的技巧标记写明武器类别或大招。
+          </li>
+          <li>
+            <b>v0 实测：</b>在你的 12 局上训练 3,000 步（50 分钟，每步 0.82
+            秒，显存 6.1 GiB），在 3 局从未见过的验证局上：按键 F1 0.29（多数类
+            0.00，按先验随机按 0.09，重复上一动作 0.39）；按下时刻 F1 0.08（随机
+            0.04，重复上一动作 0.22）；镜头转动相关系数 0.32 /
+            0.28。结论：它确实学到了东西：所有指标都超过两个“不看画面”的基准，对
+            200 ms
+            后镜头转动的预测甚至好于“重复上一动作”；但按键仍不如“重复上一动作”，按键断断续续（ZR、ZL、B、A、R
+            每分钟按下的次数是你的 3–8
+            倍），移动和转镜头偏保守，也从不放大招。符合“先把整条流程跑通”的预期。
+          </li>
+          <li>
+            <b>实时性能（4070 SUPER）：</b>每帧模型耗时中位数 4.2 ms（p95 6.2
+            ms），远低于每帧 33 ms 的预算；降低分辨率几乎不省时间（256×144 也要
+            3.4 ms），所以分辨率只是训练成本和小目标可见度的问题。
+          </li>
+          <li>
+            <b>需要你决定：</b
+            >顶级玩家视频的来源；大招能在哪里反复使用（练习场？私人打工？对战试射场？）；练习录制计划是否可行、先录哪些；策略的输入分辨率；bot
+            第一件要学会的事；bot 运行时能否和录制同时使用 GPU。详见第 12 节。
+          </li>
+        </ul>
+      </section>
+
+      <section aria-labelledby="h-goals">
+        <span class="eyebrow">1 · what it is for</span>
+        <h2 id="h-goals">Goals, and what v0 is not</h2>
+        <div class="cards">
+          <article class="card" style="--c: var(--time)">
+            <span class="tag">End goal</span>
+            <h3>Play a job like a top player</h3>
+            <p>
+              Clear waves, deliver Golden Eggs, handle King Salmonids, with the
+              timing and camera work of the world's best players. It learns from
+              them, not from #vod-review, whose players are mostly weaker than
+              you.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--video)">
+            <span class="tag">v0</span>
+            <h3>Prove the loop, end to end</h3>
+            <p>
+              A causal network trained on your own job sessions, scored offline
+              against simple references on jobs it never saw, and a player that
+              turns frames into replay lines in real time. It will not play
+              well: an hour and a half of play cannot teach a job. It proves
+              that every piece fits and measures how fast it runs.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--head)">
+            <span class="tag">Never</span>
+            <h3>Not in public jobs</h3>
+            <p>
+              The bot plays in the practice area and in private jobs, with you
+              at the console. Strangers in a public job did not agree to play
+              with it, and it would ruin their shift.
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <section aria-labelledby="h-data">
+        <span class="eyebrow">2 · what there is to learn from</span>
+        <h2 id="h-data">The data, counted</h2>
+        <p>
+          <code>agentzero-inventory</code> counts it (2026-09-27, with the state
+          files of the main checkout: <code>sessions.json</code> tags each
+          session a job or the practice area, <code>splits.json</code> v2 holds
+          whole sessions out). Only job sessions teach a policy; the practice
+          area ties actions to the view, which the IDM needs, but it is not the
+          game.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Source</th>
+                <th>Count</th>
+                <th>Hours</th>
+                <th>Controller input</th>
+                <th>Use</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Your job sessions, training part</td>
+                <td class="num">12</td>
+                <td class="num">1.34 recorded · 1.00 in waves</td>
+                <td>true</td>
+                <td>policy (BC), IDM</td>
+              </tr>
+              <tr>
+                <td>Your job sessions, validation part</td>
+                <td class="num">3</td>
+                <td class="num">0.37 recorded · 0.27 in waves</td>
+                <td>true</td>
+                <td>held out whole: offline scores</td>
+              </tr>
+              <tr>
+                <td>Your practice-area sessions</td>
+                <td class="num">18</td>
+                <td class="num">0.16</td>
+                <td>true</td>
+                <td>IDM only</td>
+              </tr>
+              <tr>
+                <td>#vod-review corpus (VODs)</td>
+                <td class="num">154 (122 S3, 32 S2)</td>
+                <td class="num">138 with the video on disk</td>
+                <td>none</td>
+                <td>not policy data</td>
+              </tr>
+              <tr>
+                <td>#vod-review videos under Knowledge/media</td>
+                <td class="num">128 files</td>
+                <td class="num">44.5 (S3 28.5, S2 14.4, unknown 1.6)</td>
+                <td>none</td>
+                <td>test bed for IDM labels</td>
+              </tr>
+              <tr>
+                <td><b>Top players' videos</b></td>
+                <td class="num">0</td>
+                <td class="num">0</td>
+                <td>IDM labels</td>
+                <td><b>missing: the main source</b></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="cards">
+          <article class="card" style="--c: var(--time)">
+            <span class="tag">Own jobs</span>
+            <h3>1.5 hours that count</h3>
+            <p>
+              15 jobs of 4.3 to 8.7 minutes: 1.51 h where the game follows the
+              controller, 1.27 h inside waves; all at motion sensitivity 4.5 and
+              stick 5, the settings the bot plays with. At 30 fps that is
+              143,575 overlapping training windows of 64 frames, but only about
+              2,200 separate two-second moments in the training part.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--audio)">
+            <span class="tag">Others' videos</span>
+            <h3>Varied, and in the wrong hands</h3>
+            <p>
+              The media folder holds 82 YouTube VODs (44.1 h) and 46 Discord
+              attachments (0.45 h): 1080p (59), 720p (48), 480p (10) and 360p
+              (10); 67 at 30 fps, 61 at 60 fps. None is below 360p, so the IDM
+              can label all of them. They are the place to test IDM labels on
+              other players' footage (overlays, other weapons, compression)
+              before the top-player corpus exists.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--head)">
+            <span class="tag">Missing</span>
+            <h3>The corpus to imitate</h3>
+            <p>
+              VPT's foundation policy saw 70,000 hours of IDM-labelled video.
+              Salmon Run by top players could be hundreds of hours if a few
+              streamers keep full VODs. The sources are yours to name (section
+              12); section 5 has the pipeline that turns them into labels.
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <section aria-labelledby="h-plan">
+        <span class="eyebrow">3 · the plan</span>
+        <h2 id="h-plan">Four stages, VPT-style</h2>
+        <p>
+          VPT (OpenAI, 2022) learned Minecraft this way: an IDM trained on 2,000
+          hours of play with known inputs labelled 70,000 hours of YouTube, a
+          policy imitated those labels, and fine-tuning taught it specific
+          tasks. Here the IDM already exists (v3); what is missing is the video
+          it should label.
+        </p>
+        <div class="legend">
+          <span style="--c: var(--time)">your recordings (true input)</span>
+          <span style="--c: var(--audio)">top players' video (no input)</span>
+          <span style="--c: var(--video)">models</span>
+          <span style="--c: var(--head)">playing</span>
+        </div>
+        <div class="board">
+          <svg
+            viewBox="0 0 960 300"
+            role="img"
+            aria-label="The four stages from recordings to a playing bot"
+          >
+            <defs>
+              <marker
+                id="arrow"
+                viewBox="0 0 10 10"
+                refX="9"
+                refY="5"
+                markerWidth="7"
+                markerHeight="7"
+                orient="auto-start-reverse"
+              >
+                <path d="M0 0 L10 5 L0 10 z" fill="var(--muted)" />
+              </marker>
+            </defs>
+            <g font-size="12">
+              <rect
+                x="20"
+                y="30"
+                width="170"
+                height="70"
+                rx="8"
+                fill="var(--time-bg)"
+                stroke="var(--time)"
+              />
+              <text x="105" y="58" text-anchor="middle" font-weight="600">
+                Your job sessions
+              </text>
+              <text
+                x="105"
+                y="78"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                1.5 h, true input
+              </text>
+
+              <rect
+                x="250"
+                y="30"
+                width="170"
+                height="70"
+                rx="8"
+                fill="var(--video-bg)"
+                stroke="var(--video)"
+              />
+              <text x="335" y="58" text-anchor="middle" font-weight="600">
+                IDM v3 (non-causal)
+              </text>
+              <text
+                x="335"
+                y="78"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                + practice blocks
+              </text>
+
+              <rect
+                x="20"
+                y="170"
+                width="170"
+                height="70"
+                rx="8"
+                fill="var(--audio-bg)"
+                stroke="var(--audio)"
+              />
+              <text x="105" y="198" text-anchor="middle" font-weight="600">
+                Top players' VODs
+              </text>
+              <text
+                x="105"
+                y="218"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                none yet · 100s of h?
+              </text>
+
+              <rect
+                x="250"
+                y="170"
+                width="170"
+                height="70"
+                rx="8"
+                fill="var(--audio-bg)"
+                stroke="var(--audio)"
+              />
+              <text x="335" y="198" text-anchor="middle" font-weight="600">
+                IDM labels
+              </text>
+              <text
+                x="335"
+                y="218"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                soft, filtered
+              </text>
+
+              <rect
+                x="480"
+                y="100"
+                width="190"
+                height="70"
+                rx="8"
+                fill="var(--video-bg)"
+                stroke="var(--video)"
+              />
+              <text x="575" y="126" text-anchor="middle" font-weight="600">
+                Causal policy
+              </text>
+              <text
+                x="575"
+                y="146"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                stages 1–3 (v0 is 1)
+              </text>
+
+              <rect
+                x="740"
+                y="30"
+                width="200"
+                height="70"
+                rx="8"
+                fill="var(--head-bg)"
+                stroke="var(--head)"
+              />
+              <text x="840" y="58" text-anchor="middle" font-weight="600">
+                Practice area
+              </text>
+              <text
+                x="840"
+                y="78"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                short runs, you watching
+              </text>
+
+              <rect
+                x="740"
+                y="170"
+                width="200"
+                height="70"
+                rx="8"
+                fill="var(--head-bg)"
+                stroke="var(--head)"
+              />
+              <text x="840" y="198" text-anchor="middle" font-weight="600">
+                Private job
+              </text>
+              <text
+                x="840"
+                y="218"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                one skill first
+              </text>
+            </g>
+            <g
+              stroke="var(--muted)"
+              stroke-width="1.5"
+              fill="none"
+              marker-end="url(#arrow)"
+            >
+              <line x1="190" y1="65" x2="246" y2="65" />
+              <line x1="335" y1="100" x2="335" y2="166" />
+              <line x1="190" y1="205" x2="246" y2="205" />
+              <path d="M420 205 C 450 205, 450 150, 476 145" />
+              <path d="M190 80 C 300 130, 380 130, 476 128" />
+              <line x1="670" y1="125" x2="736" y2="75" />
+              <line x1="670" y1="145" x2="736" y2="195" />
+            </g>
+            <g font-size="10.5" class="t-faint">
+              <text x="200" y="152">stage 1: BC</text>
+              <text x="430" y="238">stage 2: BC pretraining</text>
+              <text x="690" y="285">
+                stage 4: interventions, later RL (or not)
+              </text>
+            </g>
+            <path
+              d="M840 240 C 840 285, 575 285, 575 174"
+              stroke="var(--head)"
+              stroke-dasharray="4 4"
+              fill="none"
+              marker-end="url(#arrow)"
+              stroke-width="1.5"
+            />
+          </svg>
+        </div>
+        <div class="cards">
+          <article class="card" style="--c: var(--time)">
+            <span class="tag">Stage 1 · v0, done</span>
+            <h3>Behaviour cloning on your jobs</h3>
+            <p>
+              <code>agentzero-policy-train</code>: the causal network, started
+              from IDM v3's weights, imitates what you pressed 200 ms after each
+              frame. It learns the priors (hold ZL to swim, ZR while aiming,
+              where the camera goes) and fixes the loop, the action format and
+              the timing. Section 9 has what it learned.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--audio)">
+            <span class="tag">Stage 2 · needs the corpus</span>
+            <h3>Pretraining on labelled top play</h3>
+            <p>
+              The IDM labels top players' jobs (probabilities, not just
+              decisions; unsure stretches dropped; section 5), and the same
+              training runs on hundreds of hours with your sessions mixed in.
+              The IDM must first cover every weapon class and special (section
+              4), or its labels are guesses exactly where top players differ.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--video)">
+            <span class="tag">Stage 3</span>
+            <h3>Fine-tune on true input</h3>
+            <p>
+              A few epochs on your own sessions only, where the labels are
+              exact: it anchors buttons and timing (the IDM's weakest outputs)
+              to the real controller and to your settings.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--head)">
+            <span class="tag">Stage 4 · later</span>
+            <h3>Learning from its own play</h3>
+            <p>
+              First interventions: the bot plays with <code>--mix</code>, you
+              take over when it goes wrong, and the recording (what it did, what
+              you corrected) becomes training data, DAgger-style. RL only if
+              that plateaus: there is no simulator, a job takes 7 minutes of
+              real time, and a reward from the HUD (eggs, waves cleared, deaths)
+              would need thousands of jobs. VPT's RL stage kept the policy close
+              to its imitation start (a KL penalty) for the same reason.
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <section aria-labelledby="h-controls">
+        <span class="eyebrow">4 · the controller in a job</span>
+        <h2 id="h-controls">
+          Ten buttons, eleven weapon classes, nine specials
+        </h2>
+        <p>
+          The action space is the IDM's (22 buttons, both sticks, gyro), but in
+          a job only ten buttons do anything. Counted over the 15 job sessions
+          (90.6 minutes where the game follows the controller); what each does
+          is from you and Grizzco's Employee Handbook:
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Button</th>
+                <th>In a job</th>
+                <th>Presses in 15 jobs</th>
+                <th>Frames held</th>
+                <th>Why it matters</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>ZR</td>
+                <td>main weapon: fire, charge, roll, slash</td>
+                <td class="num">3,110</td>
+                <td class="num">33.7%</td>
+                <td>means something else for every weapon class (below)</td>
+              </tr>
+              <tr>
+                <td>ZL</td>
+                <td>swim (squid form)</td>
+                <td class="num">2,089</td>
+                <td class="num">37.3%</td>
+                <td>most of the movement</td>
+              </tr>
+              <tr>
+                <td>B</td>
+                <td>jump; squid roll (with the stick); dualies' dodge roll</td>
+                <td class="num">2,077</td>
+                <td class="num">12.1%</td>
+                <td>short presses, exact timing</td>
+              </tr>
+              <tr>
+                <td>A</td>
+                <td>deposit or throw a Golden Egg</td>
+                <td class="num">820</td>
+                <td class="num">2.1%</td>
+                <td>egg throws decide quotas</td>
+              </tr>
+              <tr>
+                <td>R</td>
+                <td>Splat Bomb (the only sub)</td>
+                <td class="num">703</td>
+                <td class="num">5.4%</td>
+                <td>also the sub strafe (inertia cancel)</td>
+              </tr>
+              <tr>
+                <td>Y</td>
+                <td>camera reset</td>
+                <td class="num">575</td>
+                <td class="num">1.2%</td>
+                <td>with gyro aiming, recentres the view</td>
+              </tr>
+              <tr>
+                <td>D-pad ↓</td>
+                <td>"Booyah!"</td>
+                <td class="num">192</td>
+                <td class="num">0.29%</td>
+                <td>bunched: 21 to 64 in five jobs, 0 to 2 in the rest</td>
+              </tr>
+              <tr>
+                <td>D-pad ↑</td>
+                <td>"This way!"; while splatted, "Help!"</td>
+                <td class="num">58</td>
+                <td class="num">0.15%</td>
+                <td>calls teammates; "Help!" gets you revived</td>
+              </tr>
+              <tr>
+                <td><b>R-stick click</b></td>
+                <td><b>special weapon</b>, two uses a shift</td>
+                <td class="num"><b>28</b></td>
+                <td class="num">0.08%</td>
+                <td>
+                  <b>key and rare:</b> 1 to 3 a job; IDM v3's F1 about 0.05
+                </td>
+              </tr>
+              <tr>
+                <td>D-pad ←/→, L, X, +, −</td>
+                <td>not used in your jobs</td>
+                <td class="num">17</td>
+                <td class="num">0.02%</td>
+                <td>the bot has no reason to press them</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="cards">
+          <article class="card" style="--c: var(--head)">
+            <span class="tag">Rare, decisive</span>
+            <h3>28 specials in all your jobs</h3>
+            <p>
+              A special can save a wave, and when to use it is one of the things
+              top players do best. But your 15 jobs hold 28 activations, spread
+              over up to nine specials: about three examples each. A policy
+              trained on that will almost never press it, or press it at random;
+              the IDM cannot label it in other players' video either. The
+              practice blocks (section 5) give the IDM the activations; a top
+              player's hundred hours hold about 1,700 (two a job), which is
+              where the policy can learn the timing.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--time)">
+            <span class="tag">Signals</span>
+            <h3>Cheap to send, easy to spam</h3>
+            <p>
+              "This way!", "Booyah!" and "Help!" do nothing to Salmonids but
+              matter to teammates, and your "Booyah!" presses come in bursts (21
+              to 64 in five jobs). Whether those are cheering or part of the
+              play decides whether the policy should learn them; until then an
+              online test could leave the d-pad and the special out of what it
+              sends (a question in section 12).
+            </p>
+          </article>
+        </div>
+
+        <h3>One button, eleven meanings: the weapon classes</h3>
+        <p>
+          Lean's datamine (version 11.3.0) lists 71 Salmon Run weapons in 11
+          classes, 8 of them Grizzco weapons. ZR is pressed in all of them, but
+          what the press looks like, and when its effect appears, differs by
+          class. The IDM reads presses from their effect, so a class it has not
+          seen gets guessed labels in exactly the button that matters most.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Class</th>
+                <th>Weapons</th>
+                <th>How it is used</th>
+                <th>What the IDM has to see</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Shooters 射击枪</td>
+                <td class="num">14</td>
+                <td>hold ZR for a stream; bursts; firing while strafing</td>
+                <td>the stream starts and stops with the button</td>
+              </tr>
+              <tr>
+                <td>Blasters 爆破枪</td>
+                <td class="num">8</td>
+                <td>one explosive shot a press, slow; jump shots</td>
+                <td>a press is a single frame; the blast lands later</td>
+              </tr>
+              <tr>
+                <td>Rollers 滚筒</td>
+                <td class="num">6</td>
+                <td>hold ZR on the ground to roll; tap to flick</td>
+                <td>
+                  roll and flick are the same button; flicks turn vertical in a
+                  jump
+                </td>
+              </tr>
+              <tr>
+                <td>Brushes 画笔</td>
+                <td class="num">3</td>
+                <td>tap fast to flick; hold to run brushing</td>
+                <td>the tapping rate, a painted trail</td>
+              </tr>
+              <tr>
+                <td>Chargers 蓄力狙击枪</td>
+                <td class="num">7</td>
+                <td>hold ZR to charge, release to fire</td>
+                <td>
+                  the press starts long before the shot; the shot marks the
+                  release
+                </td>
+              </tr>
+              <tr>
+                <td>Sloshers 泼桶</td>
+                <td class="num">7</td>
+                <td>one slosh a press, in an arc</td>
+                <td>the arc's height follows the pitch</td>
+              </tr>
+              <tr>
+                <td>Splatlings 旋转枪</td>
+                <td class="num">6</td>
+                <td>hold ZR to spin up, release to fire</td>
+                <td>shots keep coming after the release</td>
+              </tr>
+              <tr>
+                <td>Dualies 机动枪</td>
+                <td class="num">7</td>
+                <td>fire; B while firing dodge-rolls where the stick points</td>
+                <td>a roll is B, the left stick and ZR together</td>
+              </tr>
+              <tr>
+                <td>Brellas 防空伞</td>
+                <td class="num">5</td>
+                <td>
+                  tap for a spray; hold to open the canopy, longer to launch it
+                </td>
+                <td>the canopy fills the view while ZR is held</td>
+              </tr>
+              <tr>
+                <td>Stringers 猎鱼弓</td>
+                <td class="num">4</td>
+                <td>hold ZR to draw, release to shoot</td>
+                <td>
+                  arrows leave on release; their spread turns vertical in a jump
+                </td>
+              </tr>
+              <tr>
+                <td>Splatanas 刮水刀</td>
+                <td class="num">4</td>
+                <td>
+                  tap for a horizontal swipe; hold and release for a charged
+                  vertical slash (e.g. Splatana Stamper, 工作刮水刀)
+                </td>
+                <td>two attacks, one button, told apart by the hold</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>The specials</h3>
+        <p>
+          Inkipedia lists nine specials for Salmon Run Next Wave, each lent at
+          random for a whole shift, two uses each. They look nothing alike, and
+          several change what every button does for a few seconds:
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Special</th>
+                <th>中文</th>
+                <th>Kind</th>
+                <th>Since</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Crab Tank</td>
+                <td>螃蟹坦克</td>
+                <td>vehicle: its own controls</td>
+                <td>launch</td>
+              </tr>
+              <tr>
+                <td>Inkjet</td>
+                <td>喷射背包</td>
+                <td>flight: its own controls</td>
+                <td>launch</td>
+              </tr>
+              <tr>
+                <td>Reefslider</td>
+                <td>鲨鱼坐骑</td>
+                <td>a ride that ends in a blast</td>
+                <td>launch</td>
+              </tr>
+              <tr>
+                <td>Kraken Royale</td>
+                <td>帝王鱿鱼</td>
+                <td>a form: its own controls</td>
+                <td>6.0.0</td>
+              </tr>
+              <tr>
+                <td>Booyah Bomb</td>
+                <td>赞气弹</td>
+                <td>held up, then thrown</td>
+                <td>launch</td>
+              </tr>
+              <tr>
+                <td>Killer Wail 5.1</td>
+                <td>喇叭镭射5.1ch</td>
+                <td>six megaphones lock on and fire</td>
+                <td>launch</td>
+              </tr>
+              <tr>
+                <td>Triple Inkstrike</td>
+                <td>三重龙卷风</td>
+                <td>three aimed throws</td>
+                <td>launch</td>
+              </tr>
+              <tr>
+                <td>Wave Breaker</td>
+                <td>弹跳声呐</td>
+                <td>thrown, then shock waves</td>
+                <td>launch</td>
+              </tr>
+              <tr>
+                <td>Triple Splashdown</td>
+                <td>终极着陆</td>
+                <td>slams</td>
+                <td>6.0.0</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note">
+          Lean's data also has Salmon Run forms of the Trizooka (终极发射) and
+          the Splashdown (超级着陆), which Inkipedia's list does not name.
+          Chinese names are the official ones from Lean's and stat.ink's tables
+          in the knowledge store.
+        </p>
+      </section>
+
+      <section aria-labelledby="h-dataplan">
+        <span class="eyebrow">5 · the data plan</span>
+        <h2 id="h-dataplan">What to record, collect and label</h2>
+        <div class="cards">
+          <article class="card" style="--c: var(--time)">
+            <span class="tag">Your jobs · policy and IDM</span>
+            <h3>Keep recording normal jobs</h3>
+            <p>
+              Every job adds about 6.5 minutes of true input for stages 1 and 3
+              and for the IDM. No special effort, but one addition helps: which
+              weapon each wave gave you (a marker per wave, or the HUD reader
+              reading it), so scores can be split by weapon class.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--video)">
+            <span class="tag">Practice blocks · IDM only</span>
+            <h3>Coverage by weapon class and special</h3>
+            <p>
+              Short blocks in the practice area that repeat what jobs hold too
+              few of: each weapon class's own inputs, each special, the signals.
+              They train the IDM, never the policy: they tie actions to the
+              view, but they are not the game.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--audio)">
+            <span class="tag">Top players · stage 2</span>
+            <h3>The corpus, labelled</h3>
+            <p>
+              Download (yt-dlp, as the #vod-review videos), keep the player's
+              own view inside jobs (the HUD reader and
+              <code>controllable.json</code>'s classifier drop lobbies, results,
+              overlays and spectator views), 360p 30 fps proxies, IDM labels as
+              probabilities, unsure stretches dropped, each wave tagged with its
+              weapon class and special.
+            </p>
+          </article>
+        </div>
+
+        <h3>Practice recording plan (about 1.7 hours, IDM only)</h3>
+        <p>
+          Recorded like today's technique sessions: one studio session per
+          block, same settings (motion 4.5, stick 5), and a marker from the
+          Studio's Techniques panel naming it (for example "Weapon: Splatana" or
+          "Special: Booyah Bomb"; added techniques are kept), so the IDM's
+          evaluation can report recall per class and per special. Today's 14
+          practice sessions already hold 8 techniques in about 5 minutes of
+          marked spans (23 to 74 s each).
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Block</th>
+                <th>Each</th>
+                <th>Count</th>
+                <th>Minutes</th>
+                <th>What to do</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Weapon class</td>
+                <td class="num">5 min</td>
+                <td class="num">11</td>
+                <td class="num">55</td>
+                <td>
+                  1 min firing at the dummies while turning (gyro sweeps left,
+                  right, up and down; near and far); 1 min the class's own
+                  inputs (table below); 1 min moving with it (swim, jumps, squid
+                  rolls, main strafe); 1 min bombs (R) and egg throws (A) with
+                  it in hand; 1 min free, as in a job
+                </td>
+              </tr>
+              <tr>
+                <td>Special</td>
+                <td class="num">3 min</td>
+                <td class="num">9</td>
+                <td class="num">27</td>
+                <td>
+                  at least 10 activations (R-stick click), each used as in a job
+                  to its end: aim and throw, ride, fly, slam; where they can be
+                  used repeatedly is a question for you (section 12)
+                </td>
+              </tr>
+              <tr>
+                <td>Signals</td>
+                <td class="num">3 min</td>
+                <td class="num">1</td>
+                <td class="num">3</td>
+                <td>
+                  "This way!" and "Booyah!" 20 times each, standing, swimming
+                  and while aiming; "Help!" only happens when splatted, so it
+                  comes from jobs
+                </td>
+              </tr>
+              <tr>
+                <td>Techniques</td>
+                <td class="num">+2 min</td>
+                <td class="num">8</td>
+                <td class="num">16</td>
+                <td>
+                  today's eight (squid roll, sub and main strafe, wall climb,
+                  hops, egg grab, egg throw, basket runs) to about 2 minutes
+                  each, with two different weapon classes
+                </td>
+              </tr>
+              <tr>
+                <td><b>Total</b></td>
+                <td></td>
+                <td></td>
+                <td class="num"><b>≈101</b></td>
+                <td>
+                  adds about 1.7 h to the IDM's 1.9 h of true input,
+                  concentrated on the rare actions
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Class</th>
+                <th>Its own minute</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Shooters</td>
+                <td>held fire, short bursts, firing while strafing</td>
+              </tr>
+              <tr>
+                <td>Blasters</td>
+                <td>
+                  single shots on the ground and in jumps, at several distances
+                </td>
+              </tr>
+              <tr>
+                <td>Rollers</td>
+                <td>
+                  rolling straight and turning; flicks on the ground and in
+                  jumps
+                </td>
+              </tr>
+              <tr>
+                <td>Brushes</td>
+                <td>fast flicks; brush runs</td>
+              </tr>
+              <tr>
+                <td>Chargers</td>
+                <td>
+                  partial and full charges; releasing at once and after holding
+                </td>
+              </tr>
+              <tr>
+                <td>Sloshers</td>
+                <td>single sloshes at several heights</td>
+              </tr>
+              <tr>
+                <td>Splatlings</td>
+                <td>partial and full spin-ups; firing while moving</td>
+              </tr>
+              <tr>
+                <td>Dualies</td>
+                <td>
+                  dodge rolls in four directions, rolls back to back, firing
+                  after a roll
+                </td>
+              </tr>
+              <tr>
+                <td>Brellas</td>
+                <td>sprays; opening the canopy; launching it</td>
+              </tr>
+              <tr>
+                <td>Stringers</td>
+                <td>partial and full draws, on the ground and in jumps</td>
+              </tr>
+              <tr>
+                <td>Splatanas</td>
+                <td>quick swipes; charged slashes; swipes and slashes mixed</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note">
+          The practice area offers the weapons it offers, so the eleven class
+          blocks can be spread over several rotations: record a class's block
+          whenever a rotation brings one not covered yet. The IDM already trains
+          on practice sessions; with the markers it can also sample windows
+          around the rare presses more often.
+        </p>
+      </section>
+
+      <section aria-labelledby="h-net">
+        <span class="eyebrow">6 · the network</span>
+        <h2 id="h-net">The IDM, made to look only back</h2>
+        <p>
+          The policy is the IDM's network with three changes
+          (<code>src/agentzero/policy/model.py</code>). Everything per frame is
+          the same, so IDM v3's checkpoint initialises all of it: every one of
+          its 205 tensors; only the camera turn fit is the policy's own. 24.1M
+          parameters train with the first two ResNet stages frozen, as in IDM
+          v3's recipe (12.7M with the whole frame encoder frozen).
+        </p>
+        <div class="board">
+          <svg
+            viewBox="0 0 960 340"
+            role="img"
+            aria-label="Causal policy architecture"
+          >
+            <defs>
+              <marker
+                id="arrow2"
+                viewBox="0 0 10 10"
+                refX="9"
+                refY="5"
+                markerWidth="7"
+                markerHeight="7"
+                orient="auto-start-reverse"
+              >
+                <path d="M0 0 L10 5 L0 10 z" fill="var(--muted)" />
+              </marker>
+            </defs>
+            <g font-size="12">
+              <rect
+                x="18"
+                y="40"
+                width="120"
+                height="84"
+                rx="6"
+                fill="var(--video-bg)"
+                stroke="var(--video)"
+              />
+              <text x="78" y="72" text-anchor="middle" font-weight="600">
+                5 + 64 frames
+              </text>
+              <text
+                x="78"
+                y="90"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                past only
+              </text>
+              <text
+                x="78"
+                y="108"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                360p · 2.1 s
+              </text>
+
+              <rect
+                x="170"
+                y="40"
+                width="140"
+                height="84"
+                rx="8"
+                fill="var(--video-bg)"
+                stroke="var(--video)"
+              />
+              <text x="240" y="68" text-anchor="middle" font-weight="600">
+                Causal stem
+              </text>
+              <text
+                x="240"
+                y="86"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                5×7×7, sees t−4 … t
+              </text>
+              <text
+                x="240"
+                y="104"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                IDM's taps, shifted
+              </text>
+
+              <rect
+                x="340"
+                y="40"
+                width="160"
+                height="84"
+                rx="8"
+                fill="var(--video-bg)"
+                stroke="var(--video)"
+              />
+              <text x="420" y="68" text-anchor="middle" font-weight="600">
+                ResNet-18 + grid
+              </text>
+              <text
+                x="420"
+                y="86"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                per frame, as the IDM
+              </text>
+              <text
+                x="420"
+                y="104"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                + motion t−1 → t
+              </text>
+
+              <rect
+                x="530"
+                y="40"
+                width="170"
+                height="84"
+                rx="8"
+                fill="var(--time-bg)"
+                stroke="var(--time)"
+              />
+              <text x="615" y="68" text-anchor="middle" font-weight="600">
+                Causal transformer
+              </text>
+              <text
+                x="615"
+                y="86"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                4 layers, causal mask
+              </text>
+              <text
+                x="615"
+                y="104"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                position i sees ≤ i
+              </text>
+
+              <rect
+                x="730"
+                y="40"
+                width="210"
+                height="84"
+                rx="8"
+                fill="var(--head-bg)"
+                stroke="var(--head)"
+              />
+              <text x="835" y="68" text-anchor="middle" font-weight="600">
+                IDM heads
+              </text>
+              <text
+                x="835"
+                y="86"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                22 buttons · 4 sticks
+              </text>
+              <text
+                x="835"
+                y="104"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                gyro · camera turn
+              </text>
+            </g>
+            <g
+              stroke="var(--muted)"
+              stroke-width="1.5"
+              fill="none"
+              marker-end="url(#arrow2)"
+            >
+              <line x1="138" y1="82" x2="166" y2="82" />
+              <line x1="310" y1="82" x2="336" y2="82" />
+              <line x1="500" y1="82" x2="526" y2="82" />
+              <line x1="700" y1="82" x2="726" y2="82" />
+            </g>
+            <g font-size="11">
+              <text x="18" y="178" class="t-muted">
+                what position t sees, and what it is scored on
+              </text>
+              <g>
+                <rect
+                  x="18"
+                  y="194"
+                  width="18"
+                  height="30"
+                  rx="3"
+                  fill="var(--inset)"
+                  stroke="var(--line)"
+                />
+                <rect
+                  x="40"
+                  y="194"
+                  width="18"
+                  height="30"
+                  rx="3"
+                  fill="var(--inset)"
+                  stroke="var(--line)"
+                />
+                <rect
+                  x="62"
+                  y="194"
+                  width="18"
+                  height="30"
+                  rx="3"
+                  fill="var(--inset)"
+                  stroke="var(--line)"
+                />
+                <rect
+                  x="84"
+                  y="194"
+                  width="18"
+                  height="30"
+                  rx="3"
+                  fill="var(--inset)"
+                  stroke="var(--line)"
+                />
+                <rect
+                  x="106"
+                  y="194"
+                  width="18"
+                  height="30"
+                  rx="3"
+                  fill="var(--inset)"
+                  stroke="var(--line)"
+                />
+                <text x="71" y="244" text-anchor="middle" class="t-faint">
+                  history
+                </text>
+              </g>
+              <rect
+                x="140"
+                y="194"
+                width="440"
+                height="30"
+                rx="3"
+                fill="var(--video-bg)"
+                stroke="var(--video)"
+              />
+              <text x="360" y="213" text-anchor="middle">
+                frames t−63 … t (the window, 64 tokens)
+              </text>
+              <rect
+                x="584"
+                y="194"
+                width="18"
+                height="30"
+                rx="3"
+                fill="var(--video)"
+              />
+              <text x="593" y="244" text-anchor="middle">t</text>
+              <g fill="none" stroke="var(--line)" stroke-dasharray="3 3">
+                <rect x="606" y="194" width="18" height="30" rx="3" />
+                <rect x="628" y="194" width="18" height="30" rx="3" />
+                <rect x="650" y="194" width="18" height="30" rx="3" />
+                <rect x="672" y="194" width="18" height="30" rx="3" />
+                <rect x="694" y="194" width="18" height="30" rx="3" />
+              </g>
+              <rect
+                x="716"
+                y="194"
+                width="18"
+                height="30"
+                rx="3"
+                fill="var(--head)"
+              />
+              <text x="725" y="244" text-anchor="middle">t+6</text>
+              <path
+                d="M593 186 C 593 160, 725 160, 725 186"
+                stroke="var(--head)"
+                fill="none"
+                stroke-width="1.5"
+                marker-end="url(#arrow2)"
+              />
+              <text x="659" y="154" text-anchor="middle" class="t-muted">
+                predicts this action
+              </text>
+              <text x="760" y="205">never seen:</text>
+              <text x="760" y="221" class="t-muted">frames after t</text>
+              <text x="18" y="286" class="t-faint">
+                The 5 history frames feed the stem and the first frame's motion
+                only;
+              </text>
+              <text x="18" y="304" class="t-faint">
+                before a video's start its first frame repeats (a still start,
+                as in the IDM).
+              </text>
+              <text x="18" y="322" class="t-faint">
+                Live, the newest frame always sits at the window's last position
+                once 64 frames have been seen.
+              </text>
+            </g>
+          </svg>
+        </div>
+        <div class="components">
+          <div class="component" style="--c: var(--video)">
+            <div class="component-text">
+              <span class="tag">Change 1 · the stem</span>
+              <h3>Same taps, looking back</h3>
+              <p>
+                The IDM's first layer is a 5-frame convolution over t−2 … t+2.
+                The policy keeps its 5 taps and weights but drops the padding in
+                time and feeds 4 frames of history instead, so the taps cover
+                t−4 … t: a frame's features are what the IDM computed two frames
+                earlier, which fine-tuning adapts to. Each frame's difference
+                from the previous one needs one more frame, hence 5 history
+                frames. Live, each new frame goes through the per-frame layers
+                once (<code>Stream.step</code>), with those 5 kept.
+              </p>
+              <div class="shape">[B, 5 + T, 3, 360, 640] → [B, T, 512]</div>
+            </div>
+          </div>
+          <div class="component" style="--c: var(--time)">
+            <div class="component-text">
+              <span class="tag">Change 2 · time</span>
+              <h3>A causal transformer over the last 64 frames</h3>
+              <p>
+                A triangular mask lets position i attend to positions ≤ i only,
+                so one pass trains every context length from 1 to 64 at once.
+                Positions are learned per slot; live, the window slides and the
+                transformer runs again over the last 64 cached tokens (the
+                ResNet is not rerun for old frames). A test checks that stepping
+                frame by frame gives the same outputs as the whole window, and
+                that changing frame k leaves every earlier output untouched.
+                Positions with fewer than 16 frames of context are not scored
+                (<code>--min-context</code>): live, the window is always full.
+              </p>
+            </div>
+          </div>
+          <div class="component" style="--c: var(--head)">
+            <div class="component-text">
+              <span class="tag">Change 3 · the target</span>
+              <h3>The action 6 frames later, in the IDM's action space</h3>
+              <p>
+                Heads, bins and loss are the IDM's: 22 buttons (binary), four
+                stick axes (11 mu-law bins), gyro pitch and yaw (21 bins, roll
+                ignored as the game does), the camera turn (21 bins) and the
+                consistency term that ties gyro and stick to the turn they make.
+                So the policy speaks the same language as IDM labels, and a
+                labelled top-player video is a training example as it is. The
+                values are what <i>our</i> controller would do at <i>our</i>
+                settings (motion 4.5, stick 5) to make the camera move as seen;
+                other players' settings do not matter.
+              </p>
+              <p>
+                <b>Camera as gyro alone.</b> Players split sideways turns
+                between yaw and the right stick because a wrist cannot keep
+                twisting; the bot can. By default
+                <code>agentzero-play</code> sends the turn head's prediction as
+                pure gyro (<code>yaw = turn_x / a</code>,
+                <code>pitch = turn_y / c</code> with the camera turn fit, right
+                stick x at rest), so the yaw/stick split the video cannot tell
+                stops mattering. <code>--camera components</code> sends the
+                predicted gyro and stick instead.
+              </p>
+              <p>
+                <b>Buttons at 30 fps.</b> One replay line per frame holds for 33
+                ms; the proxy writes it into every input report until the next.
+                A tap is one frame pressed; a hold is consecutive frames.
+                Decisions use thresholds tuned on validation, like the IDM's;
+                sampling (with a temperature) is the alternative once the policy
+                is good enough that determinism makes it loop. The techniques
+                you plan to record (inputs a few reports apart at ~120 Hz) will
+                eventually want a faster output than one action per frame.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <h3>Memory beyond two seconds</h3>
+        <p>
+          v0 sees 2.1 s. A job needs more: where the eggs are, which boss is
+          alive, how long the wave has left. Three ways to give it that, in the
+          order worth trying:
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Option</th>
+                <th>What it sees</th>
+                <th>Cost</th>
+                <th>Verdict</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Game state from the HUD reader</td>
+                <td>
+                  Wave, timer, eggs delivered and quota as a few extra inputs
+                  per frame (procon-rs <code>gameplay-vision hud</code>)
+                </td>
+                <td class="num">≈0</td>
+                <td>First: the facts a player tracks, exactly, for free</td>
+              </tr>
+              <tr>
+                <td>Two-rate context over cached tokens</td>
+                <td>
+                  The last 64 frames at 30 fps plus the last 60 s at 2 fps (120
+                  more tokens), from a frozen encoder whose tokens are computed
+                  once per frame
+                </td>
+                <td class="num">+≈3× transformer, encoder unchanged</td>
+                <td>
+                  Second, once the encoder is frozen after stage 2: 1 KB per
+                  frame cached, 100 h ≈ 11 GB
+                </td>
+              </tr>
+              <tr>
+                <td>Recurrent memory (Transformer-XL, as VPT)</td>
+                <td>
+                  Keys and values of earlier windows carried forward; training
+                  on consecutive windows in order
+                </td>
+                <td class="num">stateful sampling, more memory</td>
+                <td>Only if the two above are not enough</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section aria-labelledby="h-timing">
+        <span class="eyebrow">7 · timing</span>
+        <h2 id="h-timing">Why the target is 6 frames ahead</h2>
+        <p>
+          In a session, <code>actions[n]</code> are the reports sent
+          <code>video_delay_ms</code> before frame <i>n</i> was captured, the
+          input whose effect first shows in frame <i>n</i> (the IDM's
+          alignment). The bot sees frame <i>n</i> when it is captured plus its
+          loop latency, and what it sends then goes into the reports from that
+          moment on. In the recordings, those reports belong to frame <i>n</i> +
+          lead:
+        </p>
+        <div class="code-single">
+          <figure class="code" style="--c: var(--head)">
+            <figcaption>The lead <span>policy/actions.py</span></figcaption>
+            <pre><code>lead = <span class="tk-f">round</span>((video_delay_ms + loop_latency_ms) / frame_ms)
+     = <span class="tk-f">round</span>((<span class="tk-n">120</span>            + <span class="tk-n">80</span>)              / <span class="tk-n">33.3</span>) = <span class="tk-n">6</span>   <span class="tk-c"># 200 ms</span>
+<span class="tk-c"># video_delay_ms: the bot's setup (median of the 2026-09-27 calibrations, 104-159 ms)</span>
+<span class="tk-c"># loop_latency_ms: capture -&gt; model -&gt; network -&gt; proxy; v0 assumed 80,</span>
+<span class="tk-c"># section 8 measures about 20: 4 frames with direct capture</span></code></pre>
+          </figure>
+        </div>
+        <div class="cards">
+          <article class="card" style="--c: var(--time)">
+            <span class="tag">Why it is right</span>
+            <h3>The recordings' own delays cancel</h3>
+            <p>
+              Each session's delay only aligns its actions to its frames (410 ms
+              in the first session with the old frame queue, 104 to 159 ms
+              since); the bot's own delay is what sets the lead. And 200 ms is
+              about a human reaction time: the target is what you did while you
+              could only have seen frames up to <i>n</i>.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--head)">
+            <span class="tag">Why ≥ 1</span>
+            <h3>Otherwise it is an IDM</h3>
+            <p>
+              With lead 0 the frames already show the action's effect, and the
+              policy learns to read it off instead of deciding it. The dataset
+              refuses a lead below 1; a test checks that no frame a position
+              sees is later than its target minus the lead.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--audio)">
+            <span class="tag">The loop is faster than assumed</span>
+            <h3>A wrong lead is an early or late bot</h3>
+            <p>
+              Each 33 ms off makes every action a frame early or late. v0 was
+              trained for 80 ms of loop; the parts measured in section 8 add up
+              to about 20 ms, which makes the lead 4 frames with direct capture
+              (5 through the studio's preview), so v0 would act about 60 ms
+              early. Next: <code>--lead 4</code>, or several leads trained at
+              once and one picked at run time; the round-trip test (press, count
+              frames until the game shows it) settles it.
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <section aria-labelledby="h-loop">
+        <span class="eyebrow">8 · playing live</span>
+        <h2 id="h-loop">The real-time loop</h2>
+        <div class="board">
+          <svg
+            viewBox="0 0 960 200"
+            role="img"
+            aria-label="Real-time loop from the Switch through the capture, the policy and the proxy back to the Switch"
+          >
+            <defs>
+              <marker
+                id="arrow3"
+                viewBox="0 0 10 10"
+                refX="9"
+                refY="5"
+                markerWidth="7"
+                markerHeight="7"
+                orient="auto-start-reverse"
+              >
+                <path d="M0 0 L10 5 L0 10 z" fill="var(--muted)" />
+              </marker>
+            </defs>
+            <g font-size="12">
+              <rect
+                x="20"
+                y="40"
+                width="130"
+                height="64"
+                rx="8"
+                fill="var(--inset)"
+                stroke="var(--line)"
+              />
+              <text x="85" y="68" text-anchor="middle" font-weight="600">
+                Switch
+              </text>
+              <text
+                x="85"
+                y="86"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                HDMI out
+              </text>
+
+              <rect
+                x="190"
+                y="40"
+                width="150"
+                height="64"
+                rx="8"
+                fill="var(--video-bg)"
+                stroke="var(--video)"
+              />
+              <text x="265" y="68" text-anchor="middle" font-weight="600">
+                Capture card
+              </text>
+              <text
+                x="265"
+                y="86"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                1080p60 → V4L2
+              </text>
+
+              <rect
+                x="380"
+                y="40"
+                width="170"
+                height="64"
+                rx="8"
+                fill="var(--video-bg)"
+                stroke="var(--video)"
+              />
+              <text x="465" y="64" text-anchor="middle" font-weight="600">
+                ffmpeg → 360p RGB
+              </text>
+              <text
+                x="465"
+                y="82"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                --capture or the
+              </text>
+              <text
+                x="465"
+                y="96"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                studio's --preview
+              </text>
+
+              <rect
+                x="590"
+                y="40"
+                width="170"
+                height="64"
+                rx="8"
+                fill="var(--time-bg)"
+                stroke="var(--time)"
+              />
+              <text x="675" y="64" text-anchor="middle" font-weight="600">
+                agentzero-play
+              </text>
+              <text
+                x="675"
+                y="82"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                Stream.step on GPU
+              </text>
+              <text
+                x="675"
+                y="96"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                newest frame only
+              </text>
+
+              <rect
+                x="800"
+                y="40"
+                width="140"
+                height="64"
+                rx="8"
+                fill="var(--head-bg)"
+                stroke="var(--head)"
+              />
+              <text x="870" y="64" text-anchor="middle" font-weight="600">
+                Pi proxy
+              </text>
+              <text
+                x="870"
+                y="82"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                replay port 7332
+              </text>
+              <text
+                x="870"
+                y="96"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                every input report
+              </text>
+            </g>
+            <g
+              stroke="var(--muted)"
+              stroke-width="1.5"
+              fill="none"
+              marker-end="url(#arrow3)"
+            >
+              <line x1="150" y1="72" x2="186" y2="72" />
+              <line x1="340" y1="72" x2="376" y2="72" />
+              <line x1="550" y1="72" x2="586" y2="72" />
+              <line x1="760" y1="72" x2="796" y2="72" />
+              <path d="M870 104 C 870 170, 85 170, 85 108" />
+            </g>
+            <g font-size="11" class="t-faint">
+              <text x="465" y="126" text-anchor="middle">
+                frame age at action 4.6 ms
+              </text>
+              <text x="675" y="126" text-anchor="middle">model 4.2 ms</text>
+              <text x="430" y="188" text-anchor="middle">
+                USB report to the Switch: JSON line applied to every report (≈8
+                ms apart) until the next
+              </text>
+            </g>
+          </svg>
+        </div>
+        <h3>Latency budget on the 4070 SUPER</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Step</th>
+                <th>Time</th>
+                <th>How known</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Input → captured frame (game, HDMI, capture card)</td>
+                <td class="num">≈120 ms</td>
+                <td>measured: the sessions' calibrated video delay</td>
+              </tr>
+              <tr>
+                <td>Captured frame → 360p RGB in Python (direct V4L2)</td>
+                <td class="num">5–15 ms</td>
+                <td>
+                  estimate; not measurable while the studio holds the card
+                </td>
+              </tr>
+              <tr>
+                <td>
+                  … or through the studio's preview (H.264, WebSocket, decode)
+                </td>
+                <td class="num">+15–40 ms</td>
+                <td>estimate; the studio shows its encode time</td>
+              </tr>
+              <tr>
+                <td>Frame waiting + model in the loop (file played as live)</td>
+                <td class="num">4.6 ms (p95 5.8)</td>
+                <td>
+                  measured: <code>--capture "-re -i file"</code>, arrival →
+                  action ready
+                </td>
+              </tr>
+              <tr>
+                <td>
+                  Policy step (ResNet on 1 frame + 5 history, transformer over
+                  64)
+                </td>
+                <td class="num">4.2 ms (p95 6.2)</td>
+                <td>
+                  measured: <code>agentzero-play --timings</code> over a whole
+                  held-out job, bf16
+                </td>
+              </tr>
+              <tr>
+                <td>Network to the Pi, proxy applies at the next report</td>
+                <td class="num">1–9 ms</td>
+                <td>estimate: LAN plus half a report interval on average</td>
+              </tr>
+              <tr>
+                <td>
+                  <b>Loop after capture (sets the lead with the 120 ms)</b>
+                </td>
+                <td class="num"><b>≈20 ms</b></td>
+                <td>sum; the round-trip test replaces it</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          The budget per frame is 33 ms; the model uses 4.2, so the loop keeps
+          up at 30 fps with room to spare. The whole loop after capture is about
+          20 ms, well under the 80 ms v0's lead assumed (section 7). A live
+          source keeps only the newest frame: when the model falls behind,
+          frames are skipped and counted instead of queued, so an action never
+          answers a stale picture (23 of 600 were skipped in the live test,
+          while the model warmed up).
+        </p>
+        <h3>How actions are sent</h3>
+        <div class="code-grid">
+          <figure class="code" style="--c: var(--head)">
+            <figcaption>
+              One line per frame <span>replay port 7332</span>
+            </figcaption>
+            <pre><code>{<span class="tk-s">"buttons"</span>:[<span class="tk-s">"zr"</span>],<span class="tk-s">"left_stick"</span>:[<span class="tk-n">2100</span>,<span class="tk-n">3360</span>],
+ <span class="tk-s">"right_stick"</span>:[<span class="tk-n">2100</span>,<span class="tk-n">2100</span>],<span class="tk-s">"gyro"</span>:[<span class="tk-n">19</span>,-<span class="tk-n">51</span>,<span class="tk-n">41</span>]}
+<span class="tk-c"># src/replay.rs: fields replace the controller's;</span>
+<span class="tk-c"># gyro raw = deg/frame × 30 / 0.07 (int16);</span>
+<span class="tk-c"># sticks raw 12-bit; accel stays the controller's;</span>
+<span class="tk-c"># unknown keys are refused</span></code></pre>
+          </figure>
+          <figure class="code" style="--c: var(--time)">
+            <figcaption>Safety <span>agentzero-play</span></figcaption>
+            <pre><code><span class="tk-c"># default: dry run, prints / records only</span>
+--send PI:7332 --yes-control-the-switch  <span class="tk-c"># both, or refused</span>
+<span class="tk-c"># refused with --dry-run, and from a video file</span>
+--max-seconds <span class="tk-n">60</span>     <span class="tk-c"># default cap when sending</span>
+--mix                <span class="tk-c"># your controller still counts</span>
+<span class="tk-c"># on exit: a neutral line, then disconnect,</span>
+<span class="tk-c"># which gives the controller back</span></code></pre>
+          </figure>
+        </div>
+        <p class="note">
+          Sources: <code>--video</code> (any file, sampled at 30 fps),
+          <code>--capture</code> (any ffmpeg input: the capture card while the
+          studio has no input selected, since V4L2 is exclusive, or a file with
+          <code>-re</code> to simulate live) and <code>--preview</code> (the
+          studio's live preview over its WebSocket; set it to 30 fps and at
+          least 360p). <code>--record</code> writes a <code>.jsonl</code> the
+          studio's Replay panel plays; every run ends with what it would have
+          pressed.
+        </p>
+      </section>
+
+      <section aria-labelledby="h-eval">
+        <span class="eyebrow">9 · does it play?</span>
+        <h2 id="h-eval">Evaluation, and what v0 learned</h2>
+        <div class="cards">
+          <article class="card" style="--c: var(--time)">
+            <span class="tag">Offline</span>
+            <h3>Next-action scores on held-out jobs</h3>
+            <p>
+              <code>agentzero-policy-eval</code> predicts every frame of the
+              three validation jobs as live (windows slide by half, each target
+              scored with 32 to 64 frames of context) and scores it like the
+              IDM: button F1 over frames and onsets (±2 frames), stick, gyro and
+              camera turn correlations. Three references on the same frames:
+              <b>majority</b> (each button as in most training frames, i.e.
+              released; sticks and gyro at their training medians),
+              <b>prior</b> (each button pressed at random at its training rate)
+              and <b>repeat last</b> (the true action 6 frames earlier: an
+              oracle, strong because actions persist; beating it on onsets means
+              anticipating, not copying).
+            </p>
+          </article>
+          <article class="card" style="--c: var(--audio)">
+            <span class="tag">Shadow</span>
+            <h3>Live, without control</h3>
+            <p>
+              You play a job while the bot runs dry on the studio's preview with
+              <code>--record</code>; afterwards its actions are compared with
+              the session's true controller. Zero risk, real latency, real
+              lighting, and the same scores as offline.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--head)">
+            <span class="tag">Online</span>
+            <h3>Practice area first, you watching</h3>
+            <p>
+              1: the round-trip test (it presses, counts frames until the game
+              shows it) to fix the lead. 2: 10 to 30 s runs in the practice area
+              with <code>--mix</code>, your hands on the controller. Score:
+              seconds until you intervene, falls, shots on the dummies. 3: a
+              private job, one skill first, eggs delivered per wave. Never a
+              public job.
+            </p>
+          </article>
+        </div>
+
+        <h3>v0 on your jobs</h3>
+        <p>
+          <code>runs/policy/v0</code> (in the main checkout; one level down so
+          the studio's Predictor does not list it as an IDM): IDM v3's weights,
+          the 12 training jobs, the 3 validation jobs held out whole (they were
+          IDM v3's validation jobs too, so its initialisation has not seen
+          them). It ran all 3,000 steps in 50 minutes (5.3 passes over the
+          training frames), and the validation loss was still creeping down when
+          the learning rate reached zero: a longer schedule would gain a little.
+          Validation every 250 steps on 160 windows spread over the three jobs:
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Step</th>
+                <th>Validation loss</th>
+                <th>Button F1</th>
+                <th>Onset F1</th>
+                <th>Turn r x / y</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>250</td>
+                <td class="num">5.029</td>
+                <td class="num">0.171</td>
+                <td class="num">0.042</td>
+                <td class="num">0.24 / 0.19</td>
+              </tr>
+              <tr>
+                <td>500</td>
+                <td class="num">4.975</td>
+                <td class="num">0.202</td>
+                <td class="num">0.047</td>
+                <td class="num">0.28 / 0.19</td>
+              </tr>
+              <tr>
+                <td>750</td>
+                <td class="num">4.993</td>
+                <td class="num">0.201</td>
+                <td class="num">0.033</td>
+                <td class="num">0.27 / 0.20</td>
+              </tr>
+              <tr>
+                <td>1,000</td>
+                <td class="num">4.899</td>
+                <td class="num">0.213</td>
+                <td class="num">0.052</td>
+                <td class="num">0.27 / 0.23</td>
+              </tr>
+              <tr>
+                <td>1,250</td>
+                <td class="num">4.874</td>
+                <td class="num">0.202</td>
+                <td class="num">0.030</td>
+                <td class="num">0.29 / 0.26</td>
+              </tr>
+              <tr>
+                <td>1,500</td>
+                <td class="num">4.842</td>
+                <td class="num">0.247</td>
+                <td class="num">0.046</td>
+                <td class="num">0.28 / 0.26</td>
+              </tr>
+              <tr>
+                <td>1,750</td>
+                <td class="num">4.862</td>
+                <td class="num">0.243</td>
+                <td class="num">0.046</td>
+                <td class="num">0.28 / 0.24</td>
+              </tr>
+              <tr>
+                <td>2,000</td>
+                <td class="num">4.840</td>
+                <td class="num">0.228</td>
+                <td class="num">0.055</td>
+                <td class="num">0.30 / 0.25</td>
+              </tr>
+              <tr>
+                <td>2,250</td>
+                <td class="num">4.809</td>
+                <td class="num">0.246</td>
+                <td class="num">0.052</td>
+                <td class="num">0.31 / 0.26</td>
+              </tr>
+              <tr>
+                <td>2,500</td>
+                <td class="num">4.804</td>
+                <td class="num">0.264</td>
+                <td class="num">0.079</td>
+                <td class="num">0.31 / 0.26</td>
+              </tr>
+              <tr>
+                <td>2,750</td>
+                <td class="num">4.798</td>
+                <td class="num">0.261</td>
+                <td class="num">0.066</td>
+                <td class="num">0.31 / 0.25</td>
+              </tr>
+              <tr>
+                <td>3,000 (best)</td>
+                <td class="num">4.797</td>
+                <td class="num">0.264</td>
+                <td class="num">0.070</td>
+                <td class="num">0.31 / 0.26</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          The best checkpoint, scored over every frame of the three held-out
+          jobs (35,439 targets, lead 6), next to the references:
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Score</th>
+                <th>Majority</th>
+                <th>Prior (random)</th>
+                <th>Repeat last (oracle)</th>
+                <th>Policy v0</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Button F1 (frames)</td>
+                <td class="num">0.00</td>
+                <td class="num">0.09</td>
+                <td class="num">0.39</td>
+                <td class="num">0.29</td>
+              </tr>
+              <tr>
+                <td>Button F1 (onsets ±2)</td>
+                <td class="num">0.00</td>
+                <td class="num">0.04</td>
+                <td class="num">0.22</td>
+                <td class="num">0.08</td>
+              </tr>
+              <tr>
+                <td>Stick bin accuracy</td>
+                <td class="num">0.54</td>
+                <td class="num">0.54</td>
+                <td class="num">0.68</td>
+                <td class="num">0.65</td>
+              </tr>
+              <tr>
+                <td>Right stick x r</td>
+                <td class="num">0.00</td>
+                <td class="num">0.00</td>
+                <td class="num">0.15</td>
+                <td class="num">0.00</td>
+              </tr>
+              <tr>
+                <td>Gyro pitch r</td>
+                <td class="num">0.00</td>
+                <td class="num">0.00</td>
+                <td class="num">0.09</td>
+                <td class="num">0.27</td>
+              </tr>
+              <tr>
+                <td>Gyro yaw r</td>
+                <td class="num">0.00</td>
+                <td class="num">0.00</td>
+                <td class="num">0.27</td>
+                <td class="num">0.32</td>
+              </tr>
+              <tr>
+                <td>Gyro error (degrees a frame)</td>
+                <td class="num">0.36</td>
+                <td class="num">0.36</td>
+                <td class="num">0.43</td>
+                <td class="num">0.34</td>
+              </tr>
+              <tr>
+                <td>Camera turn x r (turn head)</td>
+                <td class="num">—</td>
+                <td class="num">—</td>
+                <td class="num">—</td>
+                <td class="num">0.32</td>
+              </tr>
+              <tr>
+                <td>Camera turn y r (turn head)</td>
+                <td class="num">—</td>
+                <td class="num">—</td>
+                <td class="num">—</td>
+                <td class="num">0.28</td>
+              </tr>
+              <tr>
+                <td>Camera turn x r (from gyro + stick)</td>
+                <td class="num">0.00</td>
+                <td class="num">0.00</td>
+                <td class="num">0.24</td>
+                <td class="num">0.30</td>
+              </tr>
+              <tr>
+                <td>Camera turn y r (from gyro + stick)</td>
+                <td class="num">0.00</td>
+                <td class="num">0.00</td>
+                <td class="num">0.09</td>
+                <td class="num">0.27</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          Per button (F1 over frames / over onsets ±2 frames; presses in the
+          held-out jobs):
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Button</th>
+                <th>Presses</th>
+                <th>Prior (random)</th>
+                <th>Repeat last (oracle)</th>
+                <th>Policy v0</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>zr</td>
+                <td class="num">616</td>
+                <td class="num">0.33 / 0.12</td>
+                <td class="num">0.79 / 0.18</td>
+                <td class="num">0.69 / 0.07</td>
+              </tr>
+              <tr>
+                <td>zl</td>
+                <td class="num">468</td>
+                <td class="num">0.37 / 0.09</td>
+                <td class="num">0.82 / 0.03</td>
+                <td class="num">0.79 / 0.13</td>
+              </tr>
+              <tr>
+                <td>b</td>
+                <td class="num">382</td>
+                <td class="num">0.12 / 0.08</td>
+                <td class="num">0.49 / 0.08</td>
+                <td class="num">0.34 / 0.13</td>
+              </tr>
+              <tr>
+                <td>a</td>
+                <td class="num">186</td>
+                <td class="num">0.02 / 0.04</td>
+                <td class="num">0.16 / 0.24</td>
+                <td class="num">0.24 / 0.18</td>
+              </tr>
+              <tr>
+                <td>r</td>
+                <td class="num">187</td>
+                <td class="num">0.06 / 0.04</td>
+                <td class="num">0.56 / 0.01</td>
+                <td class="num">0.32 / 0.06</td>
+              </tr>
+              <tr>
+                <td>y</td>
+                <td class="num">132</td>
+                <td class="num">0.01 / 0.03</td>
+                <td class="num">0.63 / 0.82</td>
+                <td class="num">0.46 / 0.24</td>
+              </tr>
+              <tr>
+                <td>r_stick</td>
+                <td class="num">6</td>
+                <td class="num">0.00 / 0.00</td>
+                <td class="num">0.00 / 0.00</td>
+                <td class="num">0.00 / 0.00</td>
+              </tr>
+              <tr>
+                <td>up</td>
+                <td class="num">5</td>
+                <td class="num">0.00 / 0.00</td>
+                <td class="num">0.04 / 0.00</td>
+                <td class="num">0.12 / 0.00</td>
+              </tr>
+              <tr>
+                <td>down</td>
+                <td class="num">26</td>
+                <td class="num">0.00 / 0.00</td>
+                <td class="num">0.46 / 0.81</td>
+                <td class="num">0.00 / 0.00</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          v0 learned something real, mostly the easy part. It beats the two
+          references that ignore the picture on every score: button F1 0.29
+          against 0.09 at best, onsets 0.08 against 0.04, and camera
+          correlations of 0.27 to 0.32 where they have none. The repeat-last
+          oracle still wins on buttons (0.39, onsets 0.22; its onset score is
+          lifted by rhythmic tapping of Y and “Booyah!”, where a 6-frame shift
+          lands on the next tap), but v0 predicts the camera 200 ms ahead better
+          than copying the current motion (gyro pitch r 0.27 against 0.09, yaw
+          0.32 against 0.27, vertical turn 0.28 against 0.09) and catches ZL and
+          B presses as they start better than the oracle does: the first signs
+          of anticipating rather than copying. Button thresholds were tuned on
+          validation windows, so the button scores are a little optimistic. It
+          never presses the special (6 presses in the held-out jobs), and the
+          right stick's x never leaves rest, which the camera as gyro makes
+          harmless.
+        </p>
+
+        <h3>What it would press: a dry run over a held-out job</h3>
+        <p>
+          <code>agentzero-play --dry-run</code> over the whole of
+          2026-09-27_14-04-14 (a validation job, 7.7 minutes where the game
+          follows the controller), frame by frame as live, next to what you
+          pressed on the same frames:
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Button</th>
+                <th>Policy: held</th>
+                <th>Policy: presses a minute</th>
+                <th>You: held</th>
+                <th>You: presses a minute</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>zr</td>
+                <td class="num">37.9%</td>
+                <td class="num">88.2</td>
+                <td class="num">34.4%</td>
+                <td class="num">29.4</td>
+              </tr>
+              <tr>
+                <td>zl</td>
+                <td class="num">39.4%</td>
+                <td class="num">82.9</td>
+                <td class="num">34.3%</td>
+                <td class="num">22.2</td>
+              </tr>
+              <tr>
+                <td>b</td>
+                <td class="num">22.4%</td>
+                <td class="num">160.5</td>
+                <td class="num">9.9%</td>
+                <td class="num">19.8</td>
+              </tr>
+              <tr>
+                <td>a</td>
+                <td class="num">7.7%</td>
+                <td class="num">36.9</td>
+                <td class="num">2.1%</td>
+                <td class="num">9.4</td>
+              </tr>
+              <tr>
+                <td>r</td>
+                <td class="num">7.3%</td>
+                <td class="num">35.7</td>
+                <td class="num">6.3%</td>
+                <td class="num">8.7</td>
+              </tr>
+              <tr>
+                <td>y</td>
+                <td class="num">1.8%</td>
+                <td class="num">4.4</td>
+                <td class="num">1.3%</td>
+                <td class="num">6.6</td>
+              </tr>
+              <tr>
+                <td>r_stick</td>
+                <td class="num">0.0%</td>
+                <td class="num">0.0</td>
+                <td class="num">0.1%</td>
+                <td class="num">0.4</td>
+              </tr>
+              <tr>
+                <td>up</td>
+                <td class="num">0.0%</td>
+                <td class="num">0.0</td>
+                <td class="num">0.0%</td>
+                <td class="num">0.1</td>
+              </tr>
+              <tr>
+                <td>left stick pushed</td>
+                <td class="num" colspan="2">50.2% of frames</td>
+                <td class="num" colspan="2">80.5% of frames</td>
+              </tr>
+              <tr>
+                <td>camera turn, x / y (px/s)</td>
+                <td class="num" colspan="2">42 / 15</td>
+                <td class="num" colspan="2">111 / 40</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          It holds ZR, ZL, R and Y about as much of the time as you did, but in
+          many short presses: 88 ZR presses a minute against your 29, 160 B
+          presses against 20. Each frame is decided on its own, and
+          probabilities near a threshold flicker; hysteresis (a higher threshold
+          to press than to release), a minimum hold, or predicting a few frames'
+          actions at once are the fixes to try before any online test. It is
+          also timid: the left stick pushed half the time against your 80%, and
+          the camera turning at about 40% of your speed (uncertain futures pull
+          its predictions towards the mean; its turns correlate 0.20 with yours
+          on this job). No special, no signals.
+        </p>
+        <p class="note">
+          Offline scores measure imitation, not play: a policy that scores well
+          can still drift into situations you never were in and not recover
+          (compounding errors). Only the online tests decide.
+        </p>
+      </section>
+
+      <section aria-labelledby="h-compute">
+        <span class="eyebrow">10 · what it costs</span>
+        <h2 id="h-compute">Compute, measured and estimated</h2>
+        <p>
+          Measured on the RTX 4070 SUPER (12 GB, of which a desktop leaves about
+          8.3 GiB), batches of 4 windows of 64 frames (+5 history) in two
+          halves, bf16, <code>nice</code> 10:
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Run</th>
+                <th>Trainable</th>
+                <th>Time per step</th>
+                <th>GPU memory (reserved / allocated)</th>
+                <th>Data wait</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>
+                  v0: fine-tune (stages 1–2 frozen), compiled, 2 loader workers,
+                  3,000 steps
+                </td>
+                <td class="num">24.1M</td>
+                <td class="num">0.82 s</td>
+                <td class="num">6.1 / 4.1 GiB</td>
+                <td class="num">0.00 s</td>
+              </tr>
+              <tr>
+                <td>Smoke test: the same, 4 loader workers, 100 steps</td>
+                <td class="num">24.1M</td>
+                <td class="num">0.81 s</td>
+                <td class="num">6.1 / 4.1 GiB</td>
+                <td class="num">0.00 s</td>
+              </tr>
+              <tr>
+                <td>
+                  Smoke test: frozen encoder (transformer and heads), eager
+                </td>
+                <td class="num">12.7M</td>
+                <td class="num">0.57 s</td>
+                <td class="num">5.1 / 3.9 GiB</td>
+                <td class="num">0.00 s</td>
+              </tr>
+              <tr>
+                <td>Smoke test: fine-tune, eager, no gradient checkpointing</td>
+                <td class="num">24.1M</td>
+                <td colspan="3">
+                  out of memory at the first step (8.3 GiB in use); eager runs
+                  now checkpoint
+                </td>
+              </tr>
+              <tr>
+                <td>Forward only (evaluation, IDM-style labelling)</td>
+                <td class="num">—</td>
+                <td colspan="3">
+                  113 frames/s of video end to end (loading, decoding and each
+                  frame twice included): a lower bound for labelling
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note">
+          RAM matters as much on this host: the trainer holds about 4 GB and
+          each loader worker 0.8 to 0.9 GB, so v0 ran with 2 workers, decoded
+          its validation windows in the main process and compiled without
+          inductor's pool of a process per core (which had added several GB).
+          That kept it at about 5.5 GB beside a desktop.
+        </p>
+        <p>
+          The calculator scales from those numbers; other GPUs and resolutions
+          are <b>estimates</b> (throughput ratios from their bf16 tensor
+          throughput; the encoder's cost taken as proportional to pixels). Hours
+          of labelled play are a slider because the corpus does not exist yet.
+        </p>
+        <div class="calc" id="calc">
+          <div class="controls">
+            <div class="control">
+              <label for="hours"
+                >Hours of labelled play
+                <output id="hours-out" for="hours">100 h</output></label
+              >
+              <input
+                id="hours"
+                type="range"
+                min="0"
+                max="3"
+                step="0.01"
+                value="2"
+              />
+            </div>
+            <div class="control">
+              <label for="epochs"
+                >Passes over the data
+                <output id="epochs-out" for="epochs">4</output></label
+              >
+              <input
+                id="epochs"
+                type="range"
+                min="1"
+                max="20"
+                step="1"
+                value="4"
+              />
+            </div>
+            <div class="control">
+              <label>Input resolution</label>
+              <div class="seg" role="group" aria-label="Resolution">
+                <button type="button" data-res="1" aria-pressed="true">
+                  640×360
+                </button>
+                <button type="button" data-res="0.5625" aria-pressed="false">
+                  480×270
+                </button>
+                <button type="button" data-res="0.25" aria-pressed="false">
+                  320×180
+                </button>
+              </div>
+            </div>
+            <div class="control">
+              <label>Frame encoder</label>
+              <div class="seg" role="group" aria-label="Frame encoder">
+                <button type="button" data-mode="tune" aria-pressed="true">
+                  fine-tuned
+                </button>
+                <button type="button" data-mode="frozen" aria-pressed="false">
+                  frozen
+                </button>
+              </div>
+            </div>
+            <div class="control">
+              <label>GPU</label>
+              <div class="seg" role="group" aria-label="GPU">
+                <button type="button" data-gpu="1" aria-pressed="true">
+                  4070 SUPER
+                </button>
+                <button type="button" data-gpu="1.4" aria-pressed="false">
+                  4080
+                </button>
+                <button type="button" data-gpu="1.6" aria-pressed="false">
+                  5080
+                </button>
+                <button type="button" data-gpu="4" aria-pressed="false">
+                  H100
+                </button>
+              </div>
+            </div>
+            <p class="note">
+              A pass is one window per 64 frames: every frame seen once. v0 made
+              5.3 passes over its 1.3 hours; hundreds of hours want fewer.
+            </p>
+          </div>
+          <div class="results" id="results" aria-live="polite"></div>
+        </div>
+        <h3>Resolution for the policy: numbers, no decision</h3>
+        <p>
+          The IDM stays at 640×360. The policy could see less, since it has to
+          decide, not measure sub-pixel camera motion; but Salmon Run hides
+          small, decisive things. Step times are measured (random weights,
+          <code>Stream.step</code>, bf16, 350 frames each); object sizes are
+          from what you labelled in the Inkspector (263 frames, at 360p):
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Input</th>
+                <th>Pixels</th>
+                <th>Encoder compute</th>
+                <th>Policy step, median (p95)</th>
+                <th>Golden egg, small (p10: 15.5 px tall at 360p)</th>
+                <th>Golden egg, typical (p50: 36 px)</th>
+                <th>ResNet's last grid</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>640×360 (the IDM's)</td>
+                <td class="num">230k</td>
+                <td class="num">1×</td>
+                <td class="num">4.5 ms (7.6)</td>
+                <td class="num">15.5 px</td>
+                <td class="num">36 px</td>
+                <td class="num">12×20</td>
+              </tr>
+              <tr>
+                <td>480×270</td>
+                <td class="num">130k</td>
+                <td class="num">0.56×</td>
+                <td class="num">3.6 ms (6.0)</td>
+                <td class="num">11.6 px</td>
+                <td class="num">27 px</td>
+                <td class="num">9×15</td>
+              </tr>
+              <tr>
+                <td>320×180</td>
+                <td class="num">58k</td>
+                <td class="num">0.25×</td>
+                <td class="num">3.5 ms (6.2)</td>
+                <td class="num">7.8 px</td>
+                <td class="num">18 px</td>
+                <td class="num">6×10</td>
+              </tr>
+              <tr>
+                <td>256×144</td>
+                <td class="num">37k</td>
+                <td class="num">0.16×</td>
+                <td class="num">3.4 ms (6.9)</td>
+                <td class="num">6.2 px</td>
+                <td class="num">14 px</td>
+                <td class="num">5×8</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="cards">
+          <article class="card" style="--c: var(--time)">
+            <span class="tag">For lower</span>
+            <h3>Cheaper to train, not faster to run</h3>
+            <p>
+              At 180p training is roughly 3–4× cheaper per window (the encoder
+              is most of a training step), so the same GPU-days cover 3–4× more
+              labelled hours, and the cached-token path gets cheaper too. Live,
+              it saves almost nothing: 4.5 ms at 360p against 3.4 ms at 144p,
+              since the transformer over 64 tokens and the kernel launches cost
+              the same at any size.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--head)">
+            <span class="tag">Against</span>
+            <h3>Small things vanish</h3>
+            <p>
+              A distant Golden Egg is 8 px at 180p, 2 px after the stem, less
+              than one cell of the final grid. Smallfry, Snatchers, the ink tank
+              and teammates' status icons shrink alike. IDM v3's weights were
+              learned at 360p and would have to relearn their scale.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--audio)">
+            <span class="tag">Middle ways</span>
+            <h3>Two views</h3>
+            <p>
+              A low-resolution full frame plus a 360p crop of the centre (the
+              crosshair's surroundings), or the HUD read by the HUD reader as
+              numbers. Measure before choosing: train two policies on the same
+              data and compare onset F1 and online behaviour.
+            </p>
+          </article>
+        </div>
+        <p class="note">
+          Flagged for you (section 12): which resolution the policy should use.
+          v0 uses 640×360 so it starts from IDM v3's weights unchanged.
+        </p>
+      </section>
+
+      <section aria-labelledby="h-risks">
+        <span class="eyebrow">11 · what can go wrong</span>
+        <h2 id="h-risks">Risks</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Risk</th>
+                <th>Why it matters</th>
+                <th>What to do</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>No top-player corpus</td>
+                <td>
+                  Stage 2 is the whole point; an hour and a half of your play
+                  cannot teach a job
+                </td>
+                <td>
+                  Name sources (section 12); meanwhile test labelling on the
+                  44.5 h on disk
+                </td>
+              </tr>
+              <tr>
+                <td>Weapon classes and specials the IDM has not seen</td>
+                <td>
+                  Its labels for a charger's or a splatling's ZR, or for a
+                  special, would be guesses; the policy imitates them
+                </td>
+                <td>
+                  Practice blocks per class and special (section 5); score the
+                  IDM per class; tag each wave's weapon in the corpus and hold
+                  back classes it labels badly
+                </td>
+              </tr>
+              <tr>
+                <td>IDM labels too weak for buttons</td>
+                <td>
+                  IDM v3's validation button F1 is 0.42 and onset F1 0.25
+                  (tuned, optimistic); a policy imitates the labels' mistakes
+                </td>
+                <td>
+                  Soft labels (probabilities), drop unsure stretches, grow the
+                  IDM with more of your jobs; fine-tune on true input (stage 3)
+                </td>
+              </tr>
+              <tr>
+                <td>Other players' footage looks different</td>
+                <td>
+                  Facecams, overlays, stream compression, 60 fps, other weapons
+                  and stages
+                </td>
+                <td>
+                  Filter by the HUD classifier; crop overlays; subsample to 30
+                  fps; check IDM agreement on your own streamed-and-compressed
+                  video
+                </td>
+              </tr>
+              <tr>
+                <td>Copying instead of deciding</td>
+                <td>
+                  Actions persist, so "keep doing what the picture shows" scores
+                  well offline
+                </td>
+                <td>
+                  Report the repeat-last reference; score onsets; no past
+                  actions as input in v0
+                </td>
+              </tr>
+              <tr>
+                <td>Compounding errors online</td>
+                <td>
+                  Small mistakes lead to situations the data never showed (stuck
+                  on a wall, facing the sky)
+                </td>
+                <td>
+                  Interventions as data (stage 4); short runs;
+                  <code>--mix</code>
+                </td>
+              </tr>
+              <tr>
+                <td>Wrong lead</td>
+                <td>
+                  Every 33 ms of unplanned latency makes every action a frame
+                  late
+                </td>
+                <td>
+                  Round-trip test first; several leads trained at once later
+                </td>
+              </tr>
+              <tr>
+                <td>GPU and memory shared with the studio and other jobs</td>
+                <td>
+                  The studio records with NVENC; a training run holds 6 GiB of
+                  GPU memory and several GB of RAM
+                </td>
+                <td>
+                  Your call (section 12): run the bot on the 4080 / 5080 machine
+                  over the preview, or allow inference during recording;
+                  training only when nothing else runs
+                </td>
+              </tr>
+              <tr>
+                <td>Capture card is exclusive</td>
+                <td>V4L2 opens once; the studio holds it</td>
+                <td>
+                  <code>--preview</code> (adds encode latency) or no input in
+                  the studio while the bot plays
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section aria-labelledby="h-questions">
+        <span class="eyebrow">12 · for you</span>
+        <h2 id="h-questions">Open questions</h2>
+        <ul class="plain">
+          <li>
+            <b>Top-player sources.</b> Which players or channels? Ideal: their
+            own point of view, Splatoon 3, full jobs (not highlights), 720p or
+            more, few overlays. Streamers who keep VODs give the most hours; how
+            many, and is downloading them fine with you (yt-dlp, 480p like the
+            corpus, or 720p)?
+          </li>
+          <li>
+            <b>Where can a special be used again and again?</b> The practice
+            area, a Private Job, or the battle test range with a weapon kit that
+            has it (same animation, different HUD)? And does the practice area
+            give any weapon, or only the rotation's?
+          </li>
+          <li>
+            <b>The practice plan</b> (section 5): about 1.7 hours in blocks of 3
+            to 5 minutes. Does it fit how you play, and which classes and
+            specials first?
+          </li>
+          <li>
+            <b>Weapon per wave.</b> Mark it while recording, or teach the HUD
+            reader to read it (if the HUD shows it clearly enough)?
+          </li>
+          <li>
+            <b>Specials and signals in online tests.</b> Should the first runs
+            keep the R-stick click and the d-pad out of what the bot sends? And
+            are your "Booyah!" bursts cheering, or part of the play?
+          </li>
+          <li>
+            <b>Resolution for the policy</b> (section 10): 640×360 like the IDM,
+            480×270, 320×180, or two views. No decision taken; v0 is 360p.
+          </li>
+          <li>
+            <b>What should it learn first?</b> Egg running in a private job,
+            staying alive, shooting Smallfry in the practice area, or following
+            you around? A narrow first skill makes online scoring possible with
+            little data.
+          </li>
+          <li>
+            <b>GPU while recording.</b> May the bot run inference on this GPU
+            while the studio records its play (for shadow and online tests), or
+            should it run on the 4080 / 5080 machine, reading the studio's
+            preview over the network?
+          </li>
+          <li>
+            <b>Private jobs.</b> Can you run a private job alone for the bot (or
+            with a second account), and on which stage and weapons first?
+          </li>
+          <li>
+            <b>First online test mode.</b> Replace the controller, or
+            <code>--mix</code> so your inputs still count? And is 60 s the right
+            cap?
+          </li>
+          <li>
+            <b>Cloud budget.</b> Past about 100 hours of labelled video, a
+            rented H100 (~$2–4/h) cuts the wall time severalfold (calculator
+            above); worth it?
+          </li>
+        </ul>
+      </section>
+
+      <section aria-labelledby="h-scripts">
+        <span class="eyebrow">13 · what exists now</span>
+        <h2 id="h-scripts">The scripts</h2>
+        <ul class="plain">
+          <li>
+            <code>agentzero-inventory</code>: hours of your job and practice
+            sessions (recorded, controllable, in waves, split part), and the
+            other players' videos on disk (count, hours, resolution, frame rate,
+            era).
+          </li>
+          <li>
+            <code>agentzero-policy-train --init-idm runs/v3/best.pt</code>:
+            stage 1, smoke-test sized by default (300 steps); v0 used
+            <code
+              >--steps 3000 --warmup 100 --val-every 250 --val-windows 160
+              --patience 4 --workers 2</code
+            >. <code>--freeze-encoder</code>
+            trains the transformer and heads only; output under
+            <code>runs/policy/</code>.
+          </li>
+          <li>
+            <code
+              >agentzero-policy-eval --checkpoint runs/policy/v0/best.pt</code
+            >: the offline scores and the three references.
+          </li>
+          <li>
+            <code>agentzero-play --checkpoint … --video FILE --dry-run</code>
+            (or <code>--capture</code>, <code>--preview</code>): what it would
+            send and a summary of what it would have pressed, with
+            <code>--record</code> and <code>--timings</code>. Sending needs
+            <code>--send HOST:7332 --yes-control-the-switch</code>.
+          </li>
+        </ul>
+        <p class="note">
+          Measured on this page: the inventory and press counts, the object
+          sizes, v0's training, scores and dry run, the smoke test's step times
+          and memory, and the policy's time per frame and frame age. Everything
+          else (other GPUs, other resolutions' training cost, latency steps
+          marked estimate, hours for future corpora) is an estimate to reason
+          with.
+        </p>
+      </section>
+    </main>
+    <script>
+      (() => {
+        // Measured on the RTX 4070 SUPER (v0's run; the frozen encoder in the
+        // smoke test, eager); the rest are estimates
+        const STEP_S = { tune: 0.823, frozen: 0.57 }; // 4 windows of 64 frames
+        const FWD_FPS = 112.9; // forward only, with decoding: IDM-style labelling
+        const FRAMES_PER_STEP = 4 * 64;
+        const ENCODER_SHARE = { tune: 0.9, frozen: 0.8 }; // of a step, scales with pixels (estimate)
+        const PROXY_GB_PER_H = 2.1; // 360p H.264 CRF 18 proxies, measured on the sessions
+        const TOKEN_KB_PER_FRAME = 1; // 512 bf16 numbers
+        const H100_PER_H = 3; // USD, middle of 2-4
+        const state = { hours: 100, epochs: 4, res: 1, mode: "tune", gpu: 1 };
+
+        const dur = (s) => {
+          if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min`;
+          if (s < 3 * 86400) return `${(s / 3600).toFixed(1)} h`;
+          return `${(s / 86400).toFixed(1)} days`;
+        };
+        const gb = (x) =>
+          x >= 1000
+            ? `${(x / 1000).toFixed(1)} TB`
+            : `${x.toFixed(x < 10 ? 1 : 0)} GB`;
+
+        function render() {
+          const frames = state.hours * 3600 * 30;
+          const stepsPerEpoch = frames / FRAMES_PER_STEP;
+          const share = ENCODER_SHARE[state.mode];
+          const step =
+            (STEP_S[state.mode] * (1 - share + share * state.res)) / state.gpu;
+          const train = stepsPerEpoch * state.epochs * step;
+          const label = frames / (FWD_FPS * state.gpu);
+          const cloud =
+            state.gpu === 4
+              ? `≈ $${Math.round(((train + label) / 3600) * H100_PER_H)} on a rented H100`
+              : "own GPU";
+          const results = [
+            [
+              "Frames",
+              `${(frames / 1e6).toFixed(1)} M`,
+              `${state.hours.toFixed(state.hours < 10 ? 1 : 0)} h at 30 fps`,
+              "",
+            ],
+            [
+              "Steps per pass",
+              `${Math.round(stepsPerEpoch).toLocaleString("en")}`,
+              "4 windows of 64 frames each",
+              "",
+            ],
+            [
+              "Training",
+              dur(train),
+              `${state.epochs} passes, ${step.toFixed(2)} s a step`,
+              train > 14 * 86400 ? "bad" : "ok",
+            ],
+            [
+              "IDM labelling",
+              dur(label),
+              "360p, forward only, decoding included",
+              "",
+            ],
+            [
+              "360p proxies",
+              gb(state.hours * PROXY_GB_PER_H),
+              "local disk, 2.1 GB per hour",
+              "",
+            ],
+            [
+              "Cached tokens",
+              gb((frames * TOKEN_KB_PER_FRAME) / 1e6),
+              "for a frozen encoder",
+              "",
+            ],
+          ];
+          const box = document.getElementById("results");
+          box.innerHTML = results
+            .map(
+              ([k, v, n, cls]) =>
+                `<div class="result ${cls}"><span class="k">${k}</span><span class="v">${v}</span><span class="n">${n}</span></div>`,
+            )
+            .join("");
+          const verdict = document.createElement("p");
+          verdict.className = "verdict";
+          verdict.textContent =
+            (state.gpu === 1
+              ? "Measured base times; "
+              : "Scaled from the 4070 SUPER by an estimated throughput ratio; ") +
+            (state.res === 1
+              ? "360p as measured. "
+              : "lower resolution scaled by pixels (estimate). ") +
+            cloud +
+            ".";
+          box.append(verdict);
+          document.getElementById("hours-out").textContent =
+            `${state.hours.toFixed(state.hours < 10 ? 1 : 0)} h`;
+          document.getElementById("epochs-out").textContent = `${state.epochs}`;
+        }
+
+        document.getElementById("hours").addEventListener("input", (e) => {
+          state.hours = Math.pow(10, parseFloat(e.target.value));
+          render();
+        });
+        document.getElementById("epochs").addEventListener("input", (e) => {
+          state.epochs = parseInt(e.target.value, 10);
+          render();
+        });
+        for (const group of document.querySelectorAll(".seg")) {
+          group.addEventListener("click", (e) => {
+            const button = e.target.closest("button");
+            if (!button) return;
+            for (const b of group.querySelectorAll("button"))
+              b.setAttribute("aria-pressed", String(b === button));
+            if (button.dataset.res) state.res = Number(button.dataset.res);
+            if (button.dataset.mode) state.mode = button.dataset.mode;
+            if (button.dataset.gpu) state.gpu = Number(button.dataset.gpu);
+            render();
+          });
+        }
+        render();
+      })();
+    </script>
+  </body>
+</html>
