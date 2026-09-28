@@ -28,12 +28,12 @@ a better loss, thresholds tuned on the validation windows at the end,
 records (a ``session.json`` under the dataset root without
 ``stopped_at_unix_ms``).
 
-On the GPU the model is compiled; gradient checkpointing is off when the
-GPU has room for it (``--checkpointing auto``, the IDM's
-:func:`~agentzero.idm.train.use_checkpointing`), except eagerly
-(``--no-compile``): the IDM's memory figures are the compiled model's, and
-eagerly two windows without checkpointing did not fit in the 8.3 GiB a
-desktop leaves on a 12 GB card.
+On the GPU the model is compiled, and ``--checkpointing auto`` decides as
+the IDM's :func:`~agentzero.idm.train.use_checkpointing` does: off when
+compiled, eagerly (``--no-compile``) on unless the GPU has room (two windows
+without it did not fit in the 8.3 GiB a desktop leaves on a 12 GB card).
+Loader workers end with the trainer, however it ends
+(:func:`~agentzero.data.dataset.exit_with`).
 
 Usage::
 
@@ -45,6 +45,7 @@ Usage::
 """
 
 import argparse
+import functools
 import json
 import math
 import os
@@ -59,6 +60,7 @@ from torch._inductor import config as inductor_config
 from torch.utils.data import DataLoader, RandomSampler, Subset
 
 from agentzero.data.controller import BUTTON_NAMES
+from agentzero.data.dataset import exit_with
 from agentzero.data.session import find_sessions, load_session, practice_sessions
 from agentzero.idm.actions import decode, targets
 from agentzero.idm.augment import augment
@@ -322,8 +324,8 @@ def main() -> None:
     parts = max(1, args.batch // args.accumulate)
     free = torch.cuda.mem_get_info()[0] if device.type == "cuda" else None
     model.encoder.checkpointing = use_checkpointing(
-        args.checkpointing, parts, free
-    ) or (args.checkpointing == "auto" and free is not None and not compiled)
+        args.checkpointing, parts, free, compiled
+    )
     print(
         f"{parts} windows per forward pass, gradient checkpointing "
         + ("on" if model.encoder.checkpointing else "off")
@@ -354,6 +356,7 @@ def main() -> None:
         "num_workers": args.workers,
         "pin_memory": device.type == "cuda",
         "persistent_workers": args.workers > 0,
+        "worker_init_fn": functools.partial(exit_with, os.getpid()),
     }
     train_loader = DataLoader(
         train_set, args.batch, sampler=sampler, drop_last=True, **loader_args
