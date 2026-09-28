@@ -19,10 +19,11 @@ done again with libx264.
 **Quality** (300 s of Eggstra Work, whose 720p60 source has 3.4 Mb/s of
 video; VMAF against the source's every other frame, at 720p and at the
 IDM's 640 x 360): NVENC at constant quality 31, 2.25 Mb/s, VMAF 92.4 at
-720p and 98.8 at 360p; quality 28 kept 96.8 and 99.4 but needed 3.4 Mb/s,
-as much as the 60 fps source (re-encoding a lossy stream keeps its noise),
-and quality 24 5.2 Mb/s. libx264 ``medium`` at CRF 28 is a little better
-for the size and four times slower.
+720p and 98.8 at 360p, 13 times real time; quality 28 kept 96.8 and 99.4
+but needed 3.4 Mb/s, as much as the 60 fps source (re-encoding a lossy
+stream keeps its noise), quality 24 5.2 Mb/s. libx264 ``medium`` at
+CRF 28: 2.5 Mb/s, VMAF 95.0 and 98.9, 4 times real time on four threads.
+Whole videos came out at about 70% of the download's size.
 """
 
 import json

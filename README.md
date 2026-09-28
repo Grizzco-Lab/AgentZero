@@ -527,17 +527,19 @@ on the local disk holds one video at a time.
   its time, so the HUD's seconds and the segment index hold), AAC at
   96 kb/s, NVENC H.264 at constant quality 31 (p5, B-frames, a keyframe
   every 5 s; no adaptive quantization or lookahead, which run as CUDA
-  kernels beside a training job): about 13 times real time, two thirds of
-  the download's size (VMAF 92 at 720p and 99 at 360p against the source's
-  frames on a busy Eggstra Work excerpt). While the studio records (a
-  session without `stopped_at_unix_ms`) or the GPU is short of memory,
-  libx264 (`medium`, CRF 28, four threads, nice 19) does it; a recording
-  that starts during an NVENC transcode stops it and libx264 starts over.
-  The transcode must start and last as its source does, and the HUD must
-  read the same at a few moments of its waves in both files, before it
-  replaces the download. Videos downloaded before are converted the same
-  way when the downloader has nothing to finish: copied into staging,
-  transcoded, cut, and renamed over the old file.
+  kernels beside a training job): about 13 times real time, about 70% of
+  the download's size (1.55 to 1.08 GB per hour on the first videos; VMAF
+  92 at 720p and 99 at 360p against the source's frames on a busy Eggstra
+  Work excerpt, where constant quality 24 to 26 would have been larger
+  than the 60 fps download, as re-encoding keeps YouTube's noise). While
+  the studio records (a session without `stopped_at_unix_ms`) or the GPU
+  is short of memory, libx264 (`medium`, CRF 28, four threads, nice 19)
+  does it; a recording that starts during an NVENC transcode stops it and
+  libx264 starts over. The transcode must start and last as its source
+  does, and the HUD must read the same at a few moments of its waves in
+  both files, before it replaces the download. Videos downloaded before
+  are converted the same way when the downloader has nothing to finish:
+  copied into staging, transcoded, cut, and renamed over the old file.
 - **Cut**: the HUD reader scans each downloaded video (`hud scan --every
   1 --track`); a job is a run of waves with rising numbers at most 90 s
   apart, grown over the HUD's sightings around them (the wave number or egg
