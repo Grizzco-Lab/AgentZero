@@ -477,6 +477,8 @@ uv run agentzero-corpus check            # visual check of the candidates
 uv run agentzero-corpus download --target-hours 100
 uv run agentzero-corpus run --target-hours 100   # check and download at once
 uv run agentzero-corpus status           # counts and hours at each stage
+uv run agentzero-corpus dives [--all]    # jobs thrown on purpose (--all: every lost job)
+uv run agentzero-corpus dives --clips DIR  # clips of the borderline cases, to judge by eye
 uv run agentzero-corpus list             # the active channels of channels.toml (new streams)
 uv run agentzero-corpus list Landy       # a queued channel, by its name there
 ```
@@ -548,12 +550,35 @@ on the local disk holds one video at a time.
   is a line of `segments.jsonl`:
 
 ```json
-{"video": "AzuJETMAN/RqqRtI53lJc.mp4", "id": "RqqRtI53lJc", "channel": "Azu", "date": "2025-04-10", "job": 0, "start_s": 14.0, "end_s": 382.0, "waves": [{"wave": 1, "start_s": 28.5, "end_s": 128.5, "extra": false, "to_zero": true}, ...], "width": 1280, "height": 720, "fps": 30.0}
+{"video": "AzuJETMAN/RqqRtI53lJc.mp4", "id": "RqqRtI53lJc", "channel": "Azu", "date": "2025-04-10", "job": 0, "start_s": 14.0, "end_s": 382.0, "waves": [{"wave": 1, "start_s": 28.5, "end_s": 128.5, "extra": false, "to_zero": true}, ...], "width": 1280, "height": 720, "fps": 30.0, "ending": {"kind": "clear", "wave": 3, "after_s": 100.0, "eggs": 41, "quota": 35}, "dive": false, "dive_score": 0.0, "dive_reason": "cleared"}
 ```
 
 `video` is relative to the corpus folder; decode `[start_s, end_s)` of it
 (`to_zero`: the wave's countdown was followed to 0, not lost to a wipe or a
-cut). Every step is resumable and stops cleanly: `check`, `download` and
+cut). Each line also says how the job ended and whether it was a dive:
+
+- **Dives** (`dives.py`): a team that wants a job over (a bad wave ahead,
+  or grinding the first waves' eggs) jumps into the water, often in the
+  pause before the next wave, or stops delivering eggs; a job fought hard
+  and lost is kept. From the HUD's track, `ending` is `clear`, `quota`
+  (the countdown ran out short of the quota), `wipe` (the countdown broke
+  off and no running timer shows for 10 s: the failure banner, then the
+  results; or the next wave showed its number, egg counter and waiting
+  100 and its countdown never began or stopped within seconds, too soon
+  for the wave table), `lost` (a countdown shows again at once: a cut in
+  the stream) or `cut` (the video ends). A wave lost within 20 s of its
+  countdown scores 1 (`dive_score`); later, `fast` falls from 1 to 0 at
+  45 s, `played` is the eggs delivered against the pace that meets the
+  quota (none asked in the first 10 s), and the score is `fast × (1 −
+  played)` or `1 − 2 × played`, whichever is larger. A job is a `dive`
+  from 0.5, with a `dive_reason` (`wave 2 lost before its countdown began
+  (0/32 eggs)`) and `dive_at_s`, the end of the last wave played for real.
+  On the first videos, dives fell 0 to 22 s into a countdown with 0
+  eggs, and genuine wipes 35 to 88 s in, most above the pace (25/30 at
+  50 s); screen motion (a thrown wave shows swimming and fighting too) did
+  not separate them. `agentzero-corpus dives --clips DIR` writes clips of
+  the cases the timing does not settle. `store.read_segments` leaves dives
+  out unless asked. Every step is resumable and stops cleanly: `check`, `download` and
 `run` write their process id into `check.lock` / `download.lock` in the
 staging folder, `kill <pid>` stops them (a partial download continues next
 time) and running the command again carries on.

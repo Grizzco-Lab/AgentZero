@@ -13,7 +13,11 @@
 - ``cut``: finish staged videos; ``--redo`` scans the corpus's videos again;
 - ``run``: ``check`` and ``download`` at once (downloads start with the
   first kept videos and wait for more while the check runs);
-- ``status``: counts and hours at each stage.
+- ``status``: counts and hours at each stage;
+- ``dives``: the jobs thrown on purpose (:mod:`agentzero.corpus.dives`),
+  with ``--all`` every lost job, with ``--clips DIR`` a short low-resolution
+  clip around the loss of the cases the timing does not settle, nearest
+  the line first (:func:`borderline`), to judge by eye.
 
 ``check``, ``download``, ``cut`` and ``run`` hold a lock in the staging
 folder (``check.lock``, ``download.lock``) that names their process id:
@@ -23,12 +27,13 @@ folder (``check.lock``, ``download.lock``) that names their process id:
 import argparse
 import fcntl
 import os
+import subprocess
 import threading
 from collections import Counter
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from agentzero.corpus import hud, pipeline, rules, youtube
+from agentzero.corpus import dives, hud, pipeline, rules, youtube
 from agentzero.corpus.store import (
     DEFAULT_ROOT,
     DEFAULT_STAGING,
@@ -37,6 +42,7 @@ from agentzero.corpus.store import (
     Corpus,
     free_gb,
     now,
+    read_segments,
 )
 
 
@@ -219,8 +225,13 @@ def status_command(corpus: Corpus, args) -> None:
         print(
             f"           staged, waiting to be cut: {' '.join(e['id'] for e in staged)}"
         )
-    jobs = sum(len((e.get("cut") or {}).get("jobs") or []) for e in done)
-    print(f"Segments   {jobs:>5} jobs ({corpus.segments_path.name})")
+    jobs = [j for e in done for j in (e.get("cut") or {}).get("jobs") or []]
+    thrown = [j for j in jobs if j.get("dive")]
+    print(
+        f"Segments   {len(jobs):>5} jobs ({corpus.segments_path.name}), "
+        f"{len(thrown)} dives ({sum(j['end_s'] - j['start_s'] for j in thrown) / 3600:.1f} h), "
+        f"{sum('dive' not in j for j in jobs)} not judged yet"
+    )
     for name in ("check", "download"):
         lock = corpus.staging / f"{name}.lock"
         if lock.is_file() and lock.read_text().strip():
@@ -229,6 +240,81 @@ def status_command(corpus: Corpus, args) -> None:
                     fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 print(f"Running    {name} (pid {lock.read_text().strip()})")
+
+
+def clock(seconds: float) -> str:
+    """``h:mm:ss`` of a video time."""
+    seconds = int(seconds)
+    return f"{seconds // 3600}:{seconds // 60 % 60:02d}:{seconds % 60:02d}"
+
+
+def lost_jobs(corpus: Corpus) -> tuple[Counter, list[dict]]:
+    """How the corpus's jobs ended, and those lost (a wipe or out of time)
+    as segment lines, in video order."""
+    kinds, lost = Counter(), []
+    for job in read_segments(corpus.segments_path, dives=True):
+        end = job.get("ending") or {}
+        kind = "dive" if job.get("dive") else end.get("kind", "not judged")
+        kinds[kind] += 1
+        if end.get("kind") in ("wipe", "quota"):
+            lost.append(job)
+    return kinds, lost
+
+
+def clip(corpus: Corpus, job: dict, out: Path, before_s: float = 16.0) -> None:
+    """A 640 x 360 clip from ``before_s`` before a job's loss to 4 s after,
+    with its score and reason written on it."""
+    end = job["waves"][-1]["end_s"]
+    start = max(job["start_s"], end - before_s)
+    verdict = "DIVE" if job["dive"] else "kept"
+    note = out.with_suffix(".txt")
+    note.write_text(
+        f"{job['id']} job {job['job']} at {clock(end)}: {verdict} "
+        f"(score {job['dive_score']:.2f})\n{job['dive_reason']}"
+    )
+    text = f"textfile={note}:x=10:y=10:fontsize=18:fontcolor=white:box=1:boxcolor=black@0.6"
+    subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
+        + ["-ss", f"{start:.2f}", "-i", str(corpus.root / job["video"])]
+        + ["-t", f"{end + 4 - start:.2f}", "-vf", f"scale=640:360,drawtext={text}"]
+        + ["-c:v", "libx264", "-preset", "veryfast", "-crf", "30"]
+        + ["-c:a", "aac", "-b:a", "64k", str(out)],
+        check=True,
+    )
+    note.unlink()
+
+
+def borderline(lost: list[dict]) -> list[dict]:
+    """The lost jobs the timing alone does not settle (lost more than
+    :data:`agentzero.corpus.dives.FAST_S` into a countdown), nearest the
+    line first, dives before kept jobs as far from it."""
+    doubtful = [j for j in lost if j["ending"]["after_s"] > dives.FAST_S]
+    return sorted(
+        doubtful,
+        key=lambda j: (abs(j["dive_score"] - dives.DIVE_SCORE), -j["dive_score"]),
+    )
+
+
+def dives_command(corpus: Corpus, args) -> None:
+    kinds, lost = lost_jobs(corpus)
+    print(
+        f"{sum(kinds.values())} jobs: "
+        + ", ".join(f"{kind} {n}" for kind, n in kinds.most_common())
+    )
+    shown = lost if args.all else [j for j in lost if j.get("dive")]
+    for job in shown:
+        end = job["waves"][-1]["end_s"]
+        print(
+            f"{'DIVE' if job['dive'] else 'kept'} {job['dive_score']:.2f} "
+            f"{job['id']} job {job['job']:>2} {clock(job['start_s'])}-{clock(end)} "
+            f"{job['dive_reason']}"
+        )
+    if args.clips:
+        args.clips.mkdir(parents=True, exist_ok=True)
+        for job in borderline(lost)[: args.count]:
+            out = args.clips / f"{job['id']}-job{job['job']:02d}.mp4"
+            clip(corpus, job, out)
+            print(f"{out}: score {job['dive_score']:.2f}, {job['dive_reason']}")
 
 
 def main() -> None:
@@ -308,6 +394,13 @@ def main() -> None:
     download_args(running)
 
     commands.add_parser("status", help="counts and hours at each stage")
+
+    diving = commands.add_parser("dives", help="the jobs thrown on purpose")
+    diving.add_argument("--all", action="store_true", help="every lost job")
+    diving.add_argument(
+        "--clips", type=Path, help="write clips of the borderline cases here"
+    )
+    diving.add_argument("--count", type=int, default=6, help="clips to write")
     args = parser.parse_args()  # fmt: skip
 
     corpus = Corpus(args.corpus, args.staging)
@@ -318,6 +411,8 @@ def main() -> None:
         return filter_command(corpus, args)
     if args.command == "status":
         return status_command(corpus, args)
+    if args.command == "dives":
+        return dives_command(corpus, args)
 
     stop = pipeline.Stop()
     stop.install()

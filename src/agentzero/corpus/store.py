@@ -7,13 +7,14 @@ rclone mount; ``AGENTZERO_CORPUS`` or ``--corpus`` elsewhere) holds
   for the fields), rewritten whole under a lock (:meth:`Corpus.update`), so
   several commands may run at once;
 - ``segments.jsonl``: the segment index, rebuilt from the manifest
-  (:meth:`Corpus.write_segments`);
+  (:meth:`Corpus.write_segments`), read with :func:`read_segments`;
 - ``channels.toml``: the channels (``[[channel]]`` with ``name``, ``url``
   and ``state``: ``active`` ones are what ``list`` lists by default,
   ``queued`` ones wait until listed by name or made active);
-- ``<channel>/<id>.mp4`` and ``<channel>/<id>.wave_starts.json``: the
-  downloaded videos, one folder per channel (its handle), with the HUD
-  reader's wave table.
+- ``<channel>/<id>.mp4``, with ``<id>.wave_starts.json``,
+  ``<id>.sightings.json`` and ``<id>.track.jsonl.gz``: the downloaded
+  videos, one folder per channel (its handle), with the HUD reader's wave
+  table, sightings and track.
 
 Nothing is written there half done: files are copied under a hidden
 temporary name and renamed (:meth:`Corpus.publish`). Downloads, the HUD
@@ -52,6 +53,9 @@ MIN_FREE_GB = 100.0
 cache of files being uploaded included."""
 
 GB = 1e9
+
+DIVE_FIELDS = ("ending", "dive", "dive_score", "dive_reason", "dive_at_s")
+"""What a segment line carries from :func:`agentzero.corpus.dives.mark`."""
 
 
 def now() -> str:
@@ -216,7 +220,9 @@ class Corpus:
 
     def write_segments(self, entries: list[dict] | None = None) -> int:
         """Rebuild ``segments.jsonl`` from the manifest: one line per job of
-        every video in the corpus; returns the number of lines."""
+        every video in the corpus, with how it ended and whether it was a
+        dive (:mod:`agentzero.corpus.dives`); returns the number of
+        lines."""
         lines = []
         for entry in entries if entries is not None else self.entries():
             cut = entry.get("cut") or {}
@@ -237,8 +243,24 @@ class Corpus:
                         "width": entry["download"].get("width"),
                         "height": entry["download"].get("height"),
                         "fps": entry["download"].get("fps"),
+                        **{k: job[k] for k in DIVE_FIELDS if k in job},
                     }
                 )
         text = "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines)
         write_atomic(self.segments_path, text.encode())
         return len(lines)
+
+
+def read_segments(path: Path, dives: bool = False) -> list[dict]:
+    """The jobs of a segment index (``segments.jsonl``) in order, the dives
+    (``dive``: thrown on purpose) left out unless ``dives``; a line cut
+    short (the file being rewritten) is skipped."""
+    jobs = []
+    for line in Path(path).read_text().splitlines():
+        try:
+            job = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if dives or not job.get("dive"):
+            jobs.append(job)
+    return jobs

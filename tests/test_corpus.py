@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from agentzero.corpus import hud, pipeline, rules, transcode, youtube
-from agentzero.corpus.cli import list_urls
-from agentzero.corpus.store import Corpus, rclone_remote
+from agentzero.corpus import dives, hud, pipeline, rules, transcode, youtube
+from agentzero.corpus.cli import borderline, list_urls
+from agentzero.corpus.store import Corpus, rclone_remote, read_segments
 
 
 def entry(title, **fields):
@@ -466,3 +466,128 @@ def test_convert_order():
     ]  # fmt: skip
     order = [x["id"] for x in pipeline.convert_order(entries)]
     assert order == ["short", "again", "long"]
+
+
+def countdown(start, end, eggs=(0, 30), wave_=None, egg_every=None):
+    """Readings of a wave's countdown from ``start`` (timer 100) to ``end``,
+    the egg counter rising by one every ``egg_every`` seconds."""
+    rows = []
+    for t in range(int(start), int(end) + 1):
+        done = eggs[0] if egg_every is None else (t - int(start)) // egg_every
+        rows.append(reading(float(t), 100 - (t - int(start)), wave_, [done, eggs[1]]))
+    return rows
+
+
+def job_of(*waves_):
+    return {
+        "start_s": waves_[0][1] - 5,
+        "end_s": waves_[-1][2] + 8,
+        "waves": [
+            {"wave": w, "start_s": a, "end_s": b, "extra": x, "to_zero": b - a >= 98.5}
+            for w, a, b, x in waves_
+        ],
+    }
+
+
+def test_dives():
+    # Wave 1 thrown 6 s into its countdown, 0/30: then the results, no timer
+    rows = countdown(100, 106) + [reading(float(t), None) for t in range(107, 140)]
+    job = job_of((1, 100.0, 106.5, False))
+    end = dives.ending(job, [], rows, 1000)
+    assert end == {"kind": "wipe", "wave": 1, "after_s": 6.5, "eggs": 0, "quota": 30}
+    (marked,) = dives.mark([job], [], rows, 1000)
+    assert marked["dive"] and marked["dive_score"] == 1.0
+    assert marked["dive_reason"] == "wave 1 lost 6 s into its countdown with 0/30 eggs"
+    assert marked["dive_at_s"] == job["start_s"]
+    # Wave 1 fought for 50 s, 25/30 on the counter: kept
+    rows = countdown(100, 150, egg_every=2)
+    job = job_of((1, 100.0, 150.0, False))
+    (marked,) = dives.mark([job], [], rows, 1000)
+    assert marked["ending"]["kind"] == "wipe" and marked["ending"]["eggs"] == 24
+    assert not marked["dive"] and marked["dive_score"] == 0.0
+    # Wave 2 thrown 20 s in after a strong wave 1: the throw starts after it
+    rows = countdown(0, 100, egg_every=1) + countdown(120, 140)
+    job = job_of((1, 0.0, 100.0, False), (2, 120.0, 140.5, False))
+    (marked,) = dives.mark([job], [], rows, 1000)
+    assert marked["dive"] and marked["dive_at_s"] == 100.0
+    # A cut in the stream: the countdown goes on at once, from elsewhere
+    rows = countdown(100, 123) + [reading(125.0 + k, 36 - k) for k in range(10)]
+    job = job_of((2, 100.0, 123.5, False))
+    assert dives.ending(job, [], rows, 1000)["kind"] == "lost"
+    assert not dives.mark([job], [], rows, 1000)[0]["dive"]
+    # The video ends mid-wave; a wave first seen mid-countdown counts from 100
+    job = job_of((1, 990.0, 995.0, False))
+    assert dives.ending(job, [], countdown(990, 995), 1000)["kind"] == "cut"
+    table = [{"start_video_s": 100.0, "timer_at_start": 60.0}]
+    rows = countdown(100, 110)
+    job = job_of((1, 100.0, 110.0, False))
+    assert dives.ending(job, table, rows, 1000)["after_s"] == 50.0
+    # The countdown ran out: short of the quota by far is a dive, close is not
+    job = job_of((1, 0.0, 100.0, False))
+    idle = dives.mark([job], [], countdown(0, 100, eggs=(5, 30)), 1000)[0]
+    assert idle["ending"]["kind"] == "quota" and idle["dive"]
+    assert idle["dive_reason"] == "wave 1 ran out of time with 5/30 eggs"
+    close = dives.mark([job], [], countdown(0, 100, eggs=(25, 30)), 1000)[0]
+    assert close["ending"]["kind"] == "quota" and not close["dive"]
+    # Cleared: wave 3 to 0 with the quota met, or the King Salmonid's wave
+    job = job_of(
+        (1, 0.0, 100.0, False), (2, 120.0, 220.0, False), (3, 240.0, 340.0, False)
+    )
+    rows = countdown(240, 340, eggs=(40, 30))
+    assert dives.mark([job], [], rows, 1000)[0]["dive_reason"] == "cleared"
+    job["waves"].append(
+        {"wave": 4, "start_s": 360.0, "end_s": 365.0, "extra": True, "to_zero": False}
+    )
+    assert dives.ending(job, [], [], 1000)["kind"] == "clear"
+
+
+def test_dives_between_waves():
+    # Wave 1 ran out with 81/30; wave 2 waits at 100 with 0/32, then the
+    # failure banner and the results (whose count from 20 shows in the corner)
+    cleared = countdown(0, 100, eggs=(81, 30))
+    waiting = [reading(float(t), 100, 2, [0, 32]) for t in range(110, 121)]
+    results = [reading(float(t), 20 - (t - 140)) for t in range(140, 150)]
+    job = job_of((1, 0.0, 100.0, False))
+    (marked,) = dives.mark([job], [], cleared + waiting + results, 1000)
+    assert marked["ending"] == {
+        "kind": "wipe", "wave": 2, "after_s": 0.0, "eggs": 0, "quota": 32
+    }  # fmt: skip
+    assert marked["dive"] and marked["dive_at_s"] == 100.0
+    assert marked["dive_reason"] == "wave 2 lost before its countdown began (0/32 eggs)"
+    # Its countdown starts, 99 to 97, and stops: too short for the wave table
+    begun = [reading(121.0 + k, 99 - k, 2, [0, 32]) for k in range(3)]
+    (marked,) = dives.mark([job], [], cleared + waiting + begun, 1000)
+    assert marked["ending"]["after_s"] == 3.0 and marked["dive"]
+    # A countdown that goes on is a wave the table split off (not a loss);
+    # the King Salmonid's wave shows no egg counter
+    going = [reading(121.0 + k, 99 - k, 3, [0, 35]) for k in range(20)]
+    assert dives.ending(job, [], cleared + waiting + going, 1000)["kind"] == "cut"
+    king = [reading(float(t), 100, None, None) for t in range(110, 121)]
+    job3 = job_of((3, 0.0, 100.0, False))
+    assert dives.ending(job3, [], cleared + king, 1000)["kind"] == "clear"
+
+
+def test_segments_carry_dives(tmp_path):
+    corpus = Corpus(tmp_path / "corpus", tmp_path / "staging")
+    corpus.make_dirs()
+    played = {"start_s": 0.0, "end_s": 400.0, "waves": [], "dive": False}
+    thrown = {"start_s": 500.0, "end_s": 540.0, "waves": [], "dive": True}
+    thrown |= {"dive_score": 1.0, "dive_reason": "r", "dive_at_s": 500.0}
+    download = {"status": "done", "file": "ch/a.mp4", "fps": 30.0}
+    corpus.update(
+        new=[{"id": "a", "download": download, "cut": {"jobs": [played, thrown]}}]
+    )
+    assert corpus.write_segments() == 2
+    assert [j["job"] for j in read_segments(corpus.segments_path)] == [0]
+    both = read_segments(corpus.segments_path, dives=True)
+    assert [j["dive"] for j in both] == [False, True] and both[1]["dive_at_s"] == 500.0
+
+
+def test_borderline_first():
+    def lost(score, after):
+        return {"dive_score": score, "ending": {"after_s": after}}
+
+    jobs = [lost(1.0, 6), lost(0.0, 50), lost(0.44, 100), lost(1.0, 62), lost(0.19, 35)]
+    # A loss within seconds is settled; the others nearest the line first
+    order = [(j["dive_score"], j["ending"]["after_s"]) for j in borderline(jobs)]
+    assert order == [(0.44, 100), (0.19, 35), (1.0, 62), (0.0, 50)]

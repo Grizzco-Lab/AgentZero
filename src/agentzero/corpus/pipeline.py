@@ -58,15 +58,15 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from agentzero.corpus import hud, rules, transcode, youtube
+from agentzero.corpus import dives, hud, rules, transcode, youtube
 from agentzero.corpus.store import GB, MIN_FREE_GB, Corpus, free_gb, now
 
 CHECK_METHOD = 3
 """Bumped when the visual check changes, so that ``check`` runs again."""
 
-CUT_METHOD = 2
-"""Bumped when the cut changes (``cut --redo`` recomputes the jobs from the
-stored wave tables)."""
+CUT_METHOD = 3
+"""Bumped when the cut changes (``cut`` recomputes older cuts from the
+stored HUD files); 3: dives (:mod:`agentzero.corpus.dives`)."""
 
 CHECK_EVERY_S = 1200.0
 """A sample point every 20 minutes of video..."""
@@ -543,10 +543,13 @@ def cut_video(
     table = json.loads(files[0].read_text())
     seen = json.loads(files[1].read_text())["seen"]
     jobs = hud.jobs(table["waves"], duration_s, seen)
+    jobs = dives.mark(jobs, table["waves"], hud.track_readings(files[2]), duration_s)
     salmon_s = round(sum(j["end_s"] - j["start_s"] for j in jobs), 1)
+    thrown = [j for j in jobs if j["dive"]]
     corpus.log(
-        f"{video_id}: {len(jobs)} job(s), {salmon_s / 3600:.2f} h Salmon Run "
-        f"of {(duration_s or 0) / 3600:.2f} h ({time.monotonic() - started:.0f} s)"
+        f"{video_id}: {len(jobs)} job(s), {len(thrown)} dive(s), "
+        f"{salmon_s / 3600:.2f} h Salmon Run of {(duration_s or 0) / 3600:.2f} h "
+        f"({time.monotonic() - started:.0f} s)"
     )
     return {
         "method": CUT_METHOD,
@@ -554,6 +557,7 @@ def cut_video(
         "every_s": hud.CUT_EVERY_S,
         "jobs": jobs,
         "salmon_s": salmon_s,
+        "dive_s": round(sum(j["end_s"] - j["start_s"] for j in thrown), 1),
         "hud_samples": table.get("hud_samples"),
         "samples": table.get("samples"),
     }
@@ -691,9 +695,12 @@ class Finisher(threading.Thread):
 
     def to_30fps(self, entry: dict, staged: Path, info: dict) -> tuple[Path, dict]:
         """Transcode a staged video (:func:`agentzero.corpus.transcode.transcode`)
-        next to it; the transcode and the manifest's ``transcode`` record."""
+        into a folder of the staging folder, under its own name (which the
+        wave table keeps); the transcode and the manifest's ``transcode``
+        record."""
         corpus, video_id = self.corpus, entry["id"]
-        out = staged.with_name(f"{video_id}.{transcode.FPS}fps.mp4")
+        out = staged.parent / f"{transcode.FPS}fps" / staged.name
+        out.parent.mkdir(exist_ok=True)
         corpus.log(
             f"{video_id}: transcoding {info['duration_s'] / 3600:.2f} h "
             f"at {info['fps']:g} fps to {transcode.FPS} fps"
@@ -1005,8 +1012,8 @@ def cut_all(
 ) -> None:
     """Finish the staged videos, and cut again the corpus's videos whose cut
     is older than :data:`CUT_METHOD` (all of them with ``redo``): from the
-    wave table next to the video, else by scanning it (reading it through
-    the mount)."""
+    HUD files next to the video, else by scanning it (reading it through
+    the mount). Videos faster than 30 fps are left to their conversion."""
     entries = corpus.entries()
     if ids:
         entries = [e for e in entries if e["id"] in ids]
@@ -1017,8 +1024,10 @@ def cut_all(
         for entry in entries:
             download = entry.get("download") or {}
             cut = entry.get("cut") or {}
-            if download.get("status") != "done" or (
-                cut.get("method") == CUT_METHOD and not redo
+            if (
+                download.get("status") != "done"
+                or transcode.needed(download)
+                or (cut.get("method") == CUT_METHOD and not redo)
             ):
                 continue
             video = corpus.root / download["file"]
