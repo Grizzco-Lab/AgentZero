@@ -582,8 +582,8 @@
               on disk: 128 files, 44.5 h, but most of those players are weaker
               than you, so they are not what the policy learns from.
               <b>Top players:</b> Azu's streams, the first channel you named:
-              36.3 h of jobs downloaded by 2026-09-28 6:30 a.m. (64 of the 424
-              jobs marked as dives), 22.8 h labelled by IDM v4 (18.3 h inside
+              49.4 h of jobs downloaded by 2026-09-28 7:40 a.m. (81 of the 557
+              jobs marked as dives), 35.4 h labelled by IDM v4 (28.4 h inside
               waves).
             </li>
             <li>
@@ -654,7 +654,7 @@
               faster defaults, 2 h 6 min) scores as v3 within noise. IDM
               labelling is 2.6× faster (each frame decoded and encoded once:
               9.5× real time on a 360p session, 11× on 720p streams). IDM v4
-              labelled 22.8 h of Azu's jobs; its camera labels follow his
+              labelled 35.4 h of Azu's jobs; its camera labels follow his
               picture as closely as yours (r 0.64 against 0.65), its button
               labels are noisier. Two policies, both 4 frames ahead with a tuned
               latch: <b>v0.1</b> (v0's recipe on your jobs, from IDM v4) and
@@ -706,9 +706,9 @@
               12 局、验证 3 局。练习场 18 段共 0.16 小时，只给 IDM
               用。#vod-review 的视频在盘上有 128 个文件、44.5
               小时，但这些玩家大多不如你，不作为策略的学习对象。<b>顶级玩家：</b>你指定的第一个频道
-              Azu 的直播录像，到 9 月 28 日早上 6:30 已下载 36.3 小时的打工（424
-              局中有 64 局被标为故意放弃），其中 22.8 小时已由 IDM v4
-              打好标签（波次内 18.3 小时）。
+              Azu 的直播录像，到 9 月 28 日早上 7:40 已下载 49.4 小时的打工（557
+              局中有 81 局被标为故意放弃），其中 35.4 小时已由 IDM v4
+              打好标签（波次内 28.4 小时）。
             </li>
             <li>
               <b>路线（VPT 式）：</b>① 用你自己的数据做行为克隆（v0，已跑通）；②
@@ -766,7 +766,7 @@
               更快的默认设置，训练 2 小时 6 分钟）与 v3
               的成绩在误差之内相同。IDM 打标签快了 2.6
               倍（每帧只解码、编码一次：360p 录像 9.5 倍实时，720p 直播 11
-              倍）。IDM v4 给 Azu 的 22.8
+              倍）。IDM v4 给 Azu 的 35.4
               小时打工打了标签；镜头标签跟随他画面的程度与跟随你的一样（r 0.64
               对 0.65），按键标签噪声更大。两个策略都预测 4
               帧之后的动作、都带调好的锁存：<b>v0.1</b>（v0
@@ -921,14 +921,14 @@
               <tr>
                 <td>
                   <b>Top players' videos</b>: Azu's streams
-                  (<code>agentzero-corpus</code>, 2026-09-28 06:30)
+                  (<code>agentzero-corpus</code>, 2026-09-28 07:40)
                 </td>
-                <td class="num">14 streams, 424 jobs (64 dives)</td>
-                <td class="num">36.3 of jobs · 29.2 in waves</td>
+                <td class="num">16 streams, 557 jobs (81 dives)</td>
+                <td class="num">49.4 of jobs · 39.7 in waves</td>
                 <td>IDM labels</td>
                 <td>
-                  policy pretraining (v1); 22.8 h of jobs (18.3 in waves, 278
-                  jobs of 8 streams) labelled by IDM v4
+                  policy pretraining (v1); 35.4 h of jobs (28.4 in waves, 405
+                  jobs of 14 streams) labelled by IDM v4
                 </td>
               </tr>
             </tbody>
@@ -965,13 +965,14 @@
               VPT's foundation policy saw 70,000 hours of IDM-labelled video.
               <code>agentzero-corpus</code> downloads the channels you named
               (Azu's first; twelve more queued in <code>channels.toml</code>) at
-              720p and cuts them into jobs by the HUD: by 6:30 a.m. 14 of Azu's
-              streams, 36.3 h of jobs (29.2 h inside waves), Team Contest runs
-              among them; 64 of the 424 jobs are marked as dives (thrown on
+              720p and cuts them into jobs by the HUD: by 7:40 a.m. 16 of Azu's
+              streams, 49.4 h of jobs (39.7 h inside waves), Team Contest runs
+              among them; 81 of the 557 jobs are marked as dives (thrown on
               purpose) and left out.
-              <code>agentzero-label-corpus</code> labelled 22.8 h of them with
-              IDM v4 in two runs of about an hour (section 9 has what the labels
-              say and how far they can be trusted).
+              <code>agentzero-label-corpus</code> labelled 35.4 h of them with
+              IDM v4 in three runs of about an hour, every job of the first 14
+              streams that is not a dive (section 9 has what the labels say and
+              how far they can be trusted).
             </p>
           </article>
         </div>
@@ -3016,11 +3017,11 @@
           jobs from 5 streams of 2025-05 to 2026-05, 720p, 30 and 60 fps; frames
           sampled at 30 fps by timestamp and scaled to 640×360 as
           <code>agentzero-predict</code> does), 9.6 h of them inside waves, and
-          10.8 h more by morning (22.8 h, 278 jobs of 8 streams). The checks
+          23.4 h more by morning (35.4 h, 405 jobs of 14 streams). The checks
           below are on the first 12 h. Labels land next to the videos
           (<code>TopPlayers/labels/v4/&lt;stream&gt;/job-NN.pred.jsonl</code>, a
           record per stream); the tokens and label arrays a policy trains on
-          stay local (<code>.cache/corpus/v4/</code>, 2.9 GB for 22.8 h). There
+          stay local (<code>.cache/corpus/v4/</code>, 4.4 GB for 35.4 h). There
           is no truth for Azu's controller, so two checks:
         </p>
         <div class="cards">
@@ -3506,8 +3507,8 @@
           The calculator scales from those numbers; other GPUs and resolutions
           are <b>estimates</b> (throughput ratios from their bf16 tensor
           throughput; the encoder's cost taken as proportional to pixels). Hours
-          of labelled play are a slider because the corpus is growing (31 h of
-          jobs downloaded, 12 h labelled on 2026-09-28).
+          of labelled play are a slider because the corpus is growing (49 h of
+          jobs downloaded, 35 h labelled by the morning of 2026-09-28).
         </p>
         <div class="calc" id="calc">
           <div class="controls">
@@ -3709,7 +3710,7 @@
                 <td>A corpus of one player</td>
                 <td>
                   Stage 2 is the whole point; an hour and a half of your play
-                  cannot teach a job, and 31 h of Azu teach Azu's habits (his
+                  cannot teach a job, and 49 h of Azu teach Azu's habits (his
                   labels raised v1's loss on your jobs until it was fine-tuned)
                 </td>
                 <td>
