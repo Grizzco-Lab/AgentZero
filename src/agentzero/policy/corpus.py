@@ -23,8 +23,9 @@ again as the corpus grows; videos still downloading are left alone.
 For training a policy on the labels, each job also gets a local
 ``<cache>/<video id>/job-NN.npz`` (:func:`save_job`): per frame the
 policy's token (:func:`policy_tokens`), the button probabilities, the
-decoded sticks, gyro (rest bias removed) and camera turn, and whether the
-frame lies in a wave. ``--sessions`` writes the same tokens for the
+decoded sticks, gyro (rest bias removed) and camera turn, whether the
+frame lies in a wave, and the picture's shift per cell (the IDM's cell
+motion), against which the turn labels can be checked. ``--sessions`` writes the same tokens for the
 player's own job sessions (``<cache>/sessions/<session>/<segment>.npz``,
 tokens only: their actions come from the controller), which a policy
 fine-tunes and validates on (:mod:`agentzero.policy.tokens`).
@@ -148,6 +149,8 @@ def save_job(
         "gyro": (decoded["gyro"] - bias).astype(np.float32),
         "turn": decoded["turn"].astype(np.float32),
     }
+    if tokens.get("motion") is not None:  # to check the turn labels against
+        arrays["motion"] = tokens["motion"].cpu().numpy().astype(np.float16)
     path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_name(path.name + ".part.npz")
     np.savez(partial, **arrays)
@@ -359,7 +362,10 @@ def session_tokens(args: argparse.Namespace, model: IDM) -> None:
             token, valid = policy_tokens(model, tokens, frames)
             target.parent.mkdir(parents=True, exist_ok=True)
             partial = target.with_name(target.name + ".part.npz")
-            np.savez(partial, tokens=token, valid=valid)
+            extra = {}
+            if tokens.get("motion") is not None:
+                extra["motion"] = tokens["motion"].cpu().numpy().astype(np.float16)
+            np.savez(partial, tokens=token, valid=valid, **extra)
             partial.replace(target)
             print(
                 f"{name}/{segment.video.name}: {frames} frames in "

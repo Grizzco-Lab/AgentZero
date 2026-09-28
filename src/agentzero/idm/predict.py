@@ -247,13 +247,14 @@ def shared_token_outputs(
     Yields ``(starts, probabilities)``; at the end, ``keep`` (if given) gets
     the frames' own tokens: ``frame`` ``[F, d_model]``, the frame encoder's
     (valid from frame ``back`` to ``F - ahead``, see :func:`edge_positions`),
-    and ``flow``, the cell motion's (from frame 1), on the model's device.
+    ``flow``, the cell motion's, and ``motion`` ``[F, cells * 2]``, the cell
+    motion itself in pixels (both from frame 1), on the model's device.
     """
     device = next(model.parameters()).device
     back, ahead = edge_positions(model)
     reach = STEM_TIME // 2
     buffer = FrameBuffer(ReadAhead(get_frames, frames), device)
-    tokens = flows = still = None
+    tokens = flows = still = motions = None
     token_stop, flow_stop = back, 1  # tokens held for [back, token_stop)
     for first in range(0, len(starts), batch):
         chosen = starts[first : first + batch]
@@ -273,8 +274,10 @@ def shared_token_outputs(
                 out = model.flow.mlp(motion[0, 1:] / 5)
                 if flows is None:
                     flows = out.new_empty(frames, out.shape[-1])
+                    motions = motion.new_zeros(frames, motion.shape[-1])
                     still = model.flow.mlp(motion.new_zeros(1, motion.shape[-1]))
                 flows[flow_stop:stop] = out
+                motions[flow_stop:stop] = motion[0, 1:]
                 flow_stop = stop
             heads = model.encoder(
                 torch.stack([buffer.get(s, s + back + reach) for s in chosen]),
@@ -303,7 +306,7 @@ def shared_token_outputs(
         later = starts[first + batch] if first + batch < len(starts) else stop
         buffer.drop(min(later, token_stop - back, flow_stop - 1))
     if keep is not None:
-        keep["frame"], keep["flow"] = tokens, flows
+        keep |= {"frame": tokens, "flow": flows, "motion": motions}
 
 
 @torch.no_grad()
