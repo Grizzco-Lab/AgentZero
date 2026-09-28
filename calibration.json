@@ -280,25 +280,36 @@
       "video_delay_ms": null
     },
     "from": [],
-    "interval_ms": null,
     "method": 5,
     "setup": {
       "era": "capture stamps",
       "interval_ms": [
-        89.8,
-        138.9
+        103.8,
+        137.6
       ],
       "sessions": [
         "2026-09-27_13-02-36",
         "2026-09-27_13-06-07",
-        "2026-09-27_13-08-58"
+        "2026-09-27_13-08-58",
+        "2026-09-27_13-20-24",
+        "2026-09-27_13-27-42",
+        "2026-09-27_13-35-01",
+        "2026-09-27_13-49-29",
+        "2026-09-27_13-56-52",
+        "2026-09-27_14-04-14",
+        "2026-09-27_14-16-51",
+        "2026-09-27_14-24-08",
+        "2026-09-27_14-36-56",
+        "2026-09-27_14-44-22",
+        "2026-09-27_14-54-32",
+        "2026-09-27_15-09-34",
+        "2026-09-27_15-20-03"
       ],
-      "spread_ms": 24.6,
-      "video_delay_ms": 114.3
+      "spread_ms": 16.9,
+      "video_delay_ms": 120.7
     },
     "source": "setup",
-    "spread_ms": null,
-    "video_delay_ms": null
+    "spread_ms": null
   },
   "2026-09-27_13-01-40": {
     "aiming": {
@@ -326,25 +337,36 @@
       "video_delay_ms": null
     },
     "from": [],
-    "interval_ms": null,
     "method": 5,
     "setup": {
       "era": "capture stamps",
       "interval_ms": [
-        89.8,
-        138.9
+        103.8,
+        137.6
       ],
       "sessions": [
         "2026-09-27_13-02-36",
         "2026-09-27_13-06-07",
-        "2026-09-27_13-08-58"
+        "2026-09-27_13-08-58",
+        "2026-09-27_13-20-24",
+        "2026-09-27_13-27-42",
+        "2026-09-27_13-35-01",
+        "2026-09-27_13-49-29",
+        "2026-09-27_13-56-52",
+        "2026-09-27_14-04-14",
+        "2026-09-27_14-16-51",
+        "2026-09-27_14-24-08",
+        "2026-09-27_14-36-56",
+        "2026-09-27_14-44-22",
+        "2026-09-27_14-54-32",
+        "2026-09-27_15-09-34",
+        "2026-09-27_15-20-03"
       ],
-      "spread_ms": 24.6,
-      "video_delay_ms": 114.3
+      "spread_ms": 16.9,
+      "video_delay_ms": 120.7
     },
     "source": "setup",
-    "spread_ms": null,
-    "video_delay_ms": null
+    "spread_ms": null
   },
   "2026-09-27_13-02-36": {
     "aiming": {
@@ -412,25 +434,36 @@
       "video_delay_ms": null
     },
     "from": [],
-    "interval_ms": null,
     "method": 5,
     "setup": {
       "era": "capture stamps",
       "interval_ms": [
-        89.8,
-        138.9
+        103.8,
+        137.6
       ],
       "sessions": [
         "2026-09-27_13-02-36",
         "2026-09-27_13-06-07",
-        "2026-09-27_13-08-58"
+        "2026-09-27_13-08-58",
+        "2026-09-27_13-20-24",
+        "2026-09-27_13-27-42",
+        "2026-09-27_13-35-01",
+        "2026-09-27_13-49-29",
+        "2026-09-27_13-56-52",
+        "2026-09-27_14-04-14",
+        "2026-09-27_14-16-51",
+        "2026-09-27_14-24-08",
+        "2026-09-27_14-36-56",
+        "2026-09-27_14-44-22",
+        "2026-09-27_14-54-32",
+        "2026-09-27_15-09-34",
+        "2026-09-27_15-20-03"
       ],
-      "spread_ms": 24.6,
-      "video_delay_ms": 114.3
+      "spread_ms": 16.9,
+      "video_delay_ms": 120.7
     },
     "source": "setup",
-    "spread_ms": null,
-    "video_delay_ms": null
+    "spread_ms": null
   },
   "2026-09-27_13-04-29": {
     "aiming": {
@@ -458,25 +491,36 @@
       "video_delay_ms": null
     },
     "from": [],
-    "interval_ms": null,
     "method": 5,
     "setup": {
       "era": "capture stamps",
       "interval_ms": [
-        89.8,
-        138.9
+        103.8,
+        137.6
       ],
       "sessions": [
         "2026-09-27_13-02-36",
         "2026-09-27_13-06-07",
-        "2026-09-27_13-08-58"
+        "2026-09-27_13-08-58",
+        "2026-09-27_13-20-24",
+        "2026-09-27_13-27-42",
+        "2026-09-27_13-35-01",
+        "2026-09-27_13-49-29",
+        "2026-09-27_13-56-52",
+        "2026-09-27_14-04-14",
+        "2026-09-27_14-16-51",
+        "2026-09-27_14-24-08",
+        "2026-09-27_14-36-56",
+        "2026-09-27_14-44-22",
+        "2026-09-27_14-54-32",
+        "2026-09-27_15-09-34",
+        "2026-09-27_15-20-03"
       ],
-      "spread_ms": 24.6,
-      "video_delay_ms": 114.3
+      "spread_ms": 16.9,
+      "video_delay_ms": 120.7
     },
     "source": "setup",
-    "spread_ms": null,
-    "video_delay_ms": null
+    "spread_ms": null
   },
   "2026-09-27_13-05-19": {
     "aiming": {
@@ -504,25 +548,36 @@
       "video_delay_ms": null
     },
     "from": [],
-    "interval_ms": null,
     "method": 5,
     "setup": {
       "era": "capture stamps",
       "interval_ms": [
-        89.8,
-        138.9
+        103.8,
+        137.6
       ],
       "sessions": [
         "2026-09-27_13-02-36",
         "2026-09-27_13-06-07",
-        "2026-09-27_13-08-58"
+        "2026-09-27_13-08-58",
+        "2026-09-27_13-20-24",
+        "2026-09-27_13-27-42",
+        "2026-09-27_13-35-01",
+        "2026-09-27_13-49-29",
+        "2026-09-27_13-56-52",
+        "2026-09-27_14-04-14",
+        "2026-09-27_14-16-51",
+        "2026-09-27_14-24-08",
+        "2026-09-27_14-36-56",
+        "2026-09-27_14-44-22",
+        "2026-09-27_14-54-32",
+        "2026-09-27_15-09-34",
+        "2026-09-27_15-20-03"
       ],
-      "spread_ms": 24.6,
-      "video_delay_ms": 114.3
+      "spread_ms": 16.9,
+      "video_delay_ms": 120.7
     },
     "source": "setup",
-    "spread_ms": null,
-    "video_delay_ms": null
+    "spread_ms": null
   },
   "2026-09-27_13-06-07": {
     "aiming": {
@@ -593,25 +648,36 @@
       "video_delay_ms": 120.7
     },
     "from": [],
-    "interval_ms": null,
     "method": 5,
     "setup": {
       "era": "capture stamps",
       "interval_ms": [
-        89.8,
-        138.9
+        103.8,
+        137.6
       ],
       "sessions": [
         "2026-09-27_13-02-36",
         "2026-09-27_13-06-07",
-        "2026-09-27_13-08-58"
+        "2026-09-27_13-08-58",
+        "2026-09-27_13-20-24",
+        "2026-09-27_13-27-42",
+        "2026-09-27_13-35-01",
+        "2026-09-27_13-49-29",
+        "2026-09-27_13-56-52",
+        "2026-09-27_14-04-14",
+        "2026-09-27_14-16-51",
+        "2026-09-27_14-24-08",
+        "2026-09-27_14-36-56",
+        "2026-09-27_14-44-22",
+        "2026-09-27_14-54-32",
+        "2026-09-27_15-09-34",
+        "2026-09-27_15-20-03"
       ],
-      "spread_ms": 24.6,
-      "video_delay_ms": 114.3
+      "spread_ms": 16.9,
+      "video_delay_ms": 120.7
     },
     "source": "setup",
-    "spread_ms": null,
-    "video_delay_ms": null
+    "spread_ms": null
   },
   "2026-09-27_13-08-17": {
     "aiming": {
@@ -642,25 +708,36 @@
       "video_delay_ms": 392.0
     },
     "from": [],
-    "interval_ms": null,
     "method": 5,
     "setup": {
       "era": "capture stamps",
       "interval_ms": [
-        89.8,
-        138.9
+        103.8,
+        137.6
       ],
       "sessions": [
         "2026-09-27_13-02-36",
         "2026-09-27_13-06-07",
-        "2026-09-27_13-08-58"
+        "2026-09-27_13-08-58",
+        "2026-09-27_13-20-24",
+        "2026-09-27_13-27-42",
+        "2026-09-27_13-35-01",
+        "2026-09-27_13-49-29",
+        "2026-09-27_13-56-52",
+        "2026-09-27_14-04-14",
+        "2026-09-27_14-16-51",
+        "2026-09-27_14-24-08",
+        "2026-09-27_14-36-56",
+        "2026-09-27_14-44-22",
+        "2026-09-27_14-54-32",
+        "2026-09-27_15-09-34",
+        "2026-09-27_15-20-03"
       ],
-      "spread_ms": 24.6,
-      "video_delay_ms": 114.3
+      "spread_ms": 16.9,
+      "video_delay_ms": 120.7
     },
     "source": "setup",
-    "spread_ms": null,
-    "video_delay_ms": null
+    "spread_ms": null
   },
   "2026-09-27_13-08-58": {
     "aiming": {
@@ -728,25 +805,36 @@
       "video_delay_ms": null
     },
     "from": [],
-    "interval_ms": null,
     "method": 5,
     "setup": {
       "era": "capture stamps",
       "interval_ms": [
-        89.8,
-        138.9
+        103.8,
+        137.6
       ],
       "sessions": [
         "2026-09-27_13-02-36",
         "2026-09-27_13-06-07",
-        "2026-09-27_13-08-58"
+        "2026-09-27_13-08-58",
+        "2026-09-27_13-20-24",
+        "2026-09-27_13-27-42",
+        "2026-09-27_13-35-01",
+        "2026-09-27_13-49-29",
+        "2026-09-27_13-56-52",
+        "2026-09-27_14-04-14",
+        "2026-09-27_14-16-51",
+        "2026-09-27_14-24-08",
+        "2026-09-27_14-36-56",
+        "2026-09-27_14-44-22",
+        "2026-09-27_14-54-32",
+        "2026-09-27_15-09-34",
+        "2026-09-27_15-20-03"
       ],
-      "spread_ms": 24.6,
-      "video_delay_ms": 114.3
+      "spread_ms": 16.9,
+      "video_delay_ms": 120.7
     },
     "source": "setup",
-    "spread_ms": null,
-    "video_delay_ms": null
+    "spread_ms": null
   },
   "2026-09-27_13-10-35": {
     "aiming": {
@@ -774,25 +862,36 @@
       "video_delay_ms": null
     },
     "from": [],
-    "interval_ms": null,
     "method": 5,
     "setup": {
       "era": "capture stamps",
       "interval_ms": [
-        89.8,
-        138.9
+        103.8,
+        137.6
       ],
       "sessions": [
         "2026-09-27_13-02-36",
         "2026-09-27_13-06-07",
-        "2026-09-27_13-08-58"
+        "2026-09-27_13-08-58",
+        "2026-09-27_13-20-24",
+        "2026-09-27_13-27-42",
+        "2026-09-27_13-35-01",
+        "2026-09-27_13-49-29",
+        "2026-09-27_13-56-52",
+        "2026-09-27_14-04-14",
+        "2026-09-27_14-16-51",
+        "2026-09-27_14-24-08",
+        "2026-09-27_14-36-56",
+        "2026-09-27_14-44-22",
+        "2026-09-27_14-54-32",
+        "2026-09-27_15-09-34",
+        "2026-09-27_15-20-03"
       ],
-      "spread_ms": 24.6,
-      "video_delay_ms": 114.3
+      "spread_ms": 16.9,
+      "video_delay_ms": 120.7
     },
     "source": "setup",
-    "spread_ms": null,
-    "video_delay_ms": null
+    "spread_ms": null
   },
   "2026-09-27_13-11-08": {
     "aiming": {
@@ -820,25 +919,36 @@
       "video_delay_ms": null
     },
     "from": [],
-    "interval_ms": null,
     "method": 5,
     "setup": {
       "era": "capture stamps",
       "interval_ms": [
-        89.8,
-        138.9
+        103.8,
+        137.6
       ],
       "sessions": [
         "2026-09-27_13-02-36",
         "2026-09-27_13-06-07",
-        "2026-09-27_13-08-58"
+        "2026-09-27_13-08-58",
+        "2026-09-27_13-20-24",
+        "2026-09-27_13-27-42",
+        "2026-09-27_13-35-01",
+        "2026-09-27_13-49-29",
+        "2026-09-27_13-56-52",
+        "2026-09-27_14-04-14",
+        "2026-09-27_14-16-51",
+        "2026-09-27_14-24-08",
+        "2026-09-27_14-36-56",
+        "2026-09-27_14-44-22",
+        "2026-09-27_14-54-32",
+        "2026-09-27_15-09-34",
+        "2026-09-27_15-20-03"
       ],
-      "spread_ms": 24.6,
-      "video_delay_ms": 114.3
+      "spread_ms": 16.9,
+      "video_delay_ms": 120.7
     },
     "source": "setup",
-    "spread_ms": null,
-    "video_delay_ms": null
+    "spread_ms": null
   },
   "2026-09-27_13-11-52": {
     "aiming": {
@@ -866,24 +976,567 @@
       "video_delay_ms": null
     },
     "from": [],
-    "interval_ms": null,
     "method": 5,
     "setup": {
       "era": "capture stamps",
       "interval_ms": [
-        89.8,
-        138.9
+        103.8,
+        137.6
       ],
       "sessions": [
         "2026-09-27_13-02-36",
         "2026-09-27_13-06-07",
-        "2026-09-27_13-08-58"
+        "2026-09-27_13-08-58",
+        "2026-09-27_13-20-24",
+        "2026-09-27_13-27-42",
+        "2026-09-27_13-35-01",
+        "2026-09-27_13-49-29",
+        "2026-09-27_13-56-52",
+        "2026-09-27_14-04-14",
+        "2026-09-27_14-16-51",
+        "2026-09-27_14-24-08",
+        "2026-09-27_14-36-56",
+        "2026-09-27_14-44-22",
+        "2026-09-27_14-54-32",
+        "2026-09-27_15-09-34",
+        "2026-09-27_15-20-03"
       ],
-      "spread_ms": 24.6,
-      "video_delay_ms": 114.3
+      "spread_ms": 16.9,
+      "video_delay_ms": 120.7
     },
     "source": "setup",
-    "spread_ms": null,
-    "video_delay_ms": null
+    "spread_ms": null
+  },
+  "2026-09-27_13-20-24": {
+    "aiming": {
+      "aiming_s": 213.6,
+      "bursts": 294,
+      "confidence": "high",
+      "interval_ms": [
+        103.3,
+        153.4
+      ],
+      "r2": 0.0366,
+      "spread_ms": 25.0,
+      "video_delay_ms": 125.4
+    },
+    "confidence": "high",
+    "era": "capture stamps",
+    "events": {
+      "confidence": "high",
+      "events": 51,
+      "interval_ms": [
+        81.8,
+        130.4
+      ],
+      "offset_ms": 33.0,
+      "presses": 133,
+      "snr": 9.6,
+      "spread_ms": 24.3,
+      "video_delay_ms": 106.1
+    },
+    "from": [
+      "aiming",
+      "events"
+    ],
+    "interval_ms": [
+      98.1,
+      132.9
+    ],
+    "method": 5,
+    "source": "session",
+    "spread_ms": 17.4,
+    "video_delay_ms": 115.5
+  },
+  "2026-09-27_13-27-42": {
+    "aiming": {
+      "aiming_s": 197.1,
+      "bursts": 318,
+      "confidence": "high",
+      "interval_ms": [
+        139.3,
+        184.4
+      ],
+      "r2": 0.0745,
+      "spread_ms": 22.6,
+      "video_delay_ms": 158.6
+    },
+    "confidence": "high",
+    "era": "capture stamps",
+    "events": {
+      "confidence": "low",
+      "events": 34,
+      "interval_ms": [
+        -284.5,
+        524.0
+      ],
+      "offset_ms": 33.0,
+      "presses": 78,
+      "snr": 5.3,
+      "spread_ms": 404.3,
+      "video_delay_ms": 119.8
+    },
+    "from": [
+      "aiming"
+    ],
+    "interval_ms": [
+      136.0,
+      181.2
+    ],
+    "method": 5,
+    "source": "session",
+    "spread_ms": 22.6,
+    "video_delay_ms": 158.6
+  },
+  "2026-09-27_13-35-01": {
+    "aiming": {
+      "aiming_s": 223.3,
+      "bursts": 300,
+      "confidence": "high",
+      "interval_ms": [
+        103.4,
+        161.8
+      ],
+      "r2": 0.0534,
+      "spread_ms": 29.2,
+      "video_delay_ms": 133.7
+    },
+    "confidence": "high",
+    "era": "capture stamps",
+    "events": {
+      "confidence": "high",
+      "events": 40,
+      "interval_ms": [
+        84.1,
+        133.7
+      ],
+      "offset_ms": 33.0,
+      "presses": 123,
+      "snr": 10.8,
+      "spread_ms": 24.8,
+      "video_delay_ms": 108.9
+    },
+    "from": [
+      "aiming",
+      "events"
+    ],
+    "interval_ms": [
+      100.4,
+      138.2
+    ],
+    "method": 5,
+    "source": "session",
+    "spread_ms": 18.9,
+    "video_delay_ms": 119.3
+  },
+  "2026-09-27_13-49-29": {
+    "aiming": {
+      "aiming_s": 213.2,
+      "bursts": 317,
+      "confidence": "high",
+      "interval_ms": [
+        113.5,
+        167.9
+      ],
+      "r2": 0.0322,
+      "spread_ms": 27.2,
+      "video_delay_ms": 137.0
+    },
+    "confidence": "high",
+    "era": "capture stamps",
+    "events": {
+      "confidence": "high",
+      "events": 50,
+      "interval_ms": [
+        94.4,
+        141.2
+      ],
+      "offset_ms": 33.0,
+      "presses": 155,
+      "snr": 12.4,
+      "spread_ms": 23.4,
+      "video_delay_ms": 117.8
+    },
+    "from": [
+      "aiming",
+      "events"
+    ],
+    "interval_ms": [
+      108.2,
+      143.7
+    ],
+    "method": 5,
+    "source": "session",
+    "spread_ms": 17.7,
+    "video_delay_ms": 126.0
+  },
+  "2026-09-27_13-56-52": {
+    "aiming": {
+      "aiming_s": 225.6,
+      "bursts": 336,
+      "confidence": "high",
+      "interval_ms": [
+        110.6,
+        163.2
+      ],
+      "r2": 0.0315,
+      "spread_ms": 26.3,
+      "video_delay_ms": 132.8
+    },
+    "confidence": "high",
+    "era": "capture stamps",
+    "events": {
+      "confidence": "medium",
+      "events": 59,
+      "interval_ms": [
+        52.4,
+        120.7
+      ],
+      "offset_ms": 33.0,
+      "presses": 156,
+      "snr": 9.2,
+      "spread_ms": 34.1,
+      "video_delay_ms": 86.5
+    },
+    "from": [
+      "aiming",
+      "events"
+    ],
+    "interval_ms": [
+      94.7,
+      136.4
+    ],
+    "method": 5,
+    "source": "session",
+    "spread_ms": 20.8,
+    "video_delay_ms": 115.5
+  },
+  "2026-09-27_14-04-14": {
+    "aiming": {
+      "aiming_s": 276.6,
+      "bursts": 402,
+      "confidence": "medium",
+      "interval_ms": [
+        98.3,
+        165.8
+      ],
+      "r2": 0.0315,
+      "spread_ms": 33.7,
+      "video_delay_ms": 117.7
+    },
+    "confidence": "high",
+    "era": "capture stamps",
+    "events": {
+      "confidence": "high",
+      "events": 61,
+      "interval_ms": [
+        88.2,
+        134.0
+      ],
+      "offset_ms": 33.0,
+      "presses": 153,
+      "snr": 8.4,
+      "spread_ms": 22.9,
+      "video_delay_ms": 111.1
+    },
+    "from": [
+      "aiming",
+      "events"
+    ],
+    "interval_ms": [
+      94.2,
+      132.1
+    ],
+    "method": 5,
+    "source": "session",
+    "spread_ms": 18.9,
+    "video_delay_ms": 113.2
+  },
+  "2026-09-27_14-16-51": {
+    "aiming": {
+      "aiming_s": 212.9,
+      "bursts": 341,
+      "confidence": "high",
+      "interval_ms": [
+        107.5,
+        148.1
+      ],
+      "r2": 0.0539,
+      "spread_ms": 20.3,
+      "video_delay_ms": 127.0
+    },
+    "confidence": "high",
+    "era": "capture stamps",
+    "events": {
+      "confidence": "high",
+      "events": 46,
+      "interval_ms": [
+        89.1,
+        131.6
+      ],
+      "offset_ms": 33.0,
+      "presses": 136,
+      "snr": 10.9,
+      "spread_ms": 21.2,
+      "video_delay_ms": 110.3
+    },
+    "from": [
+      "aiming",
+      "events"
+    ],
+    "interval_ms": [
+      104.3,
+      133.7
+    ],
+    "method": 5,
+    "source": "session",
+    "spread_ms": 14.7,
+    "video_delay_ms": 119.0
+  },
+  "2026-09-27_14-24-08": {
+    "aiming": {
+      "aiming_s": 210.5,
+      "bursts": 289,
+      "confidence": "high",
+      "interval_ms": [
+        106.9,
+        133.8
+      ],
+      "r2": 0.0688,
+      "spread_ms": 13.4,
+      "video_delay_ms": 123.7
+    },
+    "confidence": "high",
+    "era": "capture stamps",
+    "events": {
+      "confidence": "high",
+      "events": 49,
+      "interval_ms": [
+        79.6,
+        131.4
+      ],
+      "offset_ms": 33.0,
+      "presses": 132,
+      "snr": 12.3,
+      "spread_ms": 25.9,
+      "video_delay_ms": 105.5
+    },
+    "from": [
+      "aiming",
+      "events"
+    ],
+    "interval_ms": [
+      108.0,
+      131.8
+    ],
+    "method": 5,
+    "source": "session",
+    "spread_ms": 11.9,
+    "video_delay_ms": 119.9
+  },
+  "2026-09-27_14-36-56": {
+    "aiming": {
+      "aiming_s": 208.7,
+      "bursts": 326,
+      "confidence": "medium",
+      "interval_ms": [
+        111.2,
+        190.1
+      ],
+      "r2": 0.0434,
+      "spread_ms": 39.5,
+      "video_delay_ms": 134.0
+    },
+    "confidence": "high",
+    "era": "capture stamps",
+    "events": {
+      "confidence": "high",
+      "events": 60,
+      "interval_ms": [
+        79.0,
+        126.8
+      ],
+      "offset_ms": 33.0,
+      "presses": 142,
+      "snr": 9.6,
+      "spread_ms": 23.9,
+      "video_delay_ms": 102.9
+    },
+    "from": [
+      "aiming",
+      "events"
+    ],
+    "interval_ms": [
+      90.8,
+      131.7
+    ],
+    "method": 5,
+    "source": "session",
+    "spread_ms": 20.4,
+    "video_delay_ms": 111.2
+  },
+  "2026-09-27_14-44-22": {
+    "aiming": {
+      "aiming_s": 192.3,
+      "bursts": 324,
+      "confidence": "high",
+      "interval_ms": [
+        114.1,
+        166.4
+      ],
+      "r2": 0.0374,
+      "spread_ms": 26.1,
+      "video_delay_ms": 139.1
+    },
+    "confidence": "high",
+    "era": "capture stamps",
+    "events": {
+      "confidence": "high",
+      "events": 51,
+      "interval_ms": [
+        79.4,
+        128.0
+      ],
+      "offset_ms": 33.0,
+      "presses": 112,
+      "snr": 10.4,
+      "spread_ms": 24.3,
+      "video_delay_ms": 103.7
+    },
+    "from": [
+      "aiming",
+      "events"
+    ],
+    "interval_ms": [
+      102.4,
+      137.9
+    ],
+    "method": 5,
+    "source": "session",
+    "spread_ms": 17.8,
+    "video_delay_ms": 120.1
+  },
+  "2026-09-27_14-54-32": {
+    "aiming": {
+      "aiming_s": 206.3,
+      "bursts": 324,
+      "confidence": "high",
+      "interval_ms": [
+        113.3,
+        156.3
+      ],
+      "r2": 0.0571,
+      "spread_ms": 21.5,
+      "video_delay_ms": 133.9
+    },
+    "confidence": "high",
+    "era": "capture stamps",
+    "events": {
+      "confidence": "medium",
+      "events": 39,
+      "interval_ms": [
+        74.7,
+        150.6
+      ],
+      "offset_ms": 33.0,
+      "presses": 98,
+      "snr": 6.8,
+      "spread_ms": 38.0,
+      "video_delay_ms": 112.6
+    },
+    "from": [
+      "aiming",
+      "events"
+    ],
+    "interval_ms": [
+      110.0,
+      147.4
+    ],
+    "method": 5,
+    "source": "session",
+    "spread_ms": 18.7,
+    "video_delay_ms": 128.7
+  },
+  "2026-09-27_15-09-34": {
+    "aiming": {
+      "aiming_s": 283.4,
+      "bursts": 413,
+      "confidence": "high",
+      "interval_ms": [
+        105.5,
+        150.2
+      ],
+      "r2": 0.0613,
+      "spread_ms": 22.4,
+      "video_delay_ms": 127.4
+    },
+    "confidence": "high",
+    "era": "capture stamps",
+    "events": {
+      "confidence": "high",
+      "events": 59,
+      "interval_ms": [
+        95.0,
+        138.9
+      ],
+      "offset_ms": 33.0,
+      "presses": 185,
+      "snr": 10.1,
+      "spread_ms": 22.0,
+      "video_delay_ms": 117.0
+    },
+    "from": [
+      "aiming",
+      "events"
+    ],
+    "interval_ms": [
+      106.4,
+      137.8
+    ],
+    "method": 5,
+    "source": "session",
+    "spread_ms": 15.7,
+    "video_delay_ms": 122.1
+  },
+  "2026-09-27_15-20-03": {
+    "aiming": {
+      "aiming_s": 194.1,
+      "bursts": 295,
+      "confidence": "high",
+      "interval_ms": [
+        114.8,
+        169.1
+      ],
+      "r2": 0.0638,
+      "spread_ms": 27.1,
+      "video_delay_ms": 145.9
+    },
+    "confidence": "high",
+    "era": "capture stamps",
+    "events": {
+      "confidence": "high",
+      "events": 54,
+      "interval_ms": [
+        88.3,
+        131.1
+      ],
+      "offset_ms": 33.0,
+      "presses": 143,
+      "snr": 8.2,
+      "spread_ms": 21.4,
+      "video_delay_ms": 109.7
+    },
+    "from": [
+      "aiming",
+      "events"
+    ],
+    "interval_ms": [
+      106.8,
+      140.4
+    ],
+    "method": 5,
+    "source": "session",
+    "spread_ms": 16.8,
+    "video_delay_ms": 123.6
   }
 }
