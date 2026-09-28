@@ -5,8 +5,9 @@ YouTube streams, for the policy's training.
 their videos by metadata (:mod:`~agentzero.corpus.rules`), checks the
 candidates by sampling a few 360p frames and reading the Salmon Run HUD
 (procon-rs's ``gameplay-vision hud``, :mod:`~agentzero.corpus.hud`),
-downloads the kept ones at 720p (:mod:`~agentzero.corpus.youtube`), finds
-their jobs with the HUD reader and writes the segment index
+downloads the kept ones at 720p (:mod:`~agentzero.corpus.youtube`),
+transcodes those at 60 fps to 30 fps (:mod:`~agentzero.corpus.transcode`),
+finds their jobs with the HUD reader and writes the segment index
 (:mod:`~agentzero.corpus.pipeline`). The folders are
 :mod:`~agentzero.corpus.store`'s.
 
@@ -28,7 +29,11 @@ listed), ``listed``; after the check also ``description``, ``tags``,
   staging folder, ``done`` in the corpus, ``failed``, ``disk``,
   ``unavailable``), ``file`` (relative to the corpus folder), ``format``,
   ``bytes``, ``duration_s``, ``width``, ``height``, ``fps``, ``vcodec``,
-  ``acodec``, ``at``;
+  ``acodec``, ``at`` (the file in the corpus: the transcode, if any);
+- ``transcode``: ``status`` (``done``, ``failed``), ``encoder``,
+  ``settings``, ``seconds``, ``source`` (the download's ``fps``,
+  ``vcodec``, ``acodec``, ``bytes``), ``hud`` (the check that both files
+  read alike), ``at``; ``error`` and ``attempts`` after a failure;
 - ``cut``: ``jobs`` (as in the segment index), ``salmon_s`` (their total),
   ``hud_samples``, ``samples``, ``every_s``, ``method``, ``at``;
 - ``unavailable``: why the video cannot be had (private, removed, members
@@ -44,7 +49,7 @@ from the manifest):
      "start_s": 288.0, "end_s": 656.0,
      "waves": [{"wave": 1, "start_s": 302.5, "end_s": 402.5,
                 "extra": false, "to_zero": true}, ...],
-     "width": 1280, "height": 720, "fps": 60.0}
+     "width": 1280, "height": 720, "fps": 30.0}
 
 ``video`` is relative to the corpus folder; ``start_s`` and ``end_s`` are
 video times (the job from wave 1's pre-countdown to the failure or results

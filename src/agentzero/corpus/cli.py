@@ -200,6 +200,13 @@ def status_command(corpus: Corpus, args) -> None:
         f"Downloaded {len(done):>5} videos {hours(done):8.1f} h  "
         f"{size / GB:.1f} GB in the corpus, {salmon:.1f} h Salmon Run (cut)"
     )
+    transcoded = [e for e in done if (e.get("transcode") or {}).get("status") == "done"]
+    before = sum(e["transcode"]["source"]["bytes"] for e in transcoded)
+    after = sum(e["download"].get("bytes") or 0 for e in transcoded)
+    print(
+        f"Transcoded {len(transcoded):>5} videos to 30 fps ({before / GB:.1f} GB "
+        f"became {after / GB:.1f} GB), {len(pipeline.convert_order(entries))} to convert"
+    )
     others = {k: n for k, n in downloads.items() if k not in (None, "done")}
     if others or unavailable:
         print(

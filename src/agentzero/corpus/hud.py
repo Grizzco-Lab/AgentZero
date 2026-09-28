@@ -21,8 +21,10 @@ table misses), from :data:`JOB_BEFORE_S` before the first to
 HUD.
 """
 
+import gzip
 import json
 import os
+import re
 import subprocess
 import tempfile
 from collections.abc import Callable
@@ -72,9 +74,10 @@ def run_reader(
     args: list[str],
     binary: Path = GAMEPLAY_VISION,
     started: Callable[[subprocess.Popen], None] = lambda child: None,
-) -> None:
-    """Run ``gameplay-vision hud <args>``, raising with its stderr's end on
-    failure; ``started`` gets the process (to stop it)."""
+) -> str:
+    """Run ``gameplay-vision hud <args>`` and return what it printed,
+    raising with its stderr's end on failure; ``started`` gets the process
+    (to stop it)."""
     if not Path(binary).is_file():
         raise RuntimeError(
             f"no HUD reader at {binary}: build it in procon-rs with "
@@ -82,15 +85,16 @@ def run_reader(
         )
     child = subprocess.Popen(
         [str(binary), "hud", *args],
-        stdout=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         stdin=subprocess.DEVNULL,
         text=True,
     )
     started(child)
-    _, stderr = child.communicate()
+    stdout, stderr = child.communicate()
     if child.returncode != 0:
         raise RuntimeError(f"HUD reader failed: {stderr.strip()[-300:]}")
+    return stdout
 
 
 def scan(
@@ -110,29 +114,69 @@ def scan(
     return json.loads(Path(out).read_text())
 
 
+def track_readings(track: Path) -> list[dict]:
+    """A scan's track (``--track``: JSON lines, gzipped when the name ends
+    in ``.gz``) as readings: ``t``, ``timer``, ``wave`` and ``eggs``
+    (``[delivered, quota]``), None where not read."""
+    path = Path(track)
+    opener = gzip.open if path.suffix == ".gz" else open
+    with opener(path, "rt") as f:
+        lines = f.read().splitlines()
+    out = []
+    for line in lines:
+        sample = json.loads(line)
+        hud = sample.get("hud") or {}
+        out.append(
+            {
+                "t": sample["t"],
+                "timer": hud.get("timer_s"),
+                "wave": hud.get("wave"),
+                "eggs": hud.get("eggs"),
+            }
+        )
+    return out
+
+
 def sample_readings(
     video: Path,
     binary: Path = GAMEPLAY_VISION,
     started: Callable[[subprocess.Popen], None] = lambda child: None,
 ) -> list[dict]:
-    """Each frame's reading for a video of samples at one frame per second:
-    ``t``, ``timer``, ``wave`` and ``eggs`` (None where not read)."""
+    """Each frame's reading for a video of samples at one frame per second
+    (:func:`track_readings`)."""
     with tempfile.TemporaryDirectory(prefix="corpus-hud-") as tmp:
         track = Path(tmp) / "track.jsonl"
         scan(video, Path(tmp) / "waves.json", 1.0, binary, started, track)
-        out = []
-        for line in track.read_text().splitlines():
-            sample = json.loads(line)
-            hud = sample.get("hud") or {}
-            out.append(
-                {
-                    "t": sample["t"],
-                    "timer": hud.get("timer_s"),
-                    "wave": hud.get("wave"),
-                    "eggs": hud.get("eggs"),
-                }
+        return track_readings(track)
+
+
+READ_LINE = re.compile(
+    r"^\s*(?P<t>\d+(?:\.\d+)?): (?:None|Some\(Hud \{ wave: "
+    r"(?:None|Some\((?P<wave>\d+)\)), timer_s: (?:None|Some\((?P<timer>\d+)\)))"
+)
+"""A line of ``hud read``: the time, then the reading (Rust's debug print)."""
+
+
+def read_at(
+    video: Path,
+    times: list[float],
+    binary: Path = GAMEPLAY_VISION,
+    started: Callable[[subprocess.Popen], None] = lambda child: None,
+) -> dict[float, tuple[int | None, int | None]]:
+    """The HUD at some video times (``hud read``): ``(wave, timer)`` by the
+    time (to the hundredth), ``(None, None)`` where it shows none."""
+    at = ",".join(f"{t:.2f}" for t in times)
+    printed = run_reader(["read", "--at", at, str(video)], binary, started)
+    out = {}
+    for line in printed.splitlines():
+        match = READ_LINE.match(line)
+        if match:
+            wave, timer = match["wave"], match["timer"]
+            out[round(float(match["t"]), 2)] = (
+                None if wave is None else int(wave),
+                None if timer is None else int(timer),
             )
-        return out
+    return out
 
 
 def sightings(track: Path, every_s: float = CUT_EVERY_S) -> list[list[float]]:
@@ -140,12 +184,10 @@ def sightings(track: Path, every_s: float = CUT_EVERY_S) -> list[list[float]]:
     Salmon Run (the wave number or the egg counter), as ``[start, end]``
     video times; samples at most one and a half steps apart are joined."""
     out: list[list[float]] = []
-    for line in Path(track).read_text().splitlines():
-        sample = json.loads(line)
-        hud = sample.get("hud") or {}
-        if hud.get("wave") is None and hud.get("eggs") is None:
+    for reading in track_readings(track):
+        if reading["wave"] is None and reading["eggs"] is None:
             continue
-        t = sample["t"]
+        t = reading["t"]
         if out and t - out[-1][1] <= 1.5 * every_s:
             out[-1][1] = t
         else:

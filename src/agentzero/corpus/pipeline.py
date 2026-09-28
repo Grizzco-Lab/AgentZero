@@ -26,18 +26,30 @@ only with room for it twice (the staged copy and the rclone mount's cache
 of it), and is stopped if the disk runs low. At most two videos are in the
 staging folder: one downloading, one being finished.
 
-**Finishing** (:class:`Finisher`, and the ``cut`` command). The HUD reader
-scans the staged video (:func:`agentzero.corpus.hud.scan`), its jobs
-(:func:`agentzero.corpus.hud.jobs`) go to the manifest and the segment
-index, and the video with its wave table is moved into the corpus once the
-video moved before it has reached the remote (at most
-:data:`UPLOAD_WAIT_S`), so that the mount's cache holds one video at a
-time.
+**Finishing** (:class:`Finisher`, and the ``cut`` command). A video
+faster than 30 fps is transcoded to 30 fps
+(:func:`agentzero.corpus.transcode.transcode`). The HUD reader scans the
+video (:func:`agentzero.corpus.hud.scan`); a transcode's HUD is also read
+at a few moments of its waves in both files, which must agree, before it
+replaces the download. The jobs (:func:`agentzero.corpus.hud.jobs`) go to
+the manifest and the segment index, and the video with its HUD files
+(:data:`CUT_FILES`) is moved into the corpus once the video moved before it
+has reached the remote (at most :data:`UPLOAD_WAIT_S`), so that the mount's
+cache holds one video at a time.
+
+**Converting** (:func:`convert_order`). While the downloads leave it
+nothing to finish, the finisher converts the corpus's videos faster than
+30 fps (downloaded before the transcode existed) one at a time: each is
+copied into the staging folder, finished as a download is, and replaces
+the corpus's file (a temporary name, then renamed over it).
 """
 
+import gzip
 import json
+import os
 import queue
 import random
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -46,7 +58,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from agentzero.corpus import hud, rules, youtube
+from agentzero.corpus import hud, rules, transcode, youtube
 from agentzero.corpus.store import GB, MIN_FREE_GB, Corpus, free_gb, now
 
 CHECK_METHOD = 3
@@ -79,7 +91,8 @@ LIMIT_RATE = "5M"
 
 GB_PER_HOUR = 1.5
 """Disk a video takes per hour at 720p60 H.264 with AAC (YouTube's are
-about 1.36), for the space check before its download."""
+about 1.36), for the space check before its download: the download, its
+transcode and the mount's cache of that take less than three times it."""
 
 MAX_FAILURES = 3
 """Transient failures in a row (the network, a bot check) that end a run,
@@ -495,9 +508,11 @@ def wait_for_space(corpus: Corpus, needed_gb: float, stop: Stop) -> bool:
     return True
 
 
-CUT_FILES = ("wave_starts.json", "sightings.json")
+CUT_FILES = ("wave_starts.json", "sightings.json", "track.jsonl.gz")
 """What a cut leaves next to a video, as ``<id>.<name>``: the HUD reader's
-wave table and the HUD's sightings (:func:`agentzero.corpus.hud.sightings`)."""
+wave table, the HUD's sightings (:func:`agentzero.corpus.hud.sightings`)
+and its track (every sample's reading, gzipped), from which ``cut --redo``
+recomputes the jobs without scanning the video again."""
 
 
 def cut_video(
@@ -520,9 +535,11 @@ def cut_video(
         files = [corpus.staging / f"{video_id}.{name}" for name in CUT_FILES]
         track = corpus.staging / f"{video_id}.track.jsonl"
         hud.scan(video, files[0], hud.CUT_EVERY_S, binary, stop.track, track)
-        seen = hud.sightings(track, hud.CUT_EVERY_S)
-        files[1].write_text(json.dumps({"every_s": hud.CUT_EVERY_S, "seen": seen}))
+        with track.open("rb") as f, gzip.open(files[2], "wb") as out:
+            shutil.copyfileobj(f, out)
         track.unlink()
+        seen = hud.sightings(files[2], hud.CUT_EVERY_S)
+        files[1].write_text(json.dumps({"every_s": hud.CUT_EVERY_S, "seen": seen}))
     table = json.loads(files[0].read_text())
     seen = json.loads(files[1].read_text())["seen"]
     jobs = hud.jobs(table["waves"], duration_s, seen)
@@ -552,7 +569,11 @@ def publish_cut(corpus: Corpus, video_id: str, folder: Path) -> None:
 
 
 class Finisher(threading.Thread):
-    """Cuts staged videos and moves them into the corpus, one at a time."""
+    """Finishes staged videos one at a time (transcodes them to 30 fps when
+    faster, cuts them and moves them into the corpus), and with nothing to
+    finish converts the videos of ``convert`` (ids, from
+    :func:`convert_order`) the same way; after :meth:`close`, it ends once
+    those are done too."""
 
     def __init__(
         self,
@@ -560,10 +581,12 @@ class Finisher(threading.Thread):
         stop: Stop,
         binary: Path = hud.GAMEPLAY_VISION,
         min_free_gb: float = MIN_FREE_GB,
+        convert: list[str] = (),
     ):
         super().__init__(name="finisher", daemon=True)
         self.corpus, self.stop, self.binary = corpus, stop, binary
         self.min_free_gb = min_free_gb
+        self.convert = list(convert)
         self.queue: queue.Queue = queue.Queue()
         self.pending = 0
         self.lock = threading.Lock()
@@ -579,20 +602,58 @@ class Finisher(threading.Thread):
         self.queue.put(None)
 
     def run(self) -> None:
-        while (entry := self.queue.get()) is not None:
+        closed = False
+        while not self.stop.stopped:
             try:
-                if not self.stop.stopped:
-                    self.finish(entry)
-            except Stopped:
-                pass
-            except Exception as error:  # noqa: BLE001 - the video stays staged
+                entry = self.queue.get(timeout=10)
+            except queue.Empty:
+                entry = self.next_conversion()
+                if entry is None and closed:
+                    return
+                if entry is not None:
+                    self.work(entry, download=False)
+                continue
+            if entry is None:
+                closed = True
+            else:
+                self.work(entry, download=True)
+
+    def work(self, entry: dict, download: bool) -> None:
+        """Finish a staged download, or convert a video of the corpus; a
+        download that fails stays staged and stops the run (``error``), a
+        conversion that fails is recorded and left alone after
+        :data:`MAX_FAILURES` attempts."""
+        try:
+            if not self.stop.stopped:
+                self.finish(entry)
+        except Stopped:
+            pass
+        except Exception as error:  # noqa: BLE001 - reported, the run goes on
+            if download:
                 self.error = (
                     f"{entry['id']}: finishing failed, left in staging: {error}"
                 )
                 self.corpus.log(self.error)
-            finally:
+            elif not self.stop.stopped:
+                self.corpus.log(f"{entry['id']}: converting failed: {error}")
+                attempts = (entry.get("transcode") or {}).get("attempts", 0) + 1
+                failed = {"status": "failed", "error": str(error)[-300:]}
+                failed |= {"attempts": attempts, "at": now()}
+                self.corpus.update({entry["id"]: {"transcode": failed}})
+                remove_partial(self.corpus, entry["id"])
+        finally:
+            if download:
                 with self.lock:
                     self.pending -= 1
+
+    def next_conversion(self) -> dict | None:
+        """The next video of ``convert`` still to convert, as the manifest
+        has it now."""
+        while self.convert and not self.stop.stopped:
+            entry = self.corpus.by_id().get(self.convert.pop(0))
+            if entry is not None and convert_order([entry]):
+                return entry
+        return None
 
     def wait_upload(self) -> None:
         """Wait until the video moved before has reached the remote."""
@@ -609,26 +670,106 @@ class Finisher(threading.Thread):
                 told = True
             self.stop.wait(60)
 
+    def fetch(self, source: Path, staged: Path) -> None:
+        """Copy a video of the corpus into the staging folder (unless a copy
+        of its size is there), under a temporary name, a chunk at a time."""
+        size = source.stat().st_size
+        if staged.is_file() and staged.stat().st_size == size:
+            return
+        needed = self.min_free_gb + 3 * size / GB
+        if not wait_for_space(self.corpus, needed, self.stop):
+            raise RuntimeError(f"less than {needed:.0f} GB free to convert it")
+        tmp = staged.with_name(f".{staged.name}.partial")
+        with source.open("rb") as f, tmp.open("wb") as out:
+            while chunk := f.read(64 << 20):
+                if self.stop.stopped:
+                    raise Stopped
+                out.write(chunk)
+        if tmp.stat().st_size != size:
+            raise OSError(f"{tmp} does not have the size of {source}")
+        os.replace(tmp, staged)
+
+    def to_30fps(self, entry: dict, staged: Path, info: dict) -> tuple[Path, dict]:
+        """Transcode a staged video (:func:`agentzero.corpus.transcode.transcode`)
+        next to it; the transcode and the manifest's ``transcode`` record."""
+        corpus, video_id = self.corpus, entry["id"]
+        out = staged.with_name(f"{video_id}.{transcode.FPS}fps.mp4")
+        corpus.log(
+            f"{video_id}: transcoding {info['duration_s'] / 3600:.2f} h "
+            f"at {info['fps']:g} fps to {transcode.FPS} fps"
+        )
+        wait_for_memory(corpus, self.stop)
+        try:
+            record = transcode.transcode(
+                staged, out, self.stop.track, lambda: self.stop.stopped, corpus.log
+            )
+        except Exception:
+            out.unlink(missing_ok=True)
+            if self.stop.stopped:
+                raise Stopped from None
+            raise
+        source = {k: info[k] for k in ("fps", "vcodec", "acodec")}
+        record |= {"status": "done", "at": now()}
+        record["source"] = source | {"bytes": staged.stat().st_size}
+        return out, record
+
+    def check_hud(self, video_id: str, source: Path, out: Path) -> str:
+        """Read the HUD at a few moments of the waves the cut found
+        (:func:`agentzero.corpus.transcode.hud_times`) in a video and its
+        transcode; raise if their timers differ."""
+        table = self.corpus.staging / f"{video_id}.{CUT_FILES[0]}"
+        times = transcode.hud_times(json.loads(table.read_text())["waves"])
+        if not times:
+            return "no waves to compare"
+        before = hud.read_at(source, times, self.binary, self.stop.track)
+        after = hud.read_at(out, times, self.binary, self.stop.track)
+        both, differ = transcode.compare_hud(before, after)
+        if differ:
+            raise RuntimeError(f"the HUD moved in the transcode: {'; '.join(differ)}")
+        return f"{both} of {len(times)} moments read alike"
+
     def finish(self, entry: dict) -> None:
-        """Cut one staged video and move it with its wave table into the
-        corpus."""
+        """Finish one video: a staged download, or a video of the corpus to
+        convert (its download ``done``), which is copied into the staging
+        folder first. One faster than 30 fps is transcoded, the transcode
+        cut and its HUD compared with its source's (:meth:`check_hud`)
+        before it replaces the staged file; the video and its
+        :data:`CUT_FILES` then go into the corpus (over its old file)."""
         corpus, video_id = self.corpus, entry["id"]
         staged = corpus.staged_path(entry)
+        download = entry.get("download") or {}
+        converting = download.get("status") == "done"
+        target = corpus.video_path(entry)
+        if converting:
+            target = corpus.root / download["file"]
+            self.fetch(target, staged)
         info = probe(staged)
+        video, record = staged, None
+        if transcode.needed(info):
+            video, record = self.to_30fps(entry, staged, info)
+            info = probe(video)
         cut = cut_video(
-            corpus, entry, staged, info["duration_s"], self.stop, self.binary
+            corpus, entry, video, info["duration_s"], self.stop, self.binary
         )
+        if record is not None:
+            record["hud"] = self.check_hud(video_id, staged, video)
+            os.replace(video, staged)
+            corpus.update({video_id: {"transcode": record}})
+            corpus.log(
+                f"{video_id}: transcoded with {record['encoder']} in "
+                f"{record['seconds'] / 60:.0f} min, {record['source']['bytes'] / GB:.2f} "
+                f"to {staged.stat().st_size / GB:.2f} GB; HUD: {record['hud']}"
+            )
         self.wait_upload()
         size_gb = staged.stat().st_size / GB
         if not wait_for_space(corpus, self.min_free_gb + size_gb, self.stop):
             raise RuntimeError("no disk space for the mount's cache")
-        target = corpus.video_path(entry)
         publish_cut(corpus, video_id, target.parent)
         corpus.publish(staged, target)
         self.previous = target
         fields = {
             "download": {
-                **(entry.get("download") or {}),
+                **download,
                 **info,
                 "status": "done",
                 "file": target.relative_to(corpus.root).as_posix(),
@@ -639,7 +780,27 @@ class Finisher(threading.Thread):
         }
         corpus.write_segments(corpus.update({video_id: fields}))
         staged.unlink()
-        corpus.log(f"{video_id}: moved to {target}")
+        if converting:
+            was = len((entry.get("cut") or {}).get("jobs") or [])
+            corpus.log(
+                f"{video_id}: converted, {len(cut['jobs'])} job(s) (were {was}), "
+                f"replaced {target}"
+            )
+        else:
+            corpus.log(f"{video_id}: moved to {target}")
+
+
+def convert_order(entries: list[dict]) -> list[dict]:
+    """Videos of the corpus faster than 30 fps, whose conversion has not
+    failed :data:`MAX_FAILURES` times, shortest first."""
+    todo = [
+        e
+        for e in entries
+        if (e.get("download") or {}).get("status") == "done"
+        and transcode.needed(e["download"])
+        and (e.get("transcode") or {}).get("attempts", 0) < MAX_FAILURES
+    ]
+    return sorted(todo, key=lambda e: e["download"].get("duration_s") or 0)
 
 
 def staged_entries(corpus: Corpus, entries: list[dict]) -> list[dict]:
@@ -666,9 +827,13 @@ def download_all(
 ) -> None:
     """Download kept videos (or those of ``ids``) until the Salmon Run
     hours reach ``target_hours``; each is finished by a :class:`Finisher`
-    thread. While ``checking()`` says the check still runs, an empty queue
-    is waited on instead of ending the run."""
-    finisher = Finisher(corpus, stop, binary, min_free_gb)
+    thread, which also converts the corpus's videos faster than 30 fps
+    (unless ``ids`` are given). While ``checking()`` says the check still
+    runs, an empty queue is waited on instead of ending the run."""
+    convert = [] if ids else [e["id"] for e in convert_order(corpus.entries())]
+    if convert:
+        corpus.log(f"download: {len(convert)} video(s) of the corpus to convert")
+    finisher = Finisher(corpus, stop, binary, min_free_gb, convert)
     finisher.start()
     for entry in staged_entries(corpus, corpus.entries()):
         corpus.log(f"{entry['id']}: downloaded before, finishing it")
@@ -705,7 +870,7 @@ def download_all(
             first = False
             entry = todo[0]
             wait_for_memory(corpus, stop)
-            need = min_free_gb + 2 * GB_PER_HOUR * (entry.get("duration_s") or 0) / 3600
+            need = min_free_gb + 3 * GB_PER_HOUR * (entry.get("duration_s") or 0) / 3600
             if not wait_for_space(corpus, need, stop):
                 corpus.log(
                     f"download: stopping, the disk keeps less than {need:.0f} GB free"

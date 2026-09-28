@@ -1,10 +1,12 @@
 """The corpus tool's decisions, without network, videos or HUD reader."""
 
+import gzip
 import json
+from pathlib import Path
 
 import pytest
 
-from agentzero.corpus import hud, pipeline, rules, youtube
+from agentzero.corpus import hud, pipeline, rules, transcode, youtube
 from agentzero.corpus.cli import list_urls
 from agentzero.corpus.store import Corpus, rclone_remote
 
@@ -212,6 +214,11 @@ def test_sightings_grow_jobs(tmp_path):
     track.write_text("\n".join(rows))
     seen = hud.sightings(track, 1.0)
     assert seen == [[20.0, 99.0], [101.0, 240.0], [300.0, 330.0]]
+    # The cut keeps the track gzipped
+    packed = tmp_path / "t.jsonl.gz"
+    packed.write_bytes(gzip.compress(track.read_bytes()))
+    assert hud.sightings(packed, 1.0) == seen
+    assert hud.track_readings(packed)[100] == reading(100.0, 9)
     # Wave 2 was lost to a wipe right after its pre-countdown: the job grows
     # over its sightings (the pause and the start of wave 3), not into the
     # next job, whose pre-wave sightings start it earlier
@@ -381,3 +388,81 @@ def test_rclone_remote():
         rclone_remote("/home/u/Dropbox Remote/SalmonRun", mounts) == "dropbox:SalmonRun"
     )
     assert rclone_remote("/home/u/other", mounts) is None
+
+
+def test_transcode_decisions(tmp_path):
+    assert transcode.needed({"fps": 60.0}) and not transcode.needed({"fps": 30.0})
+    assert not transcode.needed({"fps": 29.97}) and not transcode.needed({})
+    # The studio records while a session has no stop time: libx264 then
+    dataset = tmp_path / "Dataset"
+    for name, stopped in (("a", 1), ("b", None)):
+        (dataset / name).mkdir(parents=True)
+        info = {"stopped_at_unix_ms": stopped}
+        (dataset / name / "session.json").write_text(json.dumps(info))
+    assert transcode.recording_in_progress(dataset) == "b"
+    assert transcode.choose_encoder(dataset) == ("x264", "the studio is recording b")
+    (dataset / "b" / "session.json").write_text('{"stopped_at_unix_ms": 2}')
+    assert transcode.recording_in_progress(dataset) is None
+    nvenc = transcode.command(Path("a.mp4"), Path("b.mp4"), "nvenc")
+    assert nvenc[0] == "ffmpeg" and "h264_nvenc" in nvenc and "fps=30" in nvenc
+    x264 = transcode.command(Path("a.mp4"), Path("b.mp4"), "x264")
+    assert x264[:3] == ["nice", "-n", "19"] and "libx264" in x264
+    assert x264.count("-threads") == 2  # decoding and encoding
+    source = {"start_s": 0.0, "duration_s": 600.0, "frames": 36000}
+    transcode.check_timing(
+        source, {"start_s": 0.0, "duration_s": 600.2, "frames": 18006}
+    )
+    with pytest.raises(RuntimeError, match="starts at 0.500"):
+        transcode.check_timing(
+            source, {"start_s": 0.5, "duration_s": 600.0, "frames": 18000}
+        )
+    with pytest.raises(RuntimeError, match="lasts"):
+        transcode.check_timing(
+            source, {"start_s": 0.0, "duration_s": 590.0, "frames": 17700}
+        )
+    with pytest.raises(RuntimeError, match="36000 frames"):
+        transcode.check_timing(
+            source, {"start_s": 0.0, "duration_s": 600.0, "frames": 36000}
+        )
+
+
+def test_hud_moments(monkeypatch):
+    waves = [
+        wave(1, 30, 130), wave(2, 150, 250), wave(3, 270, 280),  # lost at once
+        wave(1, 600, 700), wave(2, 720, 820), wave(3, 840, 940),
+    ]  # fmt: skip
+    assert transcode.hud_times(waves) == [40.5, 160.5, 730.5, 850.5]
+    assert transcode.hud_times(waves[:2]) == [40.5, 160.5]
+    before = {40.5: (1, 90), 160.5: (2, 90), 730.5: (None, 90), 850.5: (None, None)}
+    after = {40.5: (1, 90), 160.5: (2, 89), 730.5: (2, 90), 850.5: (3, 90)}
+    both, differ = transcode.compare_hud(before, after)
+    assert both == 3 and differ == ["160.5 s: 90 before, 89 after"]
+    printed = (
+        "1280x720, game picture Region { x: 0, y: 0, w: 1280, h: 720 }\n"
+        "    5.50: Some(Hud { wave: None, timer_s: Some(91), eggs: Some((3, 30)), "
+        "confidence: 0.96 }) | timer [16x30@75,67 8x29@100,68]\n"
+        "   12.00: None\n"
+        "  125.50: Some(Hud { wave: Some(3), timer_s: Some(92), eggs: None, "
+        "confidence: 0.94 })\n"
+    )
+    monkeypatch.setattr(hud, "run_reader", lambda args, binary, started: printed)
+    assert hud.read_at(Path("v.mp4"), [5.5, 12, 125.5]) == {
+        5.5: (None, 91),
+        12.0: (None, None),
+        125.5: (3, 92),
+    }
+
+
+def test_convert_order():
+    def e(vid, fps, status="done", hours=1.0, **fields):
+        download = {"status": status, "fps": fps, "duration_s": hours * 3600}
+        return {"id": vid, "download": download, **fields}
+
+    entries = [
+        e("long", 60.0, hours=5), e("done", 30.0), e("short", 60.0, hours=0.5),
+        e("staged", 60.0, status="downloaded"),
+        e("tired", 60.0, transcode={"status": "failed", "attempts": 3}),
+        e("again", 60.0, transcode={"status": "failed", "attempts": 1}),
+    ]  # fmt: skip
+    order = [x["id"] for x in pipeline.convert_order(entries)]
+    assert order == ["short", "again", "long"]

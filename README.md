@@ -486,8 +486,8 @@ The corpus lives in `/home/cjr/DropboxRemote/SalmonRun/TopPlayers`
 `active` or `queued`: `list` without arguments lists the active ones, `list
 <name>` any one), `manifest.jsonl` (a line per video with what each step
 found), `segments.jsonl` (the index below) and a folder per channel with
-`<id>.mp4`, the HUD reader's `<id>.wave_starts.json` and
-`<id>.sightings.json`. Work
+`<id>.mp4`, the HUD reader's `<id>.wave_starts.json`, `<id>.sightings.json`
+and `<id>.track.jsonl.gz` (every second's reading). Work
 happens in a local staging folder (`~/.cache/agentzero/corpus`, `--staging`
 or `AGENTZERO_CORPUS_STAGING`) that also keeps `corpus.log`: a video is
 downloaded and cut there, then copied into the corpus under a hidden name and
@@ -510,8 +510,8 @@ on the local disk holds one video at a time.
   modes' 100-to-0 counts have neither). Videos with a Salmon Run point are
   kept; the share of such points estimates the time in waves.
 - **Download**: 720p H.264 with AAC in MP4 (`youtube.DOWNLOAD_FORMAT`). A
-  60 fps stream has no 720p at 30 fps on YouTube, so those are 720p60
-  (about 1.4 GB per hour); the IDM samples 30 fps by timestamps. Kept videos
+  60 fps stream has no 720p at 30 fps on YouTube, so those come at 720p60
+  (about 1.4 GB per hour) and are transcoded (below). Kept videos
   go most Salmon Run first, newest first within, one at a time, at most
   5 MB/s (`--limit-rate`), a pause of 1 to 3 minutes between videos, until
   the Salmon Run hours reach `--target-hours`. The local disk keeps 100 GB
@@ -520,14 +520,31 @@ on the local disk holds one video at a time.
   MB; yt-dlp continues each time (300 retries per file), a failed download
   is resumed first next time and given up after three. Unavailable videos
   (private, removed, members only) are remembered and not asked for again.
+- **Transcode** (`transcode.py`): a video faster than 30 fps becomes
+  720p30 before it is cut: every other frame (`fps=30` keeps each frame at
+  its time, so the HUD's seconds and the segment index hold), AAC at
+  96 kb/s, NVENC H.264 at constant quality 31 (p5, B-frames, a keyframe
+  every 5 s; no adaptive quantization or lookahead, which run as CUDA
+  kernels beside a training job): about 13 times real time, two thirds of
+  the download's size (VMAF 92 at 720p and 99 at 360p against the source's
+  frames on a busy Eggstra Work excerpt). While the studio records (a
+  session without `stopped_at_unix_ms`) or the GPU is short of memory,
+  libx264 (`medium`, CRF 28, four threads, nice 19) does it; a recording
+  that starts during an NVENC transcode stops it and libx264 starts over.
+  The transcode must start and last as its source does, and the HUD must
+  read the same at a few moments of its waves in both files, before it
+  replaces the download. Videos downloaded before are converted the same
+  way when the downloader has nothing to finish: copied into staging,
+  transcoded, cut, and renamed over the old file.
 - **Cut**: the HUD reader scans each downloaded video (`hud scan --every
   1 --track`); a job is a run of waves with rising numbers at most 90 s
   apart, grown over the HUD's sightings around them (the wave number or egg
   counter read: a wave about to start, the pause between waves, a wave lost
   to a wipe within seconds), so it runs from wave 1's pre-countdown to the
   failure or results screen, plus 5 s before and 8 s after. The sightings
-  are kept as `<id>.sightings.json` next to the wave table, so `cut --redo`
-  recomputes the jobs without scanning again. Files are not cut; each job
+  are kept as `<id>.sightings.json` and the readings as
+  `<id>.track.jsonl.gz` next to the wave table, so `cut --redo` recomputes
+  the jobs without scanning again. Files are not cut; each job
   is a line of `segments.jsonl`:
 
 ```json
