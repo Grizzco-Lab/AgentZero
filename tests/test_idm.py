@@ -46,6 +46,7 @@ from agentzero.idm.model import (
     inflate_conv,
 )
 from agentzero.idm.predict import (
+    TIME_SLACK_S,
     ReadAhead,
     centre_weights,
     predict_frames,
@@ -564,16 +565,23 @@ def test_window_starts_cover_every_frame():
 
 
 def test_plain_videos_are_sampled_at_30_fps():
+    slack = TIME_SLACK_S
     # The whole of a 2 s file: 60 frames, whatever its own rate
     times = sample_times(0.0, 2.0, 0.0, None)
-    assert len(times) == 60 and times[1] == pytest.approx(1 / 30)
+    assert len(times) == 60 and times[1] == pytest.approx(1 / 30 + slack)
     # A range: frame 0 at the start, none at or past the end
     times = sample_times(0.5, 10.0, 1.0, 2.0)
-    assert times[0] == pytest.approx(1.5) and len(times) == 30
+    assert times[0] == pytest.approx(1.5 + slack) and len(times) == 30
     assert sample_times(0.0, 2.0, 1.9, 5.0).tolist() == pytest.approx(
-        [1.9, 1.9 + 1 / 30, 1.9 + 2 / 30]
+        [1.9 + slack, 1.9 + 1 / 30 + slack, 1.9 + 2 / 30 + slack]
     )
     assert len(sample_times(0.0, 2.0, 3.0, None)) == 0
+    # Frames stamped in whole milliseconds (Matroska) are each on screen at
+    # their sampled time: none repeats, none is skipped
+    stamps = np.round(np.arange(300) / 30, 3)
+    times = sample_times(0.0, 10.0, 0.0, None)
+    shown = np.searchsorted(stamps, times, side="right") - 1
+    assert shown.tolist() == list(range(300))
 
 
 def test_predict_averages_windows_by_centrality():

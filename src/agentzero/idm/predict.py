@@ -76,17 +76,28 @@ def window_starts(frames: int, clip_len: int, stride: int) -> list[int]:
     return starts
 
 
+TIME_SLACK_S = 0.001
+"""Seconds added to each time a plain video is sampled at. Matroska keeps
+timestamps in milliseconds, so frame ``n`` of a 30 fps recording is stamped
+up to half a millisecond after ``n / 30`` and is not yet on screen at that
+exact time: sampled there, every third frame came out as the one before it
+and the next was skipped (a picture that stutters, which made v0's dry run
+over a session's video press far more often than the live policy would). A
+millisecond later every frame is on screen, and none is skipped for videos
+of up to 500 fps; exact timestamps (MP4) give the same frames either way."""
+
+
 def sample_times(
     begin: float, end: float, start_s: float, end_s: float | None, fps: float = FPS
 ) -> np.ndarray:
     """Display times (seconds in the file) of the frames a plain video is
     sampled at: every ``1 / fps`` from ``start_s`` after the stream's
     ``begin`` until ``end_s`` after it (default the stream's ``end``), each
-    before the stream ends."""
+    before the stream ends, :data:`TIME_SLACK_S` late."""
     first = begin + start_s
     stop = end if end_s is None else min(end, begin + end_s)
-    count = max(0, math.ceil((stop - first) * fps - 1e-6))
-    return first + np.arange(count) / fps
+    count = max(0, math.ceil((stop - first - TIME_SLACK_S) * fps - 1e-6))
+    return first + TIME_SLACK_S + np.arange(count) / fps
 
 
 def centre_weights(length: int) -> np.ndarray:
