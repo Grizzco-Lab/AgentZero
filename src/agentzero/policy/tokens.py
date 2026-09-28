@@ -27,7 +27,14 @@ Two stages, the plan's stages 2 and 3:
 
 Both validate on the player's own held-out sessions (the val part, true
 input), which is what the policy should play like, and stop early on that
-loss. The checkpoint is an ordinary policy's
+loss.
+
+``--future-weight`` adds v2's ladder step B2 (``doc/agentzero-whiteboard.html``):
+a head (:class:`FutureHead`) that predicts, from each position's
+transformer state, the tokens of the next ``--future-horizon`` frames,
+trained with the actions (an auxiliary loss, as GR-1's and FLARE's): it
+shapes what the transformer keeps, the actions are read as before, and the
+checkpoint plays as any v1 (the head rides along as ``future_head``). The checkpoint is an ordinary policy's
 (:func:`~agentzero.policy.model.load_policy`), frame encoder included, so
 ``agentzero-policy-eval`` and ``agentzero-play`` run it on video as any
 other.
@@ -36,8 +43,9 @@ Usage::
 
     uv run agentzero-policy-tokens --init-idm runs/v4/best.pt --corpus
         [--cache .cache/corpus/v4] --out runs/policy/v1-azu [--steps N]
+        [--future-weight 1]
     uv run agentzero-policy-tokens --init runs/policy/v1-azu/best.pt
-        --out runs/policy/v1 [--steps N]
+        --out runs/policy/v1 [--steps N] [--future-weight 1]
 """
 
 import argparse
@@ -50,6 +58,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from torch import nn
 from torch.utils.data import DataLoader, Dataset, RandomSampler
 
 from agentzero.corpus.store import read_segments
@@ -70,7 +79,14 @@ from agentzero.policy.actions import LEAD_FRAMES
 from agentzero.policy.corpus import CACHE, CORPUS
 from agentzero.policy.data import session_tracks, window_starts
 from agentzero.policy.model import Policy, PolicyConfig, init_from_idm, load_policy
-from agentzero.policy.train import MIN_CONTEXT, forward, make_optimizer, save, validate
+from agentzero.policy.train import (
+    MIN_CONTEXT,
+    WEIGHT_DECAY,
+    forward,
+    make_optimizer,
+    save,
+    validate,
+)
 from agentzero.refresh import ROOT, is_recording
 
 
@@ -79,9 +95,9 @@ class TokenTrack:
     """A video's tokens and the action at each frame."""
 
     name: str
-    tokens: np.ndarray
+    tokens: np.ndarray | torch.Tensor
     """float16 ``[F, d_model]``: each frame's token (the first frames have
-    none; ``ranges`` start after them)."""
+    none; ``ranges`` start after them); a tensor when kept on the GPU."""
     mask: np.ndarray
     """bool ``[F]``: frames whose action counts."""
     buttons: np.ndarray
@@ -136,13 +152,15 @@ def corpus_tracks(
     bias: np.ndarray,
     pos_weight: np.ndarray | None = None,
     jobs: set[str] | None = None,
+    device: torch.device | None = None,
 ) -> list:
     """One track per labelled corpus job under ``cache`` (``<video
     id>/job-NN.npz``, see :func:`agentzero.policy.corpus.save_job`), only
     those named in ``jobs`` (``<video id>/job-NN``) when given: frames with a
     token inside a wave count; the button probabilities are the soft
     targets, :func:`calibrated` with the labelling IDM's ``pos_weight`` when
-    given."""
+    given. With ``device``, the tokens are kept there (tens of hours take
+    gigabytes)."""
     tracks = []
     for path in sorted(cache.glob("*/job-*.npz")):
         if path.parent.name == "sessions":
@@ -151,10 +169,13 @@ def corpus_tracks(
             continue
         data = np.load(path)
         first = int(np.argmax(data["valid"]))
+        tokens = data["tokens"]
         tracks.append(
             TokenTrack(
                 name=f"{path.parent.name}/{path.stem}",
-                tokens=data["tokens"],
+                tokens=tokens
+                if device is None
+                else torch.from_numpy(tokens).to(device),
                 mask=data["in_wave"],
                 buttons=data["button_probs"].astype(np.float32)
                 if pos_weight is None
@@ -200,7 +221,10 @@ def session_token_tracks(sessions, ranges, cache: Path) -> list[TokenTrack]:
 
 class TokenWindows(Dataset):
     """Windows of tokens with the actions ``lead`` frames later, as
-    :class:`~agentzero.policy.data.PolicyWindows` gives frames."""
+    :class:`~agentzero.policy.data.PolicyWindows` gives frames; with
+    ``future``, also the tokens of the ``future`` frames after the window
+    (``ahead``, zeros past the video's end; ``ahead_count`` of them are
+    real), for :class:`FutureHead`."""
 
     def __init__(
         self,
@@ -209,6 +233,7 @@ class TokenWindows(Dataset):
         lead: int,
         stride: int = 1,
         min_context: int = 0,
+        future: int = 0,
     ):
         if lead < 1:
             raise ValueError("lead must be at least 1: the frames would show it")
@@ -216,6 +241,7 @@ class TokenWindows(Dataset):
         self.length = length
         self.lead = lead
         self.min_context = min_context
+        self.future = future
         self.windows = [
             (k, start)
             for k, track in enumerate(tracks)
@@ -231,8 +257,15 @@ class TokenWindows(Dataset):
         target = np.arange(start, start + self.length) + self.lead
         mask = track.mask[target].copy()
         mask[: max(0, self.min_context - 1)] = False
-        return {
-            "tokens": torch.from_numpy(track.tokens[start : start + self.length]),
+        stop = start + self.length
+        item = {}
+        if self.future:
+            ahead = torch.as_tensor(track.tokens[stop : stop + self.future])
+            item["ahead_count"] = torch.tensor(len(ahead))
+            missing = self.future - len(ahead)
+            item["ahead"] = torch.cat([ahead, ahead.new_zeros(missing, ahead.shape[1])])
+        return item | {
+            "tokens": torch.as_tensor(track.tokens[start:stop]),
             "mask": torch.from_numpy(mask),
             "buttons": torch.from_numpy(track.buttons[target]),
             "sticks": torch.from_numpy(track.sticks[target]),
@@ -241,6 +274,65 @@ class TokenWindows(Dataset):
             "frame_index": torch.arange(start, start + self.length),
             "target_index": torch.from_numpy(target),
         }
+
+
+class FutureHead(nn.Module):
+    """B2's auxiliary head (``--future-weight``): from each position's
+    transformer state (:meth:`~agentzero.policy.model.Policy.states`), the
+    tokens of the next ``horizon`` frames, as residuals from the position's
+    own token in units of each dimension's spread (``std``). Starts at
+    zero: every future as the token now."""
+
+    def __init__(self, d_model: int, horizon: int):
+        super().__init__()
+        self.horizon = horizon
+        self.linear = nn.Linear(d_model, horizon * d_model)
+        nn.init.zeros_(self.linear.weight)
+        nn.init.zeros_(self.linear.bias)
+        self.register_buffer("std", torch.ones(d_model))
+
+    def loss(self, states: torch.Tensor, batch: dict) -> torch.Tensor:
+        """Squared error per dimension (in units of ``std``) of the
+        predicted tokens, averaged over the frames ahead that exist and the
+        positions of ``batch["mask"]``.
+
+        Args:
+            states: ``[B, T, d]`` the transformer's states.
+            batch: :class:`TokenWindows`' ``tokens`` ``[B, T, d]``, ``ahead``
+                ``[B, horizon, d]``, ``ahead_count`` ``[B]`` and ``mask``.
+        """
+        b, t, d = states.shape
+        k = self.horizon
+        sequence = torch.cat([batch["tokens"].float(), batch["ahead"].float()], 1)
+        # Position i's future: tokens i + 1 to i + k
+        future = sequence.unfold(1, k, 1)[:, 1 : t + 1].transpose(-1, -2)
+        target = (future - sequence[:, :t, None]) / self.std
+        guess = self.linear(states).view(b, t, k, d).float()
+        error = ((guess - target) ** 2).mean(-1)  # [B, T, k]
+        index = torch.arange(t, device=states.device)[:, None] + torch.arange(
+            1, k + 1, device=states.device
+        )
+        exists = index < t + batch["ahead_count"][:, None, None]
+        weight = (exists & batch["mask"][:, :, None]).float()
+        return (error * weight).sum() / weight.sum().clamp(min=1.0)
+
+
+def token_spread(
+    tracks: list[TokenTrack], samples: int = 100_000, seed: int = 0
+) -> torch.Tensor:
+    """float ``[d_model]``: each dimension's spread over counted frames of
+    the tracks' ranges (a random sample)."""
+    rng = np.random.default_rng(seed)
+    per = max(1, samples // max(len(tracks), 1))
+    picked = []
+    for track in tracks:
+        frames = np.concatenate(
+            [np.flatnonzero(track.mask[a:b]) + a for a, b in track.ranges]
+        )
+        if len(frames):
+            chosen = rng.choice(frames, min(per, len(frames)), replace=False)
+            picked.append(torch.as_tensor(track.tokens[np.sort(chosen)]).float().cpu())
+    return torch.cat(picked).std(0).clamp(min=1e-3)
 
 
 def token_rates(tracks: list[TokenTrack]) -> torch.Tensor:
@@ -286,6 +378,13 @@ def main() -> None:
     parser.add_argument("--val-every", type=int, default=250)
     parser.add_argument("--patience", type=int, default=PATIENCE)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument(
+        "--future-weight",
+        type=float,
+        default=0.0,
+        help="B2: also predict the next frames' tokens (an auxiliary loss)",
+    )
+    parser.add_argument("--future-horizon", type=int, default=8)
     args = parser.parse_args()
     yield_to_desktop()
     random.seed(args.seed)
@@ -346,7 +445,7 @@ def main() -> None:
             f"{job['id']}/job-{job['job']:02d}"
             for job in read_segments(args.corpus_dir / "segments.jsonl")
         }
-        train_tracks = corpus_tracks(args.cache, coef, bias, weight, jobs)
+        train_tracks = corpus_tracks(args.cache, coef, bias, weight, jobs, device)
         labelled = len(list(args.cache.glob("*/job-*.npz")))
         print(
             f"{len(train_tracks)} of {labelled} labelled jobs in the index "
@@ -355,7 +454,10 @@ def main() -> None:
         )
     else:
         train_tracks = own_train
-    train_set = TokenWindows(train_tracks, args.context, args.lead, 1, args.min_context)
+    future = args.future_horizon if args.future_weight > 0 else 0
+    train_set = TokenWindows(
+        train_tracks, args.context, args.lead, 1, args.min_context, future
+    )
     val_set = TokenWindows(
         val_tracks, args.context, args.lead, args.context, args.min_context
     )
@@ -383,6 +485,34 @@ def main() -> None:
     trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"trainable parameters: {trainable / 1e6:.1f}M (frame encoder frozen)")
     optimizer = make_optimizer(model, args.lr, args.lr)
+    head, extra = None, {}
+    if future:
+        head = FutureHead(model.config.d_model, future)
+        saved = (
+            torch.load(args.init, map_location="cpu", weights_only=False)
+            if args.init
+            else {}
+        )
+        if "future_head" in saved:
+            head.load_state_dict(saved["future_head"])
+        else:
+            head.std.copy_(token_spread(train_tracks))
+        head.to(device)
+        for decay, params in (
+            (True, [head.linear.weight]),
+            (False, [head.linear.bias]),
+        ):
+            optimizer.add_param_group(
+                {
+                    "params": params,
+                    "lr": args.lr,
+                    "base_lr": args.lr,
+                    "weight_decay": WEIGHT_DECAY if decay else 0.0,
+                }
+            )
+        print(
+            f"future head: the next {future} frames' tokens, weight {args.future_weight}"
+        )
 
     generator = torch.Generator().manual_seed(args.seed)
     sampler = RandomSampler(
@@ -403,15 +533,27 @@ def main() -> None:
                 step - 1, args.steps, args.warmup
             )
         optimizer.zero_grad(set_to_none=True)
+        if head is None:
+            outputs = forward(model, batch)
+        else:
+            with torch.autocast(device.type, torch.bfloat16):
+                states = model.states(batch["tokens"].float())
+                outputs = model.read(states)
+                future_loss = head.loss(states, batch)
         losses = idm_loss(
-            forward(model, batch),
+            outputs,
             targets(batch),
             batch["mask"],
             pos_weight,
             args.component_weight,
         )
-        losses["total"].backward()
-        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        total = losses["total"]
+        if head is not None:
+            losses["future"] = future_loss
+            total = total + args.future_weight * future_loss
+        total.backward()
+        trained = [*model.parameters(), *(head.parameters() if head else ())]
+        torch.nn.utils.clip_grad_norm_(trained, 1.0)
         optimizer.step()
         timed += 1
         for key, value in losses.items():
@@ -433,7 +575,12 @@ def main() -> None:
                     f"(buttons {record['loss_buttons']:.3f} sticks "
                     f"{record['loss_sticks']:.3f} gyro {record['loss_gyro']:.3f} "
                     f"turn {record.get('loss_turn', 0):.3f})  "
-                    f"{record['s_per_step'] * 1000:.0f} ms/step",
+                    + (
+                        f"future {record['loss_future']:.3f}  "
+                        if "loss_future" in record
+                        else ""
+                    )
+                    + f"{record['s_per_step'] * 1000:.0f} ms/step",
                     flush=True,
                 )
             started, sums, timed = time.time(), {}, 0
@@ -453,9 +600,11 @@ def main() -> None:
                 f"{val.get('turn_corr_y', 0):.2f}" + ("  (best)" if improved else ""),
                 flush=True,
             )
-            save(args.out / "last.pt", model, optimizer, step, best, args)
+            if head is not None:
+                extra = {"future_head": head.state_dict()}
+            save(args.out / "last.pt", model, optimizer, step, best, args, **extra)
             if improved:
-                save(args.out / "best.pt", model, optimizer, step, best, args)
+                save(args.out / "best.pt", model, optimizer, step, best, args, **extra)
             if args.patience and stale >= args.patience:
                 print(f"no better loss in {stale} validations; stopping", flush=True)
                 break

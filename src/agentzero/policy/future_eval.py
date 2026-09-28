@@ -11,8 +11,10 @@ over the last ``context`` policy tokens and the readout over the window
 live play builds (:class:`~agentzero.policy.future.FutureStream`; a test
 checks that the two agree). Rows:
 
-- ``v1`` (``--v1``): a v1 policy's causal transformer over the same
-  tokens, the check that this evaluation gives its video-based scores;
+- one per ``--policy`` (named by its run's folder): a v1 policy's causal
+  transformer over the same tokens (its frame encoder frozen at the
+  IDM's, as v1's), which also checks that this evaluation gives its
+  video-based scores;
 - ``oracle-K``: the IDM's readout over measured tokens up to ``t + K``,
   what v2 would score with a perfect predictor reaching ``K`` frames past
   the newest one seen; ``oracle-full`` centres the window on the action
@@ -24,7 +26,7 @@ checks that the two agree). Rows:
 Usage::
 
     uv run agentzero-future-eval --checkpoint runs/policy/v2/best.pt
-        [--v1 runs/policy/v1/best.pt] [--aheads 4 6 8 12] [--json FILE]
+        [--policy runs/policy/v1/best.pt ...] [--aheads 4 8 16 20] [--json FILE]
         [--latency] [--preview DIR]
 """
 
@@ -119,15 +121,16 @@ def track_rows(
     track,
     aheads: list[int],
     readouts: dict[str, tuple[Readout, int]],
-    v1: Policy | None,
+    policies: dict[str, Policy],
     oracle: Readout,
 ) -> tuple[np.ndarray, dict[str, dict]]:
     """Every row's probabilities for a labelled track's targets.
 
     Args:
-        aheads: ``K`` of the ``v2-K`` and ``oracle-K`` rows.
+        aheads: ``K`` of the ``oracle-K`` rows, and of the ``v2-K`` rows up
+            to the predictor's horizon.
         readouts: further ``v2`` rows: name -> (readout, its ``ahead``).
-        v1: a v1 policy for the ``v1`` row, or None.
+        policies: v1 policies by row name.
         oracle: the IDM's readout (the IDM's weights as trained).
 
     Returns:
@@ -145,9 +148,10 @@ def track_rows(
     g_first, g_seen = first + track.offset, seen + track.offset
     # The predictor over the last `context` tokens of each frame seen
     begin = np.maximum(g_first, g_seen - c.context + 1)
-    horizon = max(aheads + [a for _, a in readouts.values()])
+    predicted = [k for k in aheads if k <= c.horizon]
+    horizon = max(predicted + [a for _, a in readouts.values()])
     future = torch.zeros(n, LAG + horizon, c.d_model, device=device)
-    parts_v1 = []
+    parts_v1 = {name: [] for name in policies}
     for length, rows in grouped(g_seen - begin + 1):
         index = torch.from_numpy(begin[rows][:, None] + np.arange(length)).to(device)
         with torch.autocast(device.type, torch.bfloat16):
@@ -159,12 +163,10 @@ def track_rows(
             future[rows] = model.future_tokens(
                 frames[:, -1], motion[:, -1], known.float(), horizon
             ).float()
-            if v1 is not None:
-                out = v1.temporal(tokens)
-                parts_v1.append((rows, {k: v[:, -1] for k, v in out.items()}))
-    probs = {}
-    if v1 is not None:
-        probs["v1"] = to_probs(parts_v1, n)
+            for name, policy in policies.items():
+                out = policy.temporal(tokens)
+                parts_v1[name].append((rows, {k: v[:, -1] for k, v in out.items()}))
+    probs = {name: to_probs(parts, n) for name, parts in parts_v1.items()}
 
     def run(name, readout, start, stop, read, predicted=None, ahead=0):
         """Readout windows over frames ``[start, stop)`` (measured), then
@@ -189,7 +191,7 @@ def track_rows(
     stop = np.minimum(target + READ_WINDOW // 2, last_vector + track.offset + 1)
     start = np.maximum(g_first, stop - READ_WINDOW)
     run("oracle-full", oracle, start, stop, target - start)
-    rows = [(f"v2-{k}", oracle, k) for k in aheads]
+    rows = [(f"v2-{k}", oracle, k) for k in predicted]
     rows += [(name, readout, k) for name, (readout, k) in readouts.items()]
     for name, readout, k in rows:
         stop = g_seen - LAG + 1  # measured up to t - LAG
@@ -420,7 +422,13 @@ def main() -> None:
         default=[],
         help="more v2 checkpoints whose readouts to score with this predictor",
     )
-    parser.add_argument("--v1", type=Path, help="a v1 policy to score alongside")
+    parser.add_argument(
+        "--policy",
+        type=Path,
+        nargs="*",
+        default=[],
+        help="v1 policies (frame encoder frozen at the IDM's) to score alongside",
+    )
     parser.add_argument("--aheads", type=int, nargs="*", default=[4, 6, 8, 12])
     parser.add_argument("--splits", type=Path, default=Path("splits.json"))
     parser.add_argument("--cache", type=Path, help="default .cache/corpus/<idm run>")
@@ -458,14 +466,14 @@ def main() -> None:
     labelled = [t.labelled for t in tracks]
     results: dict = {}
     per_row: dict[str, list[dict]] = {}
-    v1 = load_policy(args.v1, device) if args.v1 else None
+    policies = {path.parent.name: load_policy(path, device) for path in args.policy}
     if not args.no_score:
         for track in tracks:
             target, probs = track_rows(
-                store, model, track, args.aheads, readouts, v1, oracle
+                store, model, track, args.aheads, readouts, policies, oracle
             )
             for name, p in probs.items():
-                source = v1 if name == "v1" else model
+                source = policies.get(name, model)
                 decoded = decode_probabilities(
                     p, source.button_thresholds.cpu().numpy()
                 )
@@ -474,8 +482,8 @@ def main() -> None:
     if args.latency:
         frames = video_frames(labelled[0], 700, 360, 640).to(device)
         results["latency"] = {"v2": latency(model, frames, FutureStream)}
-        if v1 is not None:
-            results["latency"]["v1"] = latency(v1, frames, Stream)
+        for name, policy in list(policies.items())[:1]:
+            results["latency"][name] = latency(policy, frames, Stream)
         print(json.dumps(results["latency"], indent=1), flush=True)
         del frames
     if args.preview:
@@ -490,7 +498,7 @@ def main() -> None:
         torch.cuda.empty_cache()
     prior = action_prior([row[3] for row in train_rows])
     for name, predictions in per_row.items():
-        source = v1 if name == "v1" else model
+        source = policies.get(name, model)
         scores, params = score(
             labelled, predictions, model.config.lead, prior, button_latch(source), True
         )

@@ -29,14 +29,17 @@ Two stages:
   window of measured tokens centred on it. ``--future noise`` shows it
   measured future tokens with Gaussian noise the size of the predictor's
   error at each frame ahead instead of the predictor's (the fix that does
-  not depend on the predictor).
+  not depend on the predictor). ``--end-to-end`` trains the predictor with
+  it, through the predicted tokens the readout reads (Seer's end-to-end
+  predict-then-act), its own loss kept at ``--future-weight``.
 
 Usage::
 
     uv run agentzero-future-train --stage predictor --idm runs/v4/best.pt
         --out runs/policy/v2-predictor [--steps N]
     uv run agentzero-future-train --stage readout --init runs/policy/v2-predictor/best.pt
-        --targets distill|labels [--future predicted|noise] --out runs/policy/v2
+        --targets distill|labels [--future predicted|noise] [--end-to-end]
+        --out runs/policy/v2
 """
 
 import argparse
@@ -635,26 +638,49 @@ def train_readout(args, model: PredictThenAct, store: FeatureStore, device) -> N
         noise = (mse.sqrt()[:, None] * model.predictor.feature_std.cpu()).to(device)
     rates = button_rates([t.labelled for t in own])
     pos_weight = button_pos_weight(rates, args.pos_weight_cap).to(device)
-    optimizer = make_optimizer(model.readout.parameters(), args.lr)
+    trained = list(model.readout.parameters())
+    if args.end_to_end:
+        model.predictor.requires_grad_(True)
+        trained += list(model.predictor.parameters())
+    optimizer = make_optimizer(trained, args.lr)
     generator = torch.Generator().manual_seed(args.seed)
     cuda_generator = torch.Generator(device=device).manual_seed(args.seed)
     log = (args.out / "metrics.jsonl").open("a")
     print(
-        f"readout: targets {args.targets}, future {args.future}; "
+        f"readout: targets {args.targets}, future {args.future}"
+        + (", end to end" if args.end_to_end else "")
+        + "; "
         + ", ".join(f"{len(v)} {k}" for k, v in pools.items())
         + f" frames; {len(val_seen)} validation frames",
         flush=True,
     )
 
     def loss_of(seen: torch.Tensor, train: bool) -> torch.Tensor:
-        window = readout_batch(
-            store,
-            model,
-            seen,
-            args.future if train else "predicted",
-            noise,
-            cuda_generator,
-        )
+        own_loss = 0.0
+        if train and args.end_to_end:
+            # The predictor's window up to each frame seen, with gradient,
+            # and its own loss
+            batch = predictor_batch(store, model, seen - c.context + 1, c.context)
+            with torch.autocast(device.type, torch.bfloat16):
+                own_loss, _, x_hat, _, _ = predictor_loss(model, batch)
+            index = seen[:, None] + c.ahead - READ_WINDOW + 1
+            index = index + torch.arange(READ_WINDOW - LAG - c.ahead, device=device)
+            measured = store.tokens(model, index)
+            future = x_hat[:, -1, : LAG + c.ahead].to(measured.dtype)
+            window = torch.cat([measured, future], 1)
+            own_loss = args.future_weight * own_loss
+        else:
+            window = readout_batch(
+                store,
+                model,
+                seen,
+                args.future if train else "predicted",
+                noise,
+                cuda_generator,
+            )
+        return own_loss + action_loss(window, seen, train)
+
+    def action_loss(window: torch.Tensor, seen: torch.Tensor, train: bool):
         with torch.autocast(device.type, torch.bfloat16):
             outputs = model.readout.temporal(window)
             outputs = {key: v[:, read : read + 1] for key, v in outputs.items()}
@@ -680,15 +706,19 @@ def train_readout(args, model: PredictThenAct, store: FeatureStore, device) -> N
             }
             return distill_loss(outputs, taught, COMPONENT_WEIGHT)
 
+    def set_mode(train: bool) -> None:
+        model.readout.train(train)
+        model.predictor.train(train and args.end_to_end)
+
     @torch.no_grad()
     def validation() -> float:
-        model.readout.eval()
+        set_mode(False)
         total, n = 0.0, 0
         for i in range(0, len(val_seen), 512):
             seen = val_seen[i : i + 512]
             total += loss_of(seen, False).item() * len(seen)
             n += len(seen)
-        model.readout.train()
+        set_mode(True)
         return total / max(n, 1)
 
     best = validation()
@@ -698,7 +728,7 @@ def train_readout(args, model: PredictThenAct, store: FeatureStore, device) -> N
     own_count = round(args.batch * args.own_share) if not labelled else args.batch
     if not labelled and not len(pools["corpus"]):
         own_count = args.batch
-    model.readout.train()
+    set_mode(True)
     for step in range(1, args.steps + 1):
         parts = [sample(pools["own"], own_count, generator)]
         if own_count < args.batch:
@@ -712,7 +742,7 @@ def train_readout(args, model: PredictThenAct, store: FeatureStore, device) -> N
         loss = loss_of(seen, True)
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
-        torch.nn.utils.clip_grad_norm_(model.readout.parameters(), 1.0)
+        torch.nn.utils.clip_grad_norm_(trained, 1.0)
         optimizer.step()
         training += time.time() - tick
         if step % 100 == 0:
@@ -772,6 +802,17 @@ def main() -> None:
     )
     parser.add_argument("--targets", choices=("labels", "distill"), default="distill")
     parser.add_argument("--future", choices=("predicted", "noise"), default="predicted")
+    parser.add_argument(
+        "--end-to-end",
+        action="store_true",
+        help="readout: train the predictor with it, through its predictions",
+    )
+    parser.add_argument(
+        "--future-weight",
+        type=float,
+        default=1.0,
+        help="--end-to-end: the weight of the predictor's own loss",
+    )
     parser.add_argument("--pos-weight-cap", type=float, default=10.0)
     parser.add_argument("--val-every", type=int, default=500)
     parser.add_argument("--patience", type=int, default=PATIENCE)

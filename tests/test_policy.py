@@ -49,7 +49,12 @@ from agentzero.policy.model import (
     Stream,
     init_from_idm,
 )
-from agentzero.policy.tokens import TokenWindows, calibrated, corpus_tracks
+from agentzero.policy.tokens import (
+    FutureHead,
+    TokenWindows,
+    calibrated,
+    corpus_tracks,
+)
 
 TINY = PolicyConfig(context=8, d_model=32, layers=1, heads=2, height=64, width=96)
 """A policy small enough for the CPU."""
@@ -273,6 +278,29 @@ def test_token_windows(tmp_path):
     # Targets past the waves do not count
     last = windows[len(windows) - 1]
     assert not last["mask"][-1]
+    # B2's windows also hold the tokens after them, zeros past the end
+    ahead = TokenWindows([track], length, lead, 1, 3, future=6)
+    item = ahead[len(ahead) - 1]
+    stop = int(item["frame_index"][-1]) + 1
+    assert int(item["ahead_count"]) == frames - stop == 4
+    np.testing.assert_array_equal(item["ahead"][:4], arrays["tokens"][stop:])
+    assert not item["ahead"][4:].any()
+    # A head that predicts every future token exactly has no loss; frames
+    # past the video's end do not count
+    head = FutureHead(width, 6)
+    batch = {k: v[None] for k, v in item.items()}
+    sequence = torch.cat([batch["tokens"], batch["ahead"]], 1).float()
+    future = torch.stack([sequence[0, i + 1 : i + 7] for i in range(length)])
+    perfect = (future - sequence[0, :length, None]).flatten(1)
+    with torch.no_grad():
+        head.linear.weight.zero_()
+        head.linear.bias.zero_()
+    states = torch.zeros(1, length, width)
+    batch["mask"] = torch.ones(1, length, dtype=torch.bool)
+    guessed = head.loss(states, batch)  # guesses "no change"
+    head.linear.bias.data = perfect[-1]  # right for the last position only
+    batch["mask"][0, :-1] = False
+    assert head.loss(states, batch) < 1e-6 < guessed
     # An IDM trained with pressed frames weighing 3 says 0.5 for odds of 1/3
     np.testing.assert_allclose(
         calibrated(np.array([0.5, 0.0, 1.0]), np.array([3.0, 3.0, 3.0])),

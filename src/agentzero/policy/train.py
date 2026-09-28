@@ -192,9 +192,11 @@ def validate(
     return losses | metrics["summary"] | {"frames": int(mask.sum())}, frames
 
 
-def save(path: Path, model: Policy, optimizer, step: int, best: float, args) -> None:
+def save(
+    path: Path, model: Policy, optimizer, step: int, best: float, args, **extra
+) -> None:
     """Write a checkpoint that :func:`agentzero.policy.model.load_policy`
-    reads."""
+    reads; ``extra`` entries go along."""
     torch.save(
         {
             "model": model.state_dict(),
@@ -205,7 +207,8 @@ def save(path: Path, model: Policy, optimizer, step: int, best: float, args) -> 
             "args": {
                 k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()
             },
-        },
+        }
+        | extra,
         path,
     )
 

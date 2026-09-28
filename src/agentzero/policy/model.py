@@ -237,15 +237,23 @@ class Policy(nn.Module):
             x = x + self.flow(pad_history(frames, history)[:, -t - 1 :])[:, 1:]
         return x
 
-    def temporal(self, tokens: torch.Tensor) -> dict[str, torch.Tensor]:
-        """The causal transformer and the heads over ``[B, T, d_model]``
-        tokens, ``T`` at most ``context``."""
+    def states(self, tokens: torch.Tensor) -> torch.Tensor:
+        """The causal transformer over ``[B, T, d_model]`` tokens, ``T`` at
+        most ``context``: the ``[B, T, d_model]`` states the heads read."""
         t = tokens.shape[1]
         mask = nn.Transformer.generate_square_subsequent_mask(
             t, device=tokens.device, dtype=tokens.dtype
         )
         x = self.token_dropout(tokens) + self.position[:, :t]
-        x = self.transformer(x, mask=mask, is_causal=True)
+        return self.transformer(x, mask=mask, is_causal=True)
+
+    def temporal(self, tokens: torch.Tensor) -> dict[str, torch.Tensor]:
+        """The causal transformer and the heads over ``[B, T, d_model]``
+        tokens, ``T`` at most ``context``."""
+        return self.read(self.states(tokens))
+
+    def read(self, x: torch.Tensor) -> dict[str, torch.Tensor]:
+        """The heads' logits from the transformer's states ``x``."""
         heads = self.heads
         outputs = {
             "buttons": heads["buttons"](x),
