@@ -27,17 +27,18 @@ Two stages, the plan's stages 2 and 3:
 
 Both validate on the player's own held-out sessions (the val part, true
 input), which is what the policy should play like, and stop early on that
-loss.
+loss. The checkpoint is an ordinary policy's
+(:func:`~agentzero.policy.model.load_policy`), frame encoder included, so
+``agentzero-policy-eval`` and ``agentzero-play`` run it on video as any
+other.
 
 ``--future-weight`` adds v2's ladder step B2 (``doc/agentzero-whiteboard.html``):
 a head (:class:`FutureHead`) that predicts, from each position's
 transformer state, the tokens of the next ``--future-horizon`` frames,
-trained with the actions (an auxiliary loss, as GR-1's and FLARE's): it
-shapes what the transformer keeps, the actions are read as before, and the
-checkpoint plays as any v1 (the head rides along as ``future_head``). The checkpoint is an ordinary policy's
-(:func:`~agentzero.policy.model.load_policy`), frame encoder included, so
-``agentzero-policy-eval`` and ``agentzero-play`` run it on video as any
-other.
+trained with the actions (an auxiliary loss, as GR-1's and FLARE's). It
+shapes what the transformer keeps; the actions are read as before, so the
+checkpoint plays as any v1 (the head rides along as ``future_head``). On
+36.4 h of Azu it scored as the same recipe without it.
 
 Usage::
 
