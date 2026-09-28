@@ -1,5 +1,8 @@
 """The IDM's pieces on synthetic data: no GPU, no dataset, no downloads."""
 
+import itertools
+from dataclasses import replace
+
 import numpy as np
 import pytest
 import torch
@@ -43,6 +46,7 @@ from agentzero.idm.model import (
     inflate_conv,
 )
 from agentzero.idm.predict import (
+    ReadAhead,
     centre_weights,
     predict_frames,
     sample_times,
@@ -598,6 +602,47 @@ def test_predict_averages_windows_by_centrality():
                 total += w[frame - start] * probs["buttons"][0, frame - start]
                 weight += w[frame - start]
         assert np.allclose(decoded["button_probs"][frame], total / weight, atol=1e-5)
+
+
+def test_predict_encodes_each_frame_once():
+    # Frames decoded in consecutive ranges and each token computed once give
+    # every window's own outputs, edges included, with and without frame
+    # differences and cell motion
+    video = tiny_batch(1, 30)["frames"][0]
+    calls = []
+
+    def get(a, b):
+        calls.append((a, b))
+        return video[a:b]
+
+    for config in (TINY, replace(TINY, motion=False, pool="attention", flow=False)):
+        torch.manual_seed(0)
+        model = IDM(config, pretrained=False).eval()
+        for stride in (3, 4, 8):
+            calls.clear()
+            shared = predict_frames(model, get, len(video), stride=stride, batch=2)
+            assert calls[0][0] == 0 and calls[-1][1] == len(video)
+            assert all(b == a for (_, b), (a, _) in itertools.pairwise(calls))
+            alone = predict_frames(
+                model, lambda a, b: video[a:b], len(video), stride, batch=2, reuse=False
+            )
+            for key in ("button_probs", "gyro", "sticks"):
+                assert np.allclose(shared[key], alone[key], atol=1e-5), key
+
+
+def test_read_ahead_serves_consecutive_ranges():
+    video = torch.arange(50)
+    read = ReadAhead(lambda a, b: video[a:b], 50, chunk=7, ahead=2)
+    assert read(0, 3).tolist() == [0, 1, 2]
+    assert read(3, 20).tolist() == list(range(3, 20))
+    with pytest.raises(ValueError):
+        read(25, 30)
+
+    def broken(a, b):
+        raise RuntimeError("no such frame")
+
+    with pytest.raises(RuntimeError):
+        ReadAhead(broken, 10)(0, 5)
 
 
 def test_onsets_and_metrics():

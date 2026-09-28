@@ -420,9 +420,11 @@ class FrameEncoder(nn.Module):
                 module.eval()
         return self
 
-    def forward(self, frames: torch.Tensor) -> torch.Tensor:
-        """uint8 ``[B, T, 3, H, W]`` -> ``[B, T, out_dim]``."""
-        b, t = frames.shape[:2]
+    def forward(self, frames: torch.Tensor, keep: slice | None = None) -> torch.Tensor:
+        """uint8 ``[B, T, 3, H, W]`` -> ``[B, T, out_dim]``; with ``keep``,
+        the vectors of those positions only (the stem still sees every
+        frame, so a kept frame's vector is the same as without ``keep``)."""
+        b = frames.shape[0]
         x = frames.permute(0, 2, 1, 3, 4).float().div_(255)  # [B, 3, T, H, W]
         normed = (x - self.mean) / self.std
         if self.motion:  # each frame minus the previous one (0 for the first)
@@ -431,6 +433,9 @@ class FrameEncoder(nn.Module):
             normed = torch.cat([normed, diff], 1)  # [B, 6, T, H, W]
         x = normed.contiguous(memory_format=torch.channels_last_3d)
         x = self.stem(x)  # [B, 64, T, H/2, W/2]
+        if keep is not None:
+            x = x[:, :, keep]
+        t = x.shape[2]
         x = x.transpose(1, 2).flatten(0, 1)  # [B*T, 64, H/2, W/2]
         x = x.contiguous(memory_format=torch.channels_last)
         # A few frames at a time: the first stage's activations are large
@@ -556,7 +561,16 @@ class IDM(nn.Module):
             x = x + self.audio(mel, has_audio)
         if self.flow is not None:
             x = x + self.flow(frames)
-        x = self.transformer(self.token_dropout(x) + self.position[:, :t])
+        return self.temporal(x)
+
+    def temporal(self, tokens: torch.Tensor) -> dict[str, torch.Tensor]:
+        """The transformer and the heads over per-frame tokens ``[B, T,
+        d_model]`` (``T`` at most ``clip_len``), the rest of
+        :meth:`forward` once the frames are tokens; returns its logits.
+        :func:`agentzero.idm.predict.predict_frames` computes each frame's
+        token once and reuses it across the windows that overlap it."""
+        t = tokens.shape[1]
+        x = self.transformer(self.token_dropout(tokens) + self.position[:, :t])
         heads = self.heads
         outputs = {
             "buttons": heads["buttons"](x),

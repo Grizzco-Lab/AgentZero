@@ -47,11 +47,12 @@ def open_video(
     height: int = HEIGHT,
     width: int = WIDTH,
     dimension_order: str = "NCHW",
+    threads: int = 1,
 ) -> VideoDecoder:
     """Open a segment's video, decoding frames at ``height`` x ``width``
     (see :func:`open_video_file`)."""
     return open_video_file(
-        segment.video, height, width, dimension_order, segment.constant_rate
+        segment.video, height, width, dimension_order, segment.constant_rate, threads
     )
 
 
@@ -61,6 +62,7 @@ def open_video_file(
     width: int = WIDTH,
     dimension_order: str = "NCHW",
     constant_rate: bool = False,
+    threads: int = 1,
 ) -> VideoDecoder:
     """Open a video file, decoding frames at ``height`` x ``width``.
 
@@ -74,6 +76,9 @@ def open_video_file(
         dimension_order: ``NCHW`` or ``NHWC``.
         constant_rate: whether frame ``n`` is at ``n / fps``, so the file
             can be seeked without scanning it first.
+        threads: FFmpeg's decoding threads: 1 where several decoders run
+            side by side (training's workers), 0 for as many as FFmpeg
+            likes, when one decoder feeds the model (prediction).
 
     Raises:
         ValueError: if the video is smaller than the requested size, since
@@ -91,6 +96,7 @@ def open_video_file(
         dimension_order=dimension_order,
         seek_mode="approximate" if constant_rate else "exact",
         transforms=None if same else [Resize((height, width))],
+        num_ffmpeg_threads=threads,
     )
 
 
