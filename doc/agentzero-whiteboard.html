@@ -517,7 +517,7 @@
   <body>
     <main class="page">
       <header style="display: grid; gap: 12px">
-        <span class="eyebrow">AgentZero · policy · v0, v0.1 and v1</span>
+        <span class="eyebrow">AgentZero · policy · v0 to v2</span>
         <h1>AgentZero Policy Whiteboard</h1>
         <p class="lede">
           The policy is the bot itself: it watches the game as it happens and
@@ -527,9 +527,10 @@
           learn from and in which order, what the controller does in a job and
           why weapons and specials need their own coverage, how the network and
           the real-time loop work, what v0, v0.1 and v1 learned (from your own
-          jobs, and from a top player's streams through the IDM) and what it
-          costs on this machine, how to tell whether it plays, and which
-          questions only you can answer.
+          jobs, and from a top player's streams through the IDM), whether
+          foreseeing the next frames helps (v2) and what it costs on this
+          machine, how to tell whether it plays, and which questions only you
+          can answer.
         </p>
       </header>
 
@@ -678,16 +679,42 @@
               resolution is a question of training cost and seeing small things.
             </li>
             <li>
+              <b>v2, foresee then act (2026-09-28 afternoon, measured):</b> a
+              predictor of the IDM's features of the next 12 frames, trained on
+              45.1 h of Azu's jobs without any controller input, and the ladder
+              the papers suggest, on the 3 held-out jobs as live. The IDM with
+              the true future (evaluation only) would lift camera turn r from
+              v1's 0.44 / 0.35 to 0.83 / 0.70 and onset F1 from 0.11 to 0.28,
+              and reading past t+12 adds nothing. But the predictor averages the
+              futures you might choose (its predictions vary 0.78 to 0.47 as
+              much as the real features, t+1 to t+12), and so <b>B3</b>, the
+              IDM's time model trained end to end to read the action off
+              predictions, scores as <b>B2</b>, v1 with a loss that also
+              predicts the next 12 frames: button F1 0.32 and 0.33 (v1 0.31),
+              onsets 0.13 and 0.14 (0.11), camera turn r 0.44 / 0.34 and 0.45 /
+              0.35, left stick r 0.49 / 0.51 for both (0.47 / 0.48). v1's recipe
+              on the same 36.4 h without the new loss scores the same over three
+              seeds each: what helped is the data (9.2 to 36.4 h of Azu: +0.02
+              to 0.04 button F1), not the foresight. Foreseeing the frames means
+              foreseeing your action, so the oracle's ceiling measures the IDM,
+              not a reachable policy. B4 (the IDM as trained reading
+              predictions) was dropped, as the papers already answer it. B3
+              takes 4.4 ms a frame (v1 3.8); B2 plays as v1 does
+              (<code>runs/policy/v2-b2/best.pt</code>). Section 10.
+            </li>
+            <li>
               <b>For you to decide:</b> which of v1 and v0.1 to test first, and
               whether presses up to 1.5× as often as yours are acceptable or the
               latch should hold them nearer 1× (<code>PRESS_BAND</code>);
+              whether v2 deserves more work (predicting several possible
+              futures) or B2 and v1 should first be tried in the practice area;
               whether v1's frozen frame encoder should be fine-tuned too
               (<code>--init-policy</code>, an hour); more top players' streams
               (12 channels are queued); where the special can be used over and
               over (practice area? private job? battle test range?); whether the
               practice plan works and what to record first; the policy's input
               resolution; the first thing the bot should learn; whether the bot
-              may use the GPU while the studio records. See section 12.
+              may use the GPU while the studio records. See section 13.
             </li>
           </ul>
         </div>
@@ -789,13 +816,39 @@
               也要 3.4 ms），所以分辨率只是训练成本和小目标可见度的问题。
             </li>
             <li>
+              <b>v2：先预测画面、再行动（2026-09-28 下午，实测）：</b
+              >训练了一个预测器，预测接下来 12 帧的 IDM 特征，只用 Azu 的 45.1
+              小时录像、不需要任何手柄数据；再按文献建议的阶梯，在 3
+              局留出的打工上按实时方式评估。如果给 IDM
+              真实的未来（只做评估），镜头转动相关系数能从 v1 的 0.44 / 0.35
+              提高到 0.83 / 0.70，按下时刻 F1 从 0.11 提高到 0.28；看得比 t+12
+              更远不再有提升。但预测器会把你可能做出的不同选择平均掉（从 t+1 到
+              t+12，预测的起伏只有真实特征的 0.78 到 0.47），所以
+              <b>B3</b>（在预测上端到端训练 IDM 的时间模型、从预测中读出动作）和
+              <b>B2</b>（v1 加一个同时预测未来 12 帧的损失）成绩几乎一样：按键
+              F1 0.32 和 0.33（v1 0.31），按下时刻 0.13 和
+              0.14（0.11），镜头转动 0.44 / 0.34 和 0.45 / 0.35，左摇杆都是 0.49
+              / 0.51（0.47 / 0.48）。但用同样的 36.4 小时、不加这个损失、按 v1
+              的做法训练的对照（各跑 3 个随机种子）成绩相同：起作用的是数据（Azu
+              从 9.2 小时增加到 36.4 小时，按键 F1 提高
+              0.02–0.04），而不是对未来的预测。
+              预测画面其实就是预测你的动作，所以 oracle 的上限衡量的是
+              IDM，而不是策略能达到的水平。B4（原样的 IDM
+              读预测特征）没有做，文献已有答案。B3 每帧 4.4 ms（v1 3.8 ms）；B2
+              和 v1
+              结构相同，可以直接替换试玩（<code>runs/policy/v2-b2/best.pt</code>）。见第
+              10 节。
+            </li>
+            <li>
               <b>需要你决定：</b>先测试 v1 还是 v0.1；每分钟按下次数最多是你的
               1.5 倍是否可以接受，还是让锁存更接近 1
-              倍（<code>PRESS_BAND</code>）；v1
+              倍（<code>PRESS_BAND</code>）；v2
+              是否值得继续（同时预测几种可能的未来），还是先把 B2 和 v1
+              放到练习场试；v1
               冻结的帧编码器要不要也微调（<code>--init-policy</code>，约一小时）；更多顶级玩家的直播（还有
               12
               个频道在排队）；大招能在哪里反复使用（练习场？私人打工？对战试射场？）；练习录制计划是否可行、先录哪些；策略的输入分辨率；bot
-              第一件要学会的事；bot 运行时能否和录制同时使用 GPU。详见第 12 节。
+              第一件要学会的事；bot 运行时能否和录制同时使用 GPU。详见第 13 节。
             </li>
           </ul>
         </div>
@@ -1372,7 +1425,7 @@
               to 64 in five jobs). Whether those are cheering or part of the
               play decides whether the policy should learn them; until then an
               online test could leave the d-pad and the special out of what it
-              sends (a question in section 12).
+              sends (a question in section 13).
             </p>
           </article>
         </div>
@@ -1642,7 +1695,7 @@
                 <td>
                   at least 10 activations (R-stick click), each used as in a job
                   to its end: aim and throw, ride, fly, slam; where they can be
-                  used repeatedly is a question for you (section 12)
+                  used repeatedly is a question for you (section 13)
                 </td>
               </tr>
               <tr>
@@ -3424,8 +3477,1232 @@
         </p>
       </section>
 
+      <section aria-labelledby="h-v2">
+        <span class="eyebrow">10 · predict, then act</span>
+        <h2 id="h-v2">v2: foresee the next frames, then act</h2>
+        <p>
+          The IDM reads an action off the frames around it, the ones after it
+          included; a policy has only the frames before. v2 asks whether a model
+          that predicts the IDM's features of the next frames (it needs no
+          controller, so it learns from any Salmon Run video) lets the policy
+          read its action the way the IDM does. The papers on predict-then-act
+          policies (GR-1, Seer, FLARE; Vondrick et al. on classifiers of
+          predicted features) suggest a ladder of steps, each scored here as
+          v0.1 and v1 are in section 9: your three held-out jobs, every frame as
+          live, buttons through a latch tuned on them (in brackets: tuned on the
+          other two jobs, in turn). All of it ran on 2026-09-28 in about an hour
+          of GPU time.
+        </p>
+        <div class="board">
+          <svg
+            viewBox="0 0 1026 276"
+            role="img"
+            aria-label="v2 reads the action from a window of IDM tokens: measured up to two frames before the newest frame seen, predicted after it, the action read 4 frames after the newest frame"
+          >
+            <defs>
+              <marker
+                id="arrow-v2"
+                viewBox="0 0 10 10"
+                refX="9"
+                refY="5"
+                markerWidth="7"
+                markerHeight="7"
+                orient="auto-start-reverse"
+              >
+                <path d="M0 0 L10 5 L0 10 z" fill="var(--muted)" />
+              </marker>
+            </defs>
+            <g font-size="12">
+              <text x="20" y="52" font-weight="600">Frames</text>
+              <text x="20" y="68" font-size="11" class="t-muted">
+                seen up to t
+              </text>
+              <text x="20" y="124" font-weight="600">IDM tokens</text>
+              <text x="20" y="140" font-size="11" class="t-muted">
+                measured, then predicted
+              </text>
+              <text x="20" y="210" font-weight="600">Action head</text>
+              <text x="20" y="226" font-size="11" class="t-muted">
+                IDM v4's time model
+              </text>
+              <rect
+                x="214"
+                y="40"
+                width="36"
+                height="28"
+                rx="5"
+                fill="var(--video-bg)"
+                stroke="var(--video)"
+              />
+              <text
+                x="232"
+                y="84"
+                text-anchor="middle"
+                font-size="10.5"
+                class="t-faint"
+              >
+                t−6
+              </text>
+              <rect
+                x="214"
+                y="112"
+                width="36"
+                height="28"
+                rx="5"
+                fill="var(--time-bg)"
+                stroke="var(--time)"
+              />
+              <rect
+                x="256"
+                y="40"
+                width="36"
+                height="28"
+                rx="5"
+                fill="var(--video-bg)"
+                stroke="var(--video)"
+              />
+              <text
+                x="274"
+                y="84"
+                text-anchor="middle"
+                font-size="10.5"
+                class="t-faint"
+              >
+                t−5
+              </text>
+              <rect
+                x="256"
+                y="112"
+                width="36"
+                height="28"
+                rx="5"
+                fill="var(--time-bg)"
+                stroke="var(--time)"
+              />
+              <rect
+                x="298"
+                y="40"
+                width="36"
+                height="28"
+                rx="5"
+                fill="var(--video-bg)"
+                stroke="var(--video)"
+              />
+              <text
+                x="316"
+                y="84"
+                text-anchor="middle"
+                font-size="10.5"
+                class="t-faint"
+              >
+                t−4
+              </text>
+              <rect
+                x="298"
+                y="112"
+                width="36"
+                height="28"
+                rx="5"
+                fill="var(--time-bg)"
+                stroke="var(--time)"
+              />
+              <rect
+                x="340"
+                y="40"
+                width="36"
+                height="28"
+                rx="5"
+                fill="var(--video-bg)"
+                stroke="var(--video)"
+              />
+              <text
+                x="358"
+                y="84"
+                text-anchor="middle"
+                font-size="10.5"
+                class="t-faint"
+              >
+                t−3
+              </text>
+              <rect
+                x="340"
+                y="112"
+                width="36"
+                height="28"
+                rx="5"
+                fill="var(--time-bg)"
+                stroke="var(--time)"
+              />
+              <rect
+                x="382"
+                y="40"
+                width="36"
+                height="28"
+                rx="5"
+                fill="var(--video-bg)"
+                stroke="var(--video)"
+              />
+              <text x="400" y="84" text-anchor="middle" font-size="10.5">
+                t−2
+              </text>
+              <rect
+                x="382"
+                y="112"
+                width="36"
+                height="28"
+                rx="5"
+                fill="var(--time-bg)"
+                stroke="var(--time)"
+              />
+              <rect
+                x="424"
+                y="40"
+                width="36"
+                height="28"
+                rx="5"
+                fill="var(--video-bg)"
+                stroke="var(--video)"
+              />
+              <text
+                x="442"
+                y="84"
+                text-anchor="middle"
+                font-size="10.5"
+                class="t-faint"
+              >
+                t−1
+              </text>
+              <rect
+                x="424"
+                y="112"
+                width="36"
+                height="28"
+                rx="5"
+                fill="var(--head-bg)"
+                stroke="var(--head)"
+                stroke-dasharray="4 3"
+              />
+              <rect
+                x="466"
+                y="40"
+                width="36"
+                height="28"
+                rx="5"
+                fill="var(--video-bg)"
+                stroke="var(--video)"
+              />
+              <text x="484" y="84" text-anchor="middle" font-size="10.5">
+                t
+              </text>
+              <rect
+                x="466"
+                y="112"
+                width="36"
+                height="28"
+                rx="5"
+                fill="var(--head-bg)"
+                stroke="var(--head)"
+                stroke-dasharray="4 3"
+              />
+              <rect
+                x="508"
+                y="40"
+                width="36"
+                height="28"
+                rx="5"
+                fill="none"
+                stroke="var(--line)"
+                stroke-dasharray="4 3"
+              />
+              <text
+                x="526"
+                y="84"
+                text-anchor="middle"
+                font-size="10.5"
+                class="t-faint"
+              >
+                t+1
+              </text>
+              <rect
+                x="508"
+                y="112"
+                width="36"
+                height="28"
+                rx="5"
+                fill="var(--head-bg)"
+                stroke="var(--head)"
+                stroke-dasharray="4 3"
+              />
+              <rect
+                x="550"
+                y="40"
+                width="36"
+                height="28"
+                rx="5"
+                fill="none"
+                stroke="var(--line)"
+                stroke-dasharray="4 3"
+              />
+              <text
+                x="568"
+                y="84"
+                text-anchor="middle"
+                font-size="10.5"
+                class="t-faint"
+              >
+                t+2
+              </text>
+              <rect
+                x="550"
+                y="112"
+                width="36"
+                height="28"
+                rx="5"
+                fill="var(--head-bg)"
+                stroke="var(--head)"
+                stroke-dasharray="4 3"
+              />
+              <rect
+                x="592"
+                y="40"
+                width="36"
+                height="28"
+                rx="5"
+                fill="none"
+                stroke="var(--line)"
+                stroke-dasharray="4 3"
+              />
+              <text
+                x="610"
+                y="84"
+                text-anchor="middle"
+                font-size="10.5"
+                class="t-faint"
+              >
+                t+3
+              </text>
+              <rect
+                x="592"
+                y="112"
+                width="36"
+                height="28"
+                rx="5"
+                fill="var(--head-bg)"
+                stroke="var(--head)"
+                stroke-dasharray="4 3"
+              />
+              <rect
+                x="634"
+                y="40"
+                width="36"
+                height="28"
+                rx="5"
+                fill="none"
+                stroke="var(--line)"
+                stroke-dasharray="4 3"
+              />
+              <text x="652" y="84" text-anchor="middle" font-size="10.5">
+                t+4
+              </text>
+              <rect
+                x="634"
+                y="112"
+                width="36"
+                height="28"
+                rx="5"
+                fill="var(--head-bg)"
+                stroke="var(--head)"
+                stroke-dasharray="4 3"
+              />
+              <rect
+                x="676"
+                y="40"
+                width="36"
+                height="28"
+                rx="5"
+                fill="none"
+                stroke="var(--line)"
+                stroke-dasharray="4 3"
+              />
+              <text
+                x="694"
+                y="84"
+                text-anchor="middle"
+                font-size="10.5"
+                class="t-faint"
+              >
+                t+5
+              </text>
+              <rect
+                x="676"
+                y="112"
+                width="36"
+                height="28"
+                rx="5"
+                fill="var(--head-bg)"
+                stroke="var(--head)"
+                stroke-dasharray="4 3"
+              />
+              <rect
+                x="718"
+                y="40"
+                width="36"
+                height="28"
+                rx="5"
+                fill="none"
+                stroke="var(--line)"
+                stroke-dasharray="4 3"
+              />
+              <text
+                x="736"
+                y="84"
+                text-anchor="middle"
+                font-size="10.5"
+                class="t-faint"
+              >
+                t+6
+              </text>
+              <rect
+                x="718"
+                y="112"
+                width="36"
+                height="28"
+                rx="5"
+                fill="var(--head-bg)"
+                stroke="var(--head)"
+                stroke-dasharray="4 3"
+              />
+              <rect
+                x="760"
+                y="40"
+                width="36"
+                height="28"
+                rx="5"
+                fill="none"
+                stroke="var(--line)"
+                stroke-dasharray="4 3"
+              />
+              <text
+                x="778"
+                y="84"
+                text-anchor="middle"
+                font-size="10.5"
+                class="t-faint"
+              >
+                t+7
+              </text>
+              <rect
+                x="760"
+                y="112"
+                width="36"
+                height="28"
+                rx="5"
+                fill="var(--head-bg)"
+                stroke="var(--head)"
+                stroke-dasharray="4 3"
+              />
+              <rect
+                x="802"
+                y="40"
+                width="36"
+                height="28"
+                rx="5"
+                fill="none"
+                stroke="var(--line)"
+                stroke-dasharray="4 3"
+              />
+              <text
+                x="820"
+                y="84"
+                text-anchor="middle"
+                font-size="10.5"
+                class="t-faint"
+              >
+                t+8
+              </text>
+              <rect
+                x="802"
+                y="112"
+                width="36"
+                height="28"
+                rx="5"
+                fill="var(--head-bg)"
+                stroke="var(--head)"
+                stroke-dasharray="4 3"
+              />
+              <rect
+                x="844"
+                y="40"
+                width="36"
+                height="28"
+                rx="5"
+                fill="none"
+                stroke="var(--line)"
+                stroke-dasharray="4 3"
+              />
+              <text
+                x="862"
+                y="84"
+                text-anchor="middle"
+                font-size="10.5"
+                class="t-faint"
+              >
+                t+9
+              </text>
+              <rect
+                x="844"
+                y="112"
+                width="36"
+                height="28"
+                rx="5"
+                fill="var(--head-bg)"
+                stroke="var(--head)"
+                stroke-dasharray="4 3"
+              />
+              <rect
+                x="886"
+                y="40"
+                width="36"
+                height="28"
+                rx="5"
+                fill="none"
+                stroke="var(--line)"
+                stroke-dasharray="4 3"
+              />
+              <text
+                x="904"
+                y="84"
+                text-anchor="middle"
+                font-size="10.5"
+                class="t-faint"
+              >
+                t+10
+              </text>
+              <rect
+                x="886"
+                y="112"
+                width="36"
+                height="28"
+                rx="5"
+                fill="var(--head-bg)"
+                stroke="var(--head)"
+                stroke-dasharray="4 3"
+              />
+              <rect
+                x="928"
+                y="40"
+                width="36"
+                height="28"
+                rx="5"
+                fill="none"
+                stroke="var(--line)"
+                stroke-dasharray="4 3"
+              />
+              <text
+                x="946"
+                y="84"
+                text-anchor="middle"
+                font-size="10.5"
+                class="t-faint"
+              >
+                t+11
+              </text>
+              <rect
+                x="928"
+                y="112"
+                width="36"
+                height="28"
+                rx="5"
+                fill="var(--head-bg)"
+                stroke="var(--head)"
+                stroke-dasharray="4 3"
+              />
+              <rect
+                x="970"
+                y="40"
+                width="36"
+                height="28"
+                rx="5"
+                fill="none"
+                stroke="var(--line)"
+                stroke-dasharray="4 3"
+              />
+              <text x="988" y="84" text-anchor="middle" font-size="10.5">
+                t+12
+              </text>
+              <rect
+                x="970"
+                y="112"
+                width="36"
+                height="28"
+                rx="5"
+                fill="var(--head-bg)"
+                stroke="var(--head)"
+                stroke-dasharray="4 3"
+              />
+              <path
+                d="M424 146 v6 H1006 v-6"
+                fill="none"
+                stroke="var(--head)"
+              />
+              <text
+                x="715"
+                y="168"
+                text-anchor="middle"
+                font-size="11"
+                class="t-muted"
+              >
+                predicted from the last 64 frames seen (t−1 … t+12)
+              </text>
+              <text
+                x="418"
+                y="164"
+                text-anchor="end"
+                font-size="11"
+                class="t-muted"
+              >
+                newest measured (its stem sees to t)
+              </text>
+              <rect
+                x="214"
+                y="198"
+                width="792"
+                height="28"
+                rx="5"
+                fill="var(--inset)"
+                stroke="var(--line)"
+              />
+              <text x="224" y="216" font-size="11">64 tokens, t−51 … t+12</text>
+              <path
+                d="M652 226 V246"
+                stroke="var(--head)"
+                stroke-width="1.5"
+                marker-end="url(#arrow-v2)"
+              />
+              <text
+                x="652"
+                y="264"
+                text-anchor="middle"
+                font-size="11"
+                font-weight="600"
+              >
+                read at t+4: the action sent at t (lead 4)
+              </text>
+            </g>
+          </svg>
+        </div>
+        <div class="cards">
+          <article class="card" style="--c: var(--time)">
+            <span class="tag">B2 · a loss, nothing at play time</span>
+            <h3>v1 that also foresees</h3>
+            <p>
+              <code>runs/policy/v2-b2</code>: v1's recipe with a head that
+              predicts, from each position's transformer state, the tokens of
+              the next 12 frames, a loss next to the actions' (weight 1); the
+              actions are read as before, so it plays as v1 does. Stage 2:
+              12,000 steps on 36.4 h of Azu's waves (474 jobs, the corpus as
+              labelled at 12:25), the head's error falling from 1.11 (the future
+              taken as the present) to 0.65; stage 3: your 12 jobs, best after
+              500 steps. 17 ms a step, 4 minutes in all.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--head)">
+            <span class="tag">B3 · the action read off predictions</span>
+            <h3>A predictor, and the IDM's time model trained on it</h3>
+            <p>
+              <code>runs/policy/v2-predictor</code>: a causal transformer (4
+              layers, started from the IDM's) from the tokens seen to the IDM's
+              features of frames t−1 to t+12, trained without any controller
+              input on every labelled Azu job the index lists (474, 45.1 h) and
+              your 12 training jobs, 32 ms a step, stopped at 9,500 steps (6
+              minutes). <code>runs/policy/v2-b3</code>: IDM v4's time model
+              reads 50 measured tokens and the 14 predicted ones and gives the
+              action at t+4, trained on those predictions end to end (the
+              predictor learns through them, its own loss kept): first on what
+              the IDM reads off Azu's true frames (8,000 steps of 64 windows, 5
+              minutes), then on your jobs' true input (best after 700 steps).
+            </p>
+          </article>
+          <article class="card" style="--c: var(--audio)">
+            <span class="tag">Not run: B4</span>
+            <h3>The IDM as trained, on predictions</h3>
+            <p>
+              The IDM left as it is, reading the real past and a predicted
+              future, was dropped: the papers already say a head trained on
+              predictions beats one trained on real features when it reads
+              predictions (Vondrick et al.; end-to-end Seer 3.64 against the
+              two-stage SuSIE 2.69 on CALVIN), so B3 is its stronger form. Its
+              ceiling is measured instead, as the oracle: the IDM with the true
+              future.
+            </p>
+          </article>
+        </div>
+
+        <h3>The ladder on your three held-out jobs, as live</h3>
+        <p>
+          35,453 targets. B2 and B3 are scored from the IDM's cached tokens of
+          the held-out jobs instead of their video
+          (<code>agentzero-future-eval</code>; a test checks that live play's
+          stream builds the same windows from the video): v1 scored this way
+          matches its video-based scores to the third decimal (button F1 0.315,
+          turn r 0.444 / 0.353). B2 and B3 here are seed 0; the other seeds and
+          a control are further down. Presses a minute over the three jobs
+          through each latch; yours: 31 / 24 / 19 / 9.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Score</th>
+                <th>Repeat last</th>
+                <th>B0 v0.1</th>
+                <th>B1 v1</th>
+                <th>B2</th>
+                <th>B3</th>
+                <th>Oracle t+12</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Button F1 (frames)</td>
+                <td class="num">0.49</td>
+                <td class="num">0.32 (0.32)</td>
+                <td class="num">0.31 (0.30)</td>
+                <td class="num">0.33 (0.33)</td>
+                <td class="num">0.32 (0.33)</td>
+                <td class="num">0.39 (0.39)</td>
+              </tr>
+              <tr>
+                <td>Button F1 (onsets ±2)</td>
+                <td class="num">0.22</td>
+                <td class="num">0.12 (0.11)</td>
+                <td class="num">0.11 (0.10)</td>
+                <td class="num">0.14 (0.11)</td>
+                <td class="num">0.13 (0.10)</td>
+                <td class="num">0.28 (0.27)</td>
+              </tr>
+              <tr>
+                <td>A (egg throw) F1, frames / onsets</td>
+                <td class="num">0.30 / 0.23</td>
+                <td class="num">0.32 / 0.32</td>
+                <td class="num">0.34 / 0.32</td>
+                <td class="num">0.35 / 0.35</td>
+                <td class="num">0.33 / 0.34</td>
+                <td class="num">0.55 / 0.62</td>
+              </tr>
+              <tr>
+                <td>Left stick r, x / y</td>
+                <td class="num">0.80 / 0.86</td>
+                <td class="num">0.43 / 0.41</td>
+                <td class="num">0.47 / 0.48</td>
+                <td class="num">0.49 / 0.51</td>
+                <td class="num">0.49 / 0.51</td>
+                <td class="num">0.67 / 0.64</td>
+              </tr>
+              <tr>
+                <td>Gyro pitch r / yaw r</td>
+                <td class="num">0.31 / 0.48</td>
+                <td class="num">0.30 / 0.42</td>
+                <td class="num">0.35 / 0.45</td>
+                <td class="num">0.35 / 0.46</td>
+                <td class="num">0.34 / 0.45</td>
+                <td class="num">0.70 / 0.74</td>
+              </tr>
+              <tr>
+                <td>Camera turn r x / y (turn head)</td>
+                <td class="num">—</td>
+                <td class="num">0.41 / 0.30</td>
+                <td class="num">0.44 / 0.35</td>
+                <td class="num">0.45 / 0.35</td>
+                <td class="num">0.44 / 0.34</td>
+                <td class="num">0.83 / 0.70</td>
+              </tr>
+              <tr>
+                <td>Presses a minute: ZR / ZL / B / A</td>
+                <td class="num">31/24/19/9</td>
+                <td class="num">36/35/29/14</td>
+                <td class="num">45/35/28/7</td>
+                <td class="num">45/35/28/9</td>
+                <td class="num">43/35/25/8</td>
+                <td class="num">30/28/22/8</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>How much the future would tell: the oracle</h3>
+        <p>
+          IDM v4's time model over the true tokens up to t+K, reading the action
+          at t+4 from the window's position where live play would read it: what
+          v2 would score with a perfect predictor. The last column centres the
+          window on the action, as the IDM does when it labels.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Score</th>
+                <th>K = 4</th>
+                <th>K = 8</th>
+                <th>K = 12</th>
+                <th>K = 16</th>
+                <th>K = 20</th>
+                <th>Centred</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Button F1 (frames)</td>
+                <td class="num">0.38 (0.38)</td>
+                <td class="num">0.38 (0.39)</td>
+                <td class="num">0.39 (0.39)</td>
+                <td class="num">0.40 (0.40)</td>
+                <td class="num">0.40 (0.40)</td>
+                <td class="num">0.41 (0.40)</td>
+              </tr>
+              <tr>
+                <td>Button F1 (onsets ±2)</td>
+                <td class="num">0.25 (0.26)</td>
+                <td class="num">0.28 (0.26)</td>
+                <td class="num">0.28 (0.27)</td>
+                <td class="num">0.28 (0.28)</td>
+                <td class="num">0.29 (0.29)</td>
+                <td class="num">0.29 (0.28)</td>
+              </tr>
+              <tr>
+                <td>A (egg throw) F1, frames / onsets</td>
+                <td class="num">0.53 / 0.60</td>
+                <td class="num">0.53 / 0.60</td>
+                <td class="num">0.55 / 0.62</td>
+                <td class="num">0.56 / 0.63</td>
+                <td class="num">0.56 / 0.64</td>
+                <td class="num">0.57 / 0.63</td>
+              </tr>
+              <tr>
+                <td>Left stick r, x / y</td>
+                <td class="num">0.61 / 0.57</td>
+                <td class="num">0.66 / 0.62</td>
+                <td class="num">0.67 / 0.64</td>
+                <td class="num">0.68 / 0.65</td>
+                <td class="num">0.68 / 0.66</td>
+                <td class="num">0.68 / 0.66</td>
+              </tr>
+              <tr>
+                <td>Gyro pitch r / yaw r</td>
+                <td class="num">0.67 / 0.71</td>
+                <td class="num">0.69 / 0.73</td>
+                <td class="num">0.70 / 0.74</td>
+                <td class="num">0.70 / 0.74</td>
+                <td class="num">0.70 / 0.74</td>
+                <td class="num">0.71 / 0.74</td>
+              </tr>
+              <tr>
+                <td>Camera turn r x / y (turn head)</td>
+                <td class="num">0.80 / 0.67</td>
+                <td class="num">0.82 / 0.69</td>
+                <td class="num">0.83 / 0.70</td>
+                <td class="num">0.83 / 0.70</td>
+                <td class="num">0.84 / 0.70</td>
+                <td class="num">0.84 / 0.71</td>
+              </tr>
+              <tr>
+                <td>Presses a minute: ZR / ZL / B / A</td>
+                <td class="num">27/34/22/8</td>
+                <td class="num">37/30/21/9</td>
+                <td class="num">30/28/22/8</td>
+                <td class="num">30/27/22/7</td>
+                <td class="num">27/26/22/7</td>
+                <td class="num">20/32/20/7</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>How well the next frames are foreseen</h3>
+        <p>
+          The predictor on the held-out jobs (27,127 frames), frame by frame
+          ahead, against copying the newest measured token (frame t−2's, the
+          newest a live policy has) and guessing the mean token: the cosine of
+          the tokens, and of the tokens less the mean token (what differs from
+          frame to frame); the squared error per dimension in units of its
+          spread; and the spread of the predictions against the real tokens'.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Frame ahead</th>
+                <th>Cosine, predicted</th>
+                <th>Cosine, copy</th>
+                <th>Less the mean, predicted</th>
+                <th>Less the mean, copy</th>
+                <th>Error, predicted</th>
+                <th>Error, copy</th>
+                <th>Error, mean token</th>
+                <th>Spread</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>t+1</td>
+                <td class="num">0.86</td>
+                <td class="num">0.78</td>
+                <td class="num">0.80</td>
+                <td class="num">0.70</td>
+                <td class="num">0.43</td>
+                <td class="num">0.77</td>
+                <td class="num">1.17</td>
+                <td class="num">0.78</td>
+              </tr>
+              <tr>
+                <td>t+2</td>
+                <td class="num">0.82</td>
+                <td class="num">0.73</td>
+                <td class="num">0.74</td>
+                <td class="num">0.62</td>
+                <td class="num">0.55</td>
+                <td class="num">0.96</td>
+                <td class="num">1.17</td>
+                <td class="num">0.72</td>
+              </tr>
+              <tr>
+                <td>t+4</td>
+                <td class="num">0.76</td>
+                <td class="num">0.64</td>
+                <td class="num">0.64</td>
+                <td class="num">0.50</td>
+                <td class="num">0.71</td>
+                <td class="num">1.25</td>
+                <td class="num">1.17</td>
+                <td class="num">0.64</td>
+              </tr>
+              <tr>
+                <td>t+8</td>
+                <td class="num">0.69</td>
+                <td class="num">0.53</td>
+                <td class="num">0.52</td>
+                <td class="num">0.36</td>
+                <td class="num">0.88</td>
+                <td class="num">1.59</td>
+                <td class="num">1.17</td>
+                <td class="num">0.53</td>
+              </tr>
+              <tr>
+                <td>t+12</td>
+                <td class="num">0.64</td>
+                <td class="num">0.47</td>
+                <td class="num">0.44</td>
+                <td class="num">0.28</td>
+                <td class="num">0.96</td>
+                <td class="num">1.78</td>
+                <td class="num">1.17</td>
+                <td class="num">0.47</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>What they would press, and the time a frame</h3>
+        <p>
+          <code>agentzero-play --dry-run --truth</code> over
+          2026-09-27_14-04-14, frame by frame through the checkpoint's latch, as
+          in section 9 (7.7 minutes where the game follows the controller):
+          presses a minute (and the share of frames held).
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Button</th>
+                <th>You</th>
+                <th>v0.1</th>
+                <th>v1</th>
+                <th>B2</th>
+                <th>B3</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>zr</td>
+                <td class="num">29.5 (34%)</td>
+                <td class="num">36.0 (40%)</td>
+                <td class="num">45.1 (34%)</td>
+                <td class="num">43.9 (35%)</td>
+                <td class="num">42.5 (36%)</td>
+              </tr>
+              <tr>
+                <td>zl</td>
+                <td class="num">22.2 (34%)</td>
+                <td class="num">35.1 (41%)</td>
+                <td class="num">35.0 (41%)</td>
+                <td class="num">35.6 (46%)</td>
+                <td class="num">33.9 (36%)</td>
+              </tr>
+              <tr>
+                <td>b</td>
+                <td class="num">19.8 (9.9%)</td>
+                <td class="num">26.9 (16%)</td>
+                <td class="num">23.6 (11%)</td>
+                <td class="num">24.4 (13%)</td>
+                <td class="num">21.8 (10%)</td>
+              </tr>
+              <tr>
+                <td>a</td>
+                <td class="num">9.4 (2.1%)</td>
+                <td class="num">14.7 (3.8%)</td>
+                <td class="num">6.6 (2.2%)</td>
+                <td class="num">9.1 (4.0%)</td>
+                <td class="num">8.6 (2.7%)</td>
+              </tr>
+              <tr>
+                <td>r</td>
+                <td class="num">8.7 (6.3%)</td>
+                <td class="num">13.8 (9.8%)</td>
+                <td class="num">11.7 (13%)</td>
+                <td class="num">11.0 (11%)</td>
+                <td class="num">9.9 (12%)</td>
+              </tr>
+              <tr>
+                <td>y</td>
+                <td class="num">6.8 (1.3%)</td>
+                <td class="num">4.7 (4.2%)</td>
+                <td class="num">4.4 (4.4%)</td>
+                <td class="num">3.2 (1.3%)</td>
+                <td class="num">2.7 (1.8%)</td>
+              </tr>
+              <tr>
+                <td>Special (r_stick)</td>
+                <td class="num">0.4</td>
+                <td class="num">0</td>
+                <td class="num">0</td>
+                <td class="num">0.9</td>
+                <td class="num">0.8</td>
+              </tr>
+              <tr>
+                <td>Left stick pushed</td>
+                <td class="num">80.5%</td>
+                <td class="num">79.5%</td>
+                <td class="num">73.9%</td>
+                <td class="num">75.3%</td>
+                <td class="num">75.4%</td>
+              </tr>
+              <tr>
+                <td>Camera pitch / yaw, degrees a second</td>
+                <td class="num">10 / 12</td>
+                <td class="num">4 / 9</td>
+                <td class="num">4 / 9</td>
+                <td class="num">5 / 9</td>
+                <td class="num">5 / 8</td>
+              </tr>
+              <tr>
+                <td>Model time a frame, median / p95 / max (ms)</td>
+                <td class="num">—</td>
+                <td class="num">4.5 / 5.4 / 13.5</td>
+                <td class="num">4.5 / 5.5 / 18.4</td>
+                <td class="num">4.5 / 8.3 / 21.5</td>
+                <td class="num">5.3 / 8.2 / 29.8</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          The model time is the whole step as <code>agentzero-play</code> runs
+          it (frame in, action decoded), while the video decodes beside it.
+          Timed alone, frame by frame over 600 frames of a held-out job, B3's
+          step takes 4.4 ms (p95 5.8, max 11.9) against v1's 3.8 (5.1, 5.5): the
+          predictor and the time model are two passes over 64 tokens each, far
+          inside the 33 ms a frame has. B2 and B3 press the special now, but at
+          the wrong moments: B3 none of your 6 presses in the three held-out
+          jobs, B2 one in 29 tries.
+        </p>
+
+        <h3>Seeds, and a control for B2</h3>
+        <p>
+          The runs again with other seeds (which windows are drawn, the
+          dropout), and v1's recipe on exactly B2's data without its future loss
+          (v1c: the same 474 Azu jobs, 36.4 h of waves, then your 12 jobs), all
+          scored the same way.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Run (Azu's hours)</th>
+                <th>Button F1 (frames)</th>
+                <th>Button F1 (onsets ±2)</th>
+                <th>Camera turn r x / y</th>
+                <th>Left stick r x / y</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>v1 (9.2 h)</td>
+                <td class="num">0.31 (0.30)</td>
+                <td class="num">0.11 (0.10)</td>
+                <td class="num">0.44 / 0.35</td>
+                <td class="num">0.47 / 0.48</td>
+              </tr>
+              <tr>
+                <td>v1b (16.6 h)</td>
+                <td class="num">0.32 (0.32)</td>
+                <td class="num">0.11 (0.10)</td>
+                <td class="num">0.45 / 0.34</td>
+                <td class="num">0.48 / 0.49</td>
+              </tr>
+              <tr>
+                <td>v1c, seed 0 (36.4 h)</td>
+                <td class="num">0.35 (0.34)</td>
+                <td class="num">0.12 (0.11)</td>
+                <td class="num">0.45 / 0.35</td>
+                <td class="num">0.49 / 0.51</td>
+              </tr>
+              <tr>
+                <td>v1c, seed 1 (36.4 h)</td>
+                <td class="num">0.33 (0.33)</td>
+                <td class="num">0.13 (0.11)</td>
+                <td class="num">0.45 / 0.33</td>
+                <td class="num">0.50 / 0.50</td>
+              </tr>
+              <tr>
+                <td>v1c, seed 2 (36.4 h)</td>
+                <td class="num">0.33 (0.33)</td>
+                <td class="num">0.14 (0.11)</td>
+                <td class="num">0.45 / 0.34</td>
+                <td class="num">0.49 / 0.49</td>
+              </tr>
+              <tr>
+                <td>B2, seed 0 (36.4 h)</td>
+                <td class="num">0.33 (0.33)</td>
+                <td class="num">0.14 (0.11)</td>
+                <td class="num">0.45 / 0.35</td>
+                <td class="num">0.49 / 0.51</td>
+              </tr>
+              <tr>
+                <td>B2, seed 1</td>
+                <td class="num">0.34 (0.33)</td>
+                <td class="num">0.12 (0.11)</td>
+                <td class="num">0.45 / 0.35</td>
+                <td class="num">0.50 / 0.51</td>
+              </tr>
+              <tr>
+                <td>B2, seed 2</td>
+                <td class="num">0.35 (0.34)</td>
+                <td class="num">0.13 (0.11)</td>
+                <td class="num">0.45 / 0.35</td>
+                <td class="num">0.49 / 0.50</td>
+              </tr>
+              <tr>
+                <td>B3, seed 0 (36.4 h)</td>
+                <td class="num">0.32 (0.33)</td>
+                <td class="num">0.13 (0.10)</td>
+                <td class="num">0.44 / 0.34</td>
+                <td class="num">0.49 / 0.51</td>
+              </tr>
+              <tr>
+                <td>B3, seed 1</td>
+                <td class="num">0.33 (0.32)</td>
+                <td class="num">0.13 (0.09)</td>
+                <td class="num">0.45 / 0.33</td>
+                <td class="num">0.49 / 0.49</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="cards">
+          <article class="card" style="--c: var(--time)">
+            <span class="tag">The oracle</span>
+            <h3>The action is in the next 12 frames</h3>
+            <p>
+              With the true future to t+4, the IDM's camera turn follows yours
+              closely (r 0.80 / 0.67 against v1's 0.44 / 0.35) and it times its
+              presses better (onsets 0.25 against 0.11, egg throws 0.60 against
+              0.32); to t+12, 0.83 / 0.70, and further adds nothing (t+20: 0.84
+              / 0.70). So what the IDM needs to read the action you send at t
+              lies mostly in the 12 frames after the newest one seen, not out to
+              t+24: 12 frames (400 ms) is v2's horizon. Buttons as frames stay
+              at 0.39 even so, below repeat-last (0.49): the IDM's own limit on
+              your jobs.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--head)">
+            <span class="tag">The predictor</span>
+            <h3>Better than copying, and blurred</h3>
+            <p>
+              It beats copying at every frame ahead (cosine 0.76 against 0.64 at
+              t+4, 0.64 against 0.47 at t+12), yet its predictions vary less and
+              less (0.78 of the real tokens' spread at t+1, 0.47 at t+12):
+              trained to be right on average, it predicts the average of the
+              futures you might choose, what the papers call the mean of the
+              modes. From t+4 on, copying is worse than guessing the mean token;
+              the prediction is better than both. Trained end to end in B3, it
+              predicts livelier futures (spread 0.70 at t+4 against 0.64) a
+              little less exactly (cosine 0.74 against 0.76), and B3 scores the
+              same.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--audio)">
+            <span class="tag">What helped</span>
+            <h3>The data, not the foresight</h3>
+            <p>
+              v1's recipe on B2's own 36.4 h without the future loss (v1c, three
+              seeds) scores as B2 seed for seed: button F1 0.33 to 0.35 for
+              both, onsets 0.12 to 0.14, the camera at 0.45 / 0.33 to 0.35
+              against 0.45 / 0.35. B2's gain over v1 is four times the hours of
+              Azu, not the foresight: 9.2 to 36.4 h added 0.02 to 0.04 in button
+              F1 and about 0.02 in left stick r (16.6 h, v1b, about half of
+              that). B3 lands in the same band. The camera, where the oracle
+              gains most, stayed at 0.45 / 0.35 in every variant.
+            </p>
+          </article>
+        </div>
+        <div class="cards">
+          <article class="card" style="--c: var(--video)">
+            <span class="tag">Why the ceiling stays out of reach</span>
+            <h3>Foreseeing the frames is foreseeing the action</h3>
+            <p>
+              What the oracle reads in the next frames is what you did: the
+              picture turns because you turned the camera. A predictor that
+              foresaw those frames would already be the policy; one that
+              averages them tells the time model what the past told v1. The
+              oracle measures the IDM, not a policy anyone can reach. Foreseeing
+              helps a policy only where the future holds more than your
+              decision, or once the predictions keep the choice between futures
+              instead of averaging it.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--head)">
+            <span class="tag">The preview</span>
+            <h3>The IDM's features are not pictures</h3>
+            <p>
+              For four moments of a held-out job where the camera turns most,
+              <code>--preview</code> finds the real frames (a quarter of Azu's
+              jobs and your training jobs) whose features lie nearest the
+              predicted ones, t+2 to t+12: other stages, other scenes, and the
+              nearest to the <em>true</em> features look no more like what came.
+              The IDM's tokens hold motion and what the controller did, not the
+              scene, so a picture of the prediction needs a decoder, not a
+              lookup.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--time)">
+            <span class="tag">Next</span>
+            <h3>Several futures, more video, the practice area</h3>
+            <p>
+              A stochastic predictor (a few futures with a winner-takes-all
+              loss, or a flow head), each read by the time model and mixed: the
+              papers' fix for averaged futures, worth it only if it beats the
+              direct policy's own categorical heads, which already keep the
+              choice between turning left and right. More of Azu's jobs, the one
+              thing that helped: 474 of the 842 the index lists now are labelled
+              (45.1 of 82.2 h). And a play test: v1c or B2 against v1 in the
+              practice area.
+            </p>
+          </article>
+        </div>
+      </section>
+
       <section aria-labelledby="h-compute">
-        <span class="eyebrow">10 · what it costs</span>
+        <span class="eyebrow">11 · what it costs</span>
         <h2 id="h-compute">Compute, measured and estimated</h2>
         <p>
           Measured on the RTX 4070 SUPER (12 GB, of which a desktop leaves about
@@ -3713,13 +4990,13 @@
           </article>
         </div>
         <p class="note">
-          Flagged for you (section 12): which resolution the policy should use.
+          Flagged for you (section 13): which resolution the policy should use.
           v0 uses 640×360 so it starts from IDM v3's weights unchanged.
         </p>
       </section>
 
       <section aria-labelledby="h-risks">
-        <span class="eyebrow">11 · what can go wrong</span>
+        <span class="eyebrow">12 · what can go wrong</span>
         <h2 id="h-risks">Risks</h2>
         <div class="table-wrap">
           <table>
@@ -3817,7 +5094,7 @@
                   GPU memory and several GB of RAM
                 </td>
                 <td>
-                  Your call (section 12): run the bot on the 4080 / 5080 machine
+                  Your call (section 13): run the bot on the 4080 / 5080 machine
                   over the preview, or allow inference during recording;
                   training only when nothing else runs
                 </td>
@@ -3836,7 +5113,7 @@
       </section>
 
       <section aria-labelledby="h-questions">
-        <span class="eyebrow">12 · for you</span>
+        <span class="eyebrow">13 · for you</span>
         <h2 id="h-questions">Open questions</h2>
         <ul class="plain">
           <li>
@@ -3865,7 +5142,7 @@
             are your "Booyah!" bursts cheering, or part of the play?
           </li>
           <li>
-            <b>Resolution for the policy</b> (section 10): 640×360 like the IDM,
+            <b>Resolution for the policy</b> (section 11): 640×360 like the IDM,
             480×270, 320×180, or two views. No decision taken; v0 is 360p.
           </li>
           <li>
@@ -3898,7 +5175,7 @@
       </section>
 
       <section aria-labelledby="h-scripts">
-        <span class="eyebrow">13 · what exists now</span>
+        <span class="eyebrow">14 · what exists now</span>
         <h2 id="h-scripts">The scripts</h2>
         <ul class="plain">
           <li>
@@ -3940,6 +5217,22 @@
             <code>--init runs/policy/…/best.pt</code> without
             <code>--corpus</code> fine-tunes on your own jobs (stage 3).
             Validates on your held-out jobs either way.
+          </li>
+          <li>
+            <code
+              >agentzero-future-train --stage predictor --idm
+              runs/v4/best.pt</code
+            >: v2's predictor on the cached features, no controller input;
+            <code>--stage readout --init …</code> trains the action head on its
+            predictions (<code>--targets distill</code>: what the IDM reads off
+            the true frames; <code>labels</code>: your jobs' true input;
+            <code>--end-to-end</code>: the predictor learns with it).
+            <code>agentzero-policy-tokens --future-weight 1</code> adds B2's
+            loss. <code>agentzero-future-eval</code> scores a v2 checkpoint, the
+            oracle (<code>--checkpoint runs/v4/best.pt --aheads 4 8 12</code>)
+            and any v1 (<code>--policy</code>) from the cached tokens, as live;
+            <code>--latency</code>, <code>--preview DIR</code>,
+            <code>--save-latch</code>.
           </li>
           <li>
             <code
