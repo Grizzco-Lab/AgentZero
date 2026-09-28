@@ -236,6 +236,15 @@ def feature_stats(store: FeatureStore, model, samples: int = 200_000, seed: int 
     return x.mean(0), x.std(0).clamp(min=1e-3)
 
 
+def measured_frames(seen: torch.Tensor, ahead: int) -> torch.Tensor:
+    """The frames of a readout window's measured tokens, ``[B, READ_WINDOW -
+    LAG - ahead]``, for newest frames seen ``seen`` ``[B]`` or ``[B, 1]``:
+    the frames up to ``t - LAG``, before the predicted ones."""
+    count = READ_WINDOW - LAG - ahead
+    first = seen.reshape(-1, 1) - LAG - count + 1
+    return first + torch.arange(count, device=seen.device)
+
+
 def predictor_batch(
     store: FeatureStore,
     model,
@@ -264,11 +273,8 @@ def predictor_batch(
     }
     if readout:
         last = seen[:, -1:]
-        measured = (
-            last + c.ahead - READ_WINDOW + 1 + arange(READ_WINDOW - LAG - c.ahead)
-        )
         teacher = last + c.lead - TEACHER_HALF + arange(READ_WINDOW)
-        batch["measured"] = store.tokens(model, measured)
+        batch["measured"] = store.tokens(model, measured_frames(last, c.ahead))
         batch["teacher"] = store.tokens(model, teacher)
     return batch
 
@@ -531,8 +537,7 @@ def readout_batch(
     of ``noise`` ``[LAG + ahead, d]`` spread (``"noise"``) or none
     (``"measured"``, the oracle)."""
     c = model.config
-    arange = torch.arange(READ_WINDOW - LAG - c.ahead, device=seen.device)
-    measured = store.tokens(model, seen[:, None] + c.ahead - READ_WINDOW + 1 + arange)
+    measured = store.tokens(model, measured_frames(seen, c.ahead))
     if future == "predicted":
         tokens = model.config.context
         window = seen[:, None] - tokens + 1 + torch.arange(tokens, device=seen.device)
@@ -656,29 +661,25 @@ def train_readout(args, model: PredictThenAct, store: FeatureStore, device) -> N
     )
 
     def loss_of(seen: torch.Tensor, train: bool) -> torch.Tensor:
-        own_loss = 0.0
         if train and args.end_to_end:
-            # The predictor's window up to each frame seen, with gradient,
-            # and its own loss
+            # The predictor over the context up to each frame seen, with
+            # gradient: its own loss, and its newest position's tokens
             batch = predictor_batch(store, model, seen - c.context + 1, c.context)
             with torch.autocast(device.type, torch.bfloat16):
                 own_loss, _, x_hat, _, _ = predictor_loss(model, batch)
-            index = seen[:, None] + c.ahead - READ_WINDOW + 1
-            index = index + torch.arange(READ_WINDOW - LAG - c.ahead, device=device)
-            measured = store.tokens(model, index)
+            measured = store.tokens(model, measured_frames(seen, c.ahead))
             future = x_hat[:, -1, : LAG + c.ahead].to(measured.dtype)
             window = torch.cat([measured, future], 1)
-            own_loss = args.future_weight * own_loss
-        else:
-            window = readout_batch(
-                store,
-                model,
-                seen,
-                args.future if train else "predicted",
-                noise,
-                cuda_generator,
-            )
-        return own_loss + action_loss(window, seen, train)
+            return args.future_weight * own_loss + action_loss(window, seen, train)
+        window = readout_batch(
+            store,
+            model,
+            seen,
+            args.future if train else "predicted",
+            noise,
+            cuda_generator,
+        )
+        return action_loss(window, seen, train)
 
     def action_loss(window: torch.Tensor, seen: torch.Tensor, train: bool):
         with torch.autocast(device.type, torch.bfloat16):
