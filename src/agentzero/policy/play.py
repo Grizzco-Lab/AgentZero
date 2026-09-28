@@ -22,7 +22,8 @@ answers the latest picture.
 (the per-frame parts once, then the causal transformer over the last 64
 tokens) and the newest position's prediction is decoded with the
 checkpoint's button thresholds and gyro bias into a replay line
-(:func:`agentzero.policy.actions.replay_action`). The action is the one to
+(:func:`agentzero.policy.actions.replay_action`), the camera turn as gyro
+alone unless ``--camera components``. The action is the one to
 apply ``lead`` frames after the frame (see :mod:`agentzero.policy.actions`).
 
 **Output.** A summary line per second (``--print`` prints every action),
@@ -71,7 +72,12 @@ import torch
 from agentzero.data.dataset import HEIGHT, WIDTH, open_video_file
 from agentzero.idm.actions import decode_probabilities, probabilities
 from agentzero.idm.predict import FPS, sample_times
-from agentzero.policy.actions import neutral_action, replay_action, replay_line
+from agentzero.policy.actions import (
+    camera_as_gyro,
+    neutral_action,
+    replay_action,
+    replay_line,
+)
 from agentzero.policy.model import Policy, Stream, load_policy
 
 MAX_SEND_S = 60.0
@@ -323,13 +329,20 @@ def run(
     print_actions: bool = False,
     max_seconds: float | None = None,
     live: bool = False,
+    camera: str = "gyro",
 ) -> dict[str, list[float]]:
     """Feed frames through the policy and send, print or record each
-    action. Returns the model's time per frame and, for live sources, each
-    frame's age when its action was ready (ms)."""
+    action. ``camera`` ``gyro`` sends the predicted camera turn as gyro
+    alone (:func:`~agentzero.policy.actions.camera_as_gyro`; the
+    predicted gyro and stick when the policy has no turn head or fit),
+    ``components`` the predicted gyro and right stick as they are. Returns
+    the model's time per frame and, for live sources, each frame's age when
+    its action was ready (ms)."""
     device = next(model.parameters()).device
     thresholds = model.button_thresholds.cpu().numpy()
     bias = model.gyro_bias.cpu().numpy()
+    coef = model.turn_coef.cpu().numpy()
+    as_gyro = camera == "gyro" and model.config.turn and not np.isnan(coef).any()
     stream = Stream(model)
     model_ms, age_ms = [], []
     began = time.monotonic()
@@ -340,7 +353,10 @@ def run(
             outputs = stream.step(frame.to(device, non_blocking=True))
         probs = {k: v[0, 0] for k, v in probabilities(outputs).items()}
         decoded = decode_probabilities(probs, thresholds, bias)
-        action = replay_action(decoded["buttons"], decoded["sticks"], decoded["gyro"])
+        gyro, sticks = decoded["gyro"], decoded["sticks"]
+        if as_gyro:
+            gyro, sticks = camera_as_gyro(decoded["turn"], sticks, coef, bias)
+        action = replay_action(decoded["buttons"], sticks, gyro)
         ready = time.monotonic()
         model_ms.append((ready - tick) * 1000)
         if live:
@@ -394,6 +410,12 @@ def main() -> None:
     parser.add_argument(
         "--max-seconds", type=float, help=f"default {MAX_SEND_S:.0f} when sending"
     )
+    parser.add_argument(
+        "--camera",
+        choices=("gyro", "components"),
+        default="gyro",
+        help="camera turn as gyro alone (default) or predicted gyro and stick",
+    )
     parser.add_argument("--record", type=Path, help="actions as a replayable .jsonl")
     parser.add_argument("--timings", type=Path, help="per-frame timings (.jsonl)")
     parser.add_argument("--print", action="store_true", help="print every action")
@@ -438,6 +460,7 @@ def main() -> None:
             args.print,
             max_seconds,
             live=process is not None,
+            camera=args.camera,
         )
     except KeyboardInterrupt:
         result = None

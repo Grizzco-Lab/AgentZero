@@ -28,6 +28,14 @@ did while they could only have seen frames up to ``n``. ``lead`` must be at
 least 1, or the picture already shows the action and the policy degenerates
 into an IDM.
 
+**The camera as gyro alone.** Players turn sideways with gyro yaw and the
+right stick's x together, because a wrist cannot keep twisting one way; the
+bot can. So by default the camera turn the policy predicts (its turn head,
+pixels per frame) is sent as gyro only, through the camera turn fit
+``turn_x = a * yaw``, ``turn_y = c * pitch``, and the right stick's x rests
+(:func:`camera_as_gyro`). The split between yaw and stick, which the video
+cannot tell, then no longer matters.
+
 **Replay lines.** The proxy's replay port (procon-rs ``src/replay.rs``)
 takes JSON lines ``{"buttons": [...], "left_stick": [x, y], "right_stick":
 [x, y], "gyro": [x, y, z]}``: button names as in
@@ -44,6 +52,7 @@ import json
 import numpy as np
 
 from agentzero.data.controller import BUTTON_NAMES
+from agentzero.idm.actions import STICK_CENTER
 
 FRAME_MS = 1000 / 30
 """Duration of a frame at the policy's 30 fps."""
@@ -127,6 +136,31 @@ def from_replay(action: dict, fps: float = 30.0) -> dict[str, np.ndarray]:
             np.float32
         ),
     }
+
+
+def camera_as_gyro(
+    turn_px: np.ndarray, sticks: np.ndarray, coef: np.ndarray, bias: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """The camera turn as gyro alone (see the module docs).
+
+    Args:
+        turn_px: ``[2]`` predicted camera turn (x, y), pixels per frame at
+            640 x 360.
+        sticks: ``[4]`` predicted raw sticks; the right stick's x is set to
+            rest, the rest kept.
+        coef: ``[3]`` the camera turn fit ``a``, ``b``, ``c`` of the bot's
+            game settings.
+        bias: ``[3]`` the controller's gyro reading at rest, added back.
+
+    Returns:
+        ``gyro`` float32 ``[3]`` (degrees per frame, roll at rest) and the
+        sticks.
+    """
+    a, _, c = (float(v) for v in coef)
+    gyro = np.array([0.0, turn_px[1] / c, turn_px[0] / a]) + bias
+    sticks = np.array(sticks, np.float32)
+    sticks[2] = STICK_CENTER
+    return gyro.astype(np.float32), sticks
 
 
 def replay_line(action: dict, t_ms: int | None = None, mix: bool = False) -> str:

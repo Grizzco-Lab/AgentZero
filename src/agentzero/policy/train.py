@@ -288,6 +288,9 @@ def main() -> None:
         )
     bias = np.mean([train_tracks[k].bias for k in train_set.track_indices()], 0)
     model.gyro_bias.copy_(torch.from_numpy(bias))
+    coefs = [t.turn_coef for t in train_tracks if not np.isnan(t.turn_coef).any()]
+    if coefs:  # one fit per game settings: the sessions share it
+        model.turn_coef.copy_(torch.from_numpy(np.mean(coefs, 0)))
     model.to(device)
     model.encoder.checkpointing = args.checkpointing
     if args.freeze_encoder:

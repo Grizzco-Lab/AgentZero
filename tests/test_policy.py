@@ -13,11 +13,13 @@ import pytest
 import torch
 
 from agentzero.data.controller import BUTTON_NAMES
+from agentzero.idm.actions import STICK_CENTER, turn
 from agentzero.idm.model import IDM, IDMConfig
 from agentzero.policy import play
 from agentzero.policy.actions import (
     GYRO_DPS_PER_LSB,
     LEAD_FRAMES,
+    camera_as_gyro,
     from_replay,
     lead_frames,
     neutral_action,
@@ -80,6 +82,17 @@ def test_replay_round_trip():
     assert json_keys(replay_line(neutral_action(), mix=True)) <= REPLAY_KEYS
 
 
+def test_camera_as_gyro_keeps_the_turn():
+    coef = np.array([7.6, -0.0092, -5.0], np.float32)
+    bias = np.array([0.05, -0.06, 0.01], np.float32)
+    sticks = np.array([2500, 1800, 3400, 2100], np.float32)
+    turn_px = np.array([12.5, -3.0], np.float32)
+    gyro, new_sticks = camera_as_gyro(turn_px, sticks, coef, bias)
+    np.testing.assert_allclose(turn(gyro - bias, new_sticks, coef), turn_px, rtol=1e-5)
+    assert new_sticks[2] == STICK_CENTER and gyro[0] == bias[0]
+    np.testing.assert_array_equal(new_sticks[[0, 1, 3]], sticks[[0, 1, 3]])
+
+
 def json_keys(line: str) -> set[str]:
     return set(json.loads(line))
 
@@ -137,7 +150,8 @@ def test_policy_starts_from_an_idm():
     )
     model = tiny_policy(seed=1)
     counts = init_from_idm(model, {"model": idm.state_dict()})
-    assert counts["kept"] == 0 and counts["copied"] == len(idm.state_dict())
+    # Everything but the camera turn fit, which the IDM keeps elsewhere
+    assert counts["kept"] == 1 and counts["copied"] == len(idm.state_dict())
     torch.testing.assert_close(model.encoder.stem.weight, idm.encoder.stem.weight)
     torch.testing.assert_close(
         model.transformer.layers[0].linear1.weight,

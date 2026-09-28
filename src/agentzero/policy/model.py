@@ -209,6 +209,11 @@ class Policy(nn.Module):
         training, as the IDM's)."""
         self.register_buffer("gyro_bias", torch.zeros(len(GYRO_NAMES)))
         """The controller's gyro reading at rest, added back when decoding."""
+        self.register_buffer("turn_coef", torch.full((3,), torch.nan))
+        """The camera turn fit (``a``, ``b``, ``c``) of the training sessions'
+        game settings, which turns the predicted camera turn into gyro when
+        playing (:func:`agentzero.policy.actions.camera_as_gyro`); NaN when
+        unknown."""
 
     def tokens(self, frames: torch.Tensor, history: int = 0) -> torch.Tensor:
         """The per-frame parts: uint8 ``[B, history + T, 3, H, W]`` ->
