@@ -6,6 +6,9 @@ sessions; a :class:`~torch.utils.data.RandomSampler` with ``num_samples``
 gives shorter epochs.
 """
 
+import os
+import select
+import threading
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -104,6 +107,22 @@ def load_audio(
         return None
     samples = AudioDecoder(segment.video).get_samples_played_in_range(start_s, stop_s)
     return samples.data, samples.sample_rate
+
+
+def exit_with(parent: int, worker_id: int) -> None:
+    """``worker_init_fn`` for DataLoaders, given the training process's pid
+    with :func:`functools.partial`: the worker ends as soon as ``parent``
+    does, however it ends. From Python 3.14 workers are forked by a
+    forkserver that outlives a killed trainer, so PyTorch's own check on a
+    worker's parent never fires, and the workers would linger with their
+    memory."""
+    watched = os.pidfd_open(parent)
+
+    def wait() -> None:
+        select.select([watched], [], [])
+        os._exit(0)
+
+    threading.Thread(target=wait, daemon=True).start()
 
 
 class ClipDataset(Dataset):

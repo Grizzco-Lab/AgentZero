@@ -1,7 +1,11 @@
 """Alignment of controller reports to video frames, synthetic and real."""
 
 import json
+import os
+import signal
 import subprocess
+import sys
+import time
 
 import numpy as np
 import pytest
@@ -170,3 +174,62 @@ def test_game_settings(tmp_path, monkeypatch):
         calibration.write_text(json.dumps({tmp_path.name: result}))
         assert load_session(tmp_path).video_delay_ms == expected
     assert load_session(tmp_path, video_delay_ms=100).video_delay_ms == 100
+
+
+TRAINER = """
+import functools, os, time
+from torch.utils.data import DataLoader, Dataset
+from agentzero.data.dataset import exit_with
+
+class Pids(Dataset):
+    def __len__(self):
+        return 10**6
+
+    def __getitem__(self, i):
+        time.sleep(0.01)
+        return os.getpid()
+
+if __name__ == "__main__":
+    init = functools.partial(exit_with, os.getpid())
+    loader = DataLoader(Pids(), num_workers=2, persistent_workers=True, worker_init_fn=init)
+    seen = set()
+    for pid in loader:
+        seen.add(int(pid))
+        if len(seen) == 2:
+            print(*seen, flush=True)
+            time.sleep(60)
+"""
+
+
+def running(pid: int) -> bool:
+    """Whether a process exists and is not a zombie."""
+    try:
+        with open(f"/proc/{pid}/stat") as stat:
+            return stat.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except FileNotFoundError:
+        return False
+
+
+def test_workers_end_with_the_trainer(tmp_path):
+    script = tmp_path / "trainer.py"
+    script.write_text(TRAINER)
+    trainer = subprocess.Popen(
+        [sys.executable, str(script)],
+        stdout=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        workers = [int(pid) for pid in trainer.stdout.readline().split()]
+        assert len(workers) == 2 and all(running(pid) for pid in workers)
+        trainer.kill()  # no chance to shut its workers down
+        trainer.wait()
+        deadline = time.time() + 10
+        while any(running(pid) for pid in workers) and time.time() < deadline:
+            time.sleep(0.1)
+        assert not any(running(pid) for pid in workers)
+    finally:
+        try:
+            os.killpg(trainer.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass

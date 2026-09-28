@@ -428,12 +428,15 @@ def test_compiled_checkpoints_load_uncompiled(tmp_path):
 
 
 def test_checkpointing_choice():
-    assert use_checkpointing("on", 2, None)
-    assert not use_checkpointing("off", 2, 1.0)
-    assert not use_checkpointing("auto", 2, None)  # CPU
-    assert not use_checkpointing("auto", 2, 12 * GIB)
-    assert use_checkpointing("auto", 2, 2 * GIB)
-    assert use_checkpointing("auto", 64, 12 * GIB)
+    assert use_checkpointing("on", 2, None, True)
+    assert not use_checkpointing("off", 2, 1.0, False)
+    assert not use_checkpointing("auto", 2, None, False)  # CPU
+    # Compiled: checkpointing saves nothing, whatever the room
+    assert not use_checkpointing("auto", 2, 2 * GIB, True)
+    # Eager: 2 clips per pass need about 9.5 GiB without it
+    assert not use_checkpointing("auto", 2, 12 * GIB, False)
+    assert use_checkpointing("auto", 2, 8 * GIB, False)
+    assert use_checkpointing("auto", 64, 12 * GIB, False)
 
 
 def test_huber_fit_ignores_outliers():

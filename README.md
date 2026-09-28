@@ -340,15 +340,37 @@ measurable at this scale (differences within 0.06 either way). Loss values
 are not comparable between rows with different loss terms.
 
 **Training.** AdamW (the pretrained ResNet stages at 1e-4, the rest, stem
-included, at 3e-4), warmup then cosine decay, bf16, gradient checkpointing,
-4 decoding workers (`--workers`), seeded. Training and prediction yield to
-the desktop: they start with `nice` +10 and idle IO priority (`ionice -c3`),
-which their decoding workers inherit. `--accumulate 2` runs each step's 4
-clips as two halves with their gradients summed: the same step in the same
-time (1.2 s), in 5.4 GiB reserved instead of 9.0. On an RTX 4070 SUPER, 4 clips per step reserve
-9.0 GiB (v1; 7.4 to 8.3 GiB for v0) and take 1.2 s, with the workers keeping up;
-with the desktop's 2.2 GiB that leaves about 0.5 GiB free. Every `--val-every` steps it logs the
-validation loss (per counted frame; v1 averaged it over windows, empty ones
+included, at 3e-4), warmup then cosine decay, bf16, 4 decoding workers
+(`--workers`), seeded. Training and prediction yield to the desktop: they
+start with `nice` +10 and idle IO priority (`ionice -c3`), which their
+decoding workers inherit, and the workers end with the trainer however it
+is stopped (Python 3.14's forkserver would otherwise keep them, with their
+memory, after a kill). Each step's 4 clips run as two passes of 2 with
+their gradients summed (`--accumulate 2`, the default). On the GPU the model
+is compiled (`torch.compile`, `--no-compile` runs it eagerly; the first step
+and the first validation take 30 to 40 s more), without gradient
+checkpointing (`--checkpointing auto`: the compiled graph keeps few
+activations anyway, so checkpointing would only cost time; the eager model
+checkpoints unless the GPU has room), and cuDNN keeps the fastest
+convolution algorithms it finds on the first step. Measured with v3's recipe
+on the same windows (steps 60 to 400; RTX 4070 SUPER, 12 GB, the desktop
+holding about 3 GiB):
+
+| | s/step | GiB reserved (allocated) |
+|---|---|---|
+| v3: eager, checkpointing | 1.14 | 5.3 (3.9) |
+| eager, no checkpointing | out of memory (8.2 allocated) | |
+| compiled, no checkpointing | 0.77 | 6.1 (4.0) |
+| compiled, 4 clips in one pass | 0.88 | 8.6 (7.4), out of memory at step 300 |
+| compiled, cuDNN's fastest algorithms (v4's defaults) | 0.71 | 7.6 (4.3) |
+
+The losses follow v3's (each 10-step average within 0.08 of v3's, 0.01 on
+the mean; bit for bit when run eagerly with checkpointing), and the workers
+keep up. v4's defaults take 38% less time per step than v3 and leave about
+1.8 GiB of the GPU free beside the desktop; `--accumulate 4` (one clip per
+pass) is nearly as fast in about 3.5 GiB. Training takes about 7 GB of
+RAM (4.3 in the main process, 0.5 per worker). Every `--val-every` steps it
+logs the validation loss (per counted frame; v1 averaged it over windows, empty ones
 included, which made it look about half as large) and headline metrics
 and saves `last.pt` (and `best.pt` on a new best); `--resume
 runs/v2/last.pt` continues. With 14 minutes of data v1 overfit after

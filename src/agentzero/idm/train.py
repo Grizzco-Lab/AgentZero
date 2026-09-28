@@ -34,8 +34,13 @@ On the GPU the model is compiled (``torch.compile``, :func:`compile_model`;
 ``--no-compile`` runs it eagerly): the first step and the first validation
 take longer while it compiles, and the first step's time is logged apart
 (``split`` ``warmup``). Gradient checkpointing (``--checkpointing``) trades
-time for memory; ``auto`` leaves it off when the GPU has room
-(:func:`use_checkpointing`).
+time for memory; ``auto`` leaves it off for the compiled model, which keeps
+few activations anyway, and for the eager one when the GPU has room
+(:func:`use_checkpointing`). Without checkpointing, cuDNN times its
+convolution algorithms on the first step and keeps the fastest
+(``cudnn.benchmark``), whose workspaces take about 1 GiB more. The first
+step's peak memory is logged with its time; ``gpu_gib`` then follows the
+steady state.
 
 The output folder holds the checkpoints, ``metrics.jsonl`` (one JSON object
 per logged training step or validation) and ``args.json``.
@@ -48,11 +53,12 @@ Usage::
         [--pool grid|attention] [--no-motion] [--no-flow] [--no-turn]
         [--no-augment] [--freeze 2] [--dropout 0.2] [--token-dropout 0.1]
         [--component-weight 0.5] [--effect-weight 1] [--patience 4]
-        [--accumulate 1] [--checkpointing auto|on|off] [--no-compile]
+        [--accumulate 2] [--checkpointing auto|on|off] [--no-compile]
         [--resume runs/NAME/last.pt]
 """
 
 import argparse
+import functools
 import json
 import math
 import os
@@ -68,7 +74,7 @@ from torch.utils.data import DataLoader, Dataset, RandomSampler
 
 from agentzero.data.controllable import controllable_mask, read_controllable
 from agentzero.data.controller import BUTTON_NAMES
-from agentzero.data.dataset import ClipDataset
+from agentzero.data.dataset import ClipDataset, exit_with
 from agentzero.data.session import load_session, read_sessions
 from agentzero.idm.actions import BUTTON_THRESHOLD, decode, gyro_bias, targets
 from agentzero.idm.audio import COLUMNS_PER_FRAME, MEL_BANDS, frame_log_mel
@@ -91,10 +97,16 @@ from agentzero.idm.split import FrameRange, read_splits
 from agentzero.idm.turn import turn_coef
 
 BATCH = 4
-"""Clips per step. On an RTX 4070 SUPER (12 GB), 4 x 64 frames at 360p with
-gradient checkpointing reserve 7.4 GiB (5.6 GiB allocated) at 1.1 s per step;
-6 reserve 9.1 GiB, too close to the limit beside a desktop, and 8 do not fit.
-Without checkpointing, 2 fit (7.3 GiB) and run about 15% faster per clip."""
+"""Clips per step, run in :data:`ACCUMULATE` forward passes."""
+
+ACCUMULATE = 2
+"""Forward passes each step's clips are split into, their gradients summed
+(the frame encoder's BatchNorm layers keep ImageNet's statistics, so the
+split does not change the step). On an RTX 4070 SUPER (12 GB, the desktop
+holding 3 GiB), compiled and without checkpointing, 2 clips of 64 frames at
+360p per pass make the fastest step; 4 per pass are slower and reserve
+8.6 GiB, which ran out of memory beside the desktop; 1 per pass (``4``)
+is nearly as fast in 3.5 GiB, for a GPU with less room (README, Training)."""
 
 LR = 3e-4
 """Peak learning rate of everything but the pretrained ResNet stages."""
@@ -113,7 +125,8 @@ the others keep :data:`BUTTON_THRESHOLD`."""
 
 WORKERS = 4
 """DataLoader decoding processes. Each holds decoders and a few clips in
-memory; 4 keep up with the GPU (1.2 s per step) and leave the desktop room."""
+memory (about 0.5 GiB); 4 keep up with the GPU (0.7 s per step) and leave the
+desktop room."""
 
 NICE = 10
 """CPU priority increment training and long predictions start with, so the
@@ -130,13 +143,14 @@ CHECKPOINTING = "auto"
 ``on`` or ``off``."""
 
 NO_CHECKPOINTING_GIB = 1.5
-"""GPU memory (GiB) training needs without checkpointing, besides the
+"""GPU memory (GiB) eager training needs without checkpointing, besides the
 activations (:data:`NO_CHECKPOINTING_GIB_PER_CLIP`): weights, optimizer
 state, workspace, and a margin for the desktop."""
 
-NO_CHECKPOINTING_GIB_PER_CLIP = 3.0
+NO_CHECKPOINTING_GIB_PER_CLIP = 4.0
 """GPU memory (GiB) the activations of one clip of :data:`CLIP_LEN` frames
-at 360p take without checkpointing."""
+at 360p take in eager training without checkpointing (2 clips: 8.2 GiB
+allocated)."""
 
 GIB = 2**30
 
@@ -367,21 +381,28 @@ def make_optimizer(model: IDM, lr: float, encoder_lr: float) -> torch.optim.Adam
     return torch.optim.AdamW(groups, fused=torch.cuda.is_available())
 
 
-def use_checkpointing(choice: str, clips: int, free: float | None) -> bool:
+def use_checkpointing(
+    choice: str, clips: int, free: float | None, compiled: bool
+) -> bool:
     """Whether to recompute the frame encoder's activations in the backward
     pass (:attr:`agentzero.idm.model.FrameEncoder.checkpointing`).
 
     Args:
-        choice: ``on``, ``off`` or ``auto``: on unless the GPU has
-            ``free`` bytes for :data:`NO_CHECKPOINTING_GIB` plus
+        choice: ``on``, ``off`` or ``auto``: off for a compiled model, whose
+            graph already recomputes the cheap activations instead of
+            keeping them (2 clips per pass: 4.0 GiB allocated without
+            checkpointing, 4.4 with it, and 17% slower); for an eager one,
+            on unless the GPU has ``free`` bytes for
+            :data:`NO_CHECKPOINTING_GIB` plus
             :data:`NO_CHECKPOINTING_GIB_PER_CLIP` per clip of a part.
         clips: clips per forward pass (``--batch`` / ``--accumulate``).
         free: free GPU memory in bytes, None on the CPU (which does not
             checkpoint on ``auto``).
+        compiled: whether the model runs compiled (:func:`compile_model`).
     """
     if choice != "auto":
         return choice == "on"
-    if free is None:
+    if free is None or compiled:
         return False
     needed = NO_CHECKPOINTING_GIB + NO_CHECKPOINTING_GIB_PER_CLIP * clips
     return free / GIB < needed
@@ -524,7 +545,7 @@ def main() -> None:
     parser.add_argument(
         "--accumulate",
         type=int,
-        default=1,
+        default=ACCUMULATE,
         help="run each step's clips in this many parts (less memory, same step)",
     )
     parser.add_argument("--clip-len", type=int, default=CLIP_LEN)
@@ -649,8 +670,17 @@ def main() -> None:
     )
     model = IDM(config).to(device)
     parts = max(1, args.batch // args.accumulate)
+    compiled = device.type == "cuda" and not args.no_compile
     free = torch.cuda.mem_get_info()[0] if device.type == "cuda" else None
-    model.encoder.checkpointing = use_checkpointing(args.checkpointing, parts, free)
+    model.encoder.checkpointing = use_checkpointing(
+        args.checkpointing, parts, free, compiled
+    )
+    # The shapes never change, so cuDNN can time its convolution algorithms
+    # once and keep the fastest: 7% faster steps, for workspaces that take
+    # about 1 GiB more (compiled, 2 clips per pass: 7.6 instead of 6.1 GiB
+    # reserved), chosen from what is free then. Not with checkpointing,
+    # whose savings they would undo (eager: 5.7 instead of 3.8 GiB allocated)
+    torch.backends.cudnn.benchmark = not model.encoder.checkpointing
     print(
         f"{parts} clips per forward pass, gradient checkpointing "
         + ("on" if model.encoder.checkpointing else "off")
@@ -674,7 +704,6 @@ def main() -> None:
         optimizer.load_state_dict(checkpoint["optimizer"])
         step, best = checkpoint["step"], checkpoint["best_val"]
         print(f"resumed from {args.resume} at step {step}")
-    compiled = device.type == "cuda" and not args.no_compile
     if compiled:
         compile_model(model)
     params = count_parameters(model)
@@ -693,6 +722,7 @@ def main() -> None:
         "num_workers": args.workers,
         "pin_memory": True,
         "persistent_workers": args.workers > 0,
+        "worker_init_fn": functools.partial(exit_with, os.getpid()),
     }
     train_loader = DataLoader(train_set, sampler=sampler, drop_last=True, **loader_args)
     # Validation runs one part's worth of clips at a time, like training
@@ -747,7 +777,14 @@ def main() -> None:
         timed += 1
         if step == first_step:
             warmup = last - started
-            log.write(json.dumps({"step": step, "split": "warmup", "s": warmup}) + "\n")
+            record = {"step": step, "split": "warmup", "s": warmup}
+            if device.type == "cuda":
+                # Compiling and cuDNN's algorithm search held more on this
+                # step than training needs: give it back, and measure from here
+                record["gpu_gib"] = torch.cuda.max_memory_reserved() / GIB
+                torch.cuda.empty_cache()
+                torch.cuda.reset_peak_memory_stats()
+            log.write(json.dumps(record) + "\n")
             print(
                 f"first step in {warmup:.0f} s"
                 + (" (compiling the model)" if compiled else ""),
@@ -822,6 +859,8 @@ def main() -> None:
                 save(
                     args.out / "best.pt", model, optimizer, step, best, args, pos_weight
                 )
+            if device.type == "cuda":  # likewise for the validation shapes
+                torch.cuda.empty_cache()
             started = last = time.time()
             timed = 0
             if args.patience and stale >= args.patience:
