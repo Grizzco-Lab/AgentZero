@@ -2,11 +2,17 @@
 
 For every frame ``n`` of the held-out job sessions (the ``val`` part of
 ``splits.json`` by default), the policy predicts the action of frame
-``n + lead`` from frames up to ``n``, as live. Windows of ``context`` frames
-slide by half a window and each frame is scored at the position where it
-has at least half a window of context (the first window's early positions
-from ``--min-context`` on), so every target is predicted once, with 32 to
-64 frames behind it; live, the policy always has 64.
+``n + lead`` from frames up to ``n``. With ``--live``, exactly as live play
+does (:class:`~agentzero.policy.model.Stream`): each from the last
+``context`` frames, at the window's newest position (fewer frames at a
+track's start, from ``--min-context`` on). Otherwise windows of ``context``
+frames slide by half a window and each frame is scored at the position
+where it has at least half a window of context (the first window's early
+positions from ``--min-context`` on), so every target is predicted once,
+with 32 to 64 frames behind it, several frames from one pass: cheaper, but
+the probabilities of neighbouring frames come from the same window, so they
+flicker less than live, and a latch tuned on them presses more often live
+than here (v0.1: ZR 45 presses a minute here, 84 live over 2026-09-27_14-04-14).
 
 Scores are :func:`agentzero.idm.evaluate.evaluate`'s (buttons: F1 over
 frames and over press onsets within ±2 frames; sticks, gyro and camera
@@ -117,6 +123,57 @@ def track_tokens(
             tokens.append(model.tokens(clip, start - begin)[0])
         buffer.drop(end - HISTORY - low)
     return torch.cat(tokens)
+
+
+LIVE_BATCH = 256
+"""Windows per pass of the transformer in the live mode."""
+
+
+@torch.no_grad()
+def predict_track_live(
+    model: Policy,
+    track: Track,
+    min_context: int = MIN_CONTEXT,
+    batch: int = LIVE_BATCH,
+) -> dict[str, np.ndarray]:
+    """The policy's decoded predictions for a track's targets as live play
+    makes them (:class:`~agentzero.policy.model.Stream`): each frame's
+    tokens computed once (:func:`track_tokens`), then for each frame seen
+    the transformer over the last ``context`` of them (all since the range's
+    start before there are that many), its newest position giving the
+    action ``lead`` frames later. Frames seen with fewer than
+    ``min_context`` frames of context are left out. Returns what
+    :func:`predict_track` returns."""
+    device = next(model.parameters()).device
+    context, lead = model.config.context, model.config.lead
+    height, width = model.config.height, model.config.width
+    decoder = open_video_file(
+        track.video, height, width, constant_rate=track.constant_rate, threads=0
+    )
+    targets, probs = [], {}
+
+    def keep(seen: np.ndarray, outputs: dict) -> None:
+        targets.append(seen + lead)
+        for key, value in probabilities(outputs).items():
+            probs.setdefault(key, []).append(value[:, -1])
+
+    for first, stop in track.ranges:
+        last = stop - lead  # frames seen whose target is in the range
+        if last - first < min_context:
+            continue
+        tokens = track_tokens(model, decoder, first, last)
+        with torch.autocast(device.type, torch.bfloat16):
+            # A short context at the range's start, one length at a time
+            for i in range(max(0, min_context - 1), min(context - 1, len(tokens))):
+                keep(np.array([first + i]), model.temporal(tokens[None, : i + 1]))
+            for a in range(context - 1, len(tokens), batch):
+                b = min(len(tokens), a + batch)
+                windows = tokens[a - context + 1 : b].unfold(0, context, 1)
+                x = windows.permute(0, 2, 1).contiguous()  # [n, context, d]
+                keep(first + np.arange(a, b), model.temporal(x))
+    probs = {k: np.concatenate(v) for k, v in probs.items()}
+    decoded = decode_probabilities(probs, model.button_thresholds.cpu().numpy())
+    return {"target": np.concatenate(targets)} | decoded
 
 
 @torch.no_grad()
@@ -269,6 +326,12 @@ def main() -> None:
     parser.add_argument("--min-context", type=int, default=MIN_CONTEXT)
     parser.add_argument("--json", type=Path, help="also write the scores here")
     parser.add_argument(
+        "--live",
+        action="store_true",
+        help="every frame from the last context frames at the newest position, "
+        "as live play (slower)",
+    )
+    parser.add_argument(
         "--tune-latch",
         action="store_true",
         help="tune the button latch on these frames and save it in the checkpoint",
@@ -292,7 +355,10 @@ def main() -> None:
     rows = {"per_frame": [], "majority": [], "prior": [], "repeat_last": []}
     truth, masks, probs, starts, owners = [], [], [], [], []
     for k, track in enumerate(tracks):
-        predicted = predict_track(model, track, args.min_context)
+        if args.live:
+            predicted = predict_track_live(model, track, args.min_context)
+        else:
+            predicted = predict_track(model, track, args.min_context)
         target = predicted.pop("target")
         rows["per_frame"].append(predicted)
         for name, guess in references(track, target, lead, prior, rng).items():

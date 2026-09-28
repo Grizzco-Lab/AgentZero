@@ -14,7 +14,8 @@ import pytest
 import torch
 
 from agentzero.data.controller import BUTTON_NAMES
-from agentzero.idm.actions import STICK_CENTER, turn
+from agentzero.data.dataset import open_video_file
+from agentzero.idm.actions import STICK_CENTER, probabilities, turn
 from agentzero.idm.model import IDM, IDMConfig
 from agentzero.idm.predict import predict_frames
 from agentzero.policy import play
@@ -33,7 +34,12 @@ from agentzero.policy.actions import (
 )
 from agentzero.policy.corpus import policy_tokens
 from agentzero.policy.data import PolicyWindows, Track, action_prior
-from agentzero.policy.evaluate import predict_track, references, scored_positions
+from agentzero.policy.evaluate import (
+    predict_track,
+    predict_track_live,
+    references,
+    scored_positions,
+)
 from agentzero.policy.inventory import press_counts
 from agentzero.policy.model import (
     HISTORY,
@@ -351,6 +357,24 @@ def test_evaluation_shares_tokens(counting_video):
     np.testing.assert_array_equal(shared["target"], alone["target"])
     np.testing.assert_allclose(shared["button_probs"], alone["button_probs"], atol=1e-5)
     np.testing.assert_allclose(shared["gyro"], alone["gyro"], atol=1e-5)
+
+
+def test_live_evaluation_is_the_stream(counting_video):
+    # Every frame from the last context frames at the newest position, as
+    # agentzero-play's Stream steps through the video
+    path, frames = counting_video
+    track = counting_track(path, frames, [(0, frames)])
+    model = tiny_policy()
+    model.config.lead = 3
+    live = predict_track_live(model, track, min_context=1, batch=5)
+    assert live["target"].tolist() == list(range(3, frames))
+    decoder = open_video_file(path, 64, 96)
+    stream = Stream(model)
+    stepped = []
+    with torch.no_grad(), torch.autocast("cpu", torch.bfloat16):
+        for frame in decoder.get_frames_in_range(0, frames - 3).data:
+            stepped.append(probabilities(stream.step(frame))["buttons"][0, 0])
+    np.testing.assert_allclose(live["button_probs"], np.array(stepped), atol=2e-3)
 
 
 def test_scored_positions_cover_each_target_once():
