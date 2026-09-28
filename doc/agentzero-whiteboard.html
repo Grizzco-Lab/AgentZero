@@ -532,84 +532,235 @@
         </p>
       </header>
 
-      <section aria-labelledby="h-zh" lang="zh-Hans" class="zh">
-        <span class="eyebrow">中文摘要</span>
-        <h2 id="h-zh">一页看懂</h2>
-        <ul class="plain">
-          <li>
-            <b>目标：</b>做一个能在鲑鱼跑（打工）里自己打工的
-            bot。它只看过去的画面（因果模型），每帧（30
-            fps）输出下一步手柄动作，通过 procon 代理的 replay 端口（7332）发给
-            Switch。只在练习场和私人打工里、你在场时运行，绝不进公开打工。
-          </li>
-          <li>
-            <b>数据（实测）：</b>你自己的打工录像 15 局，带真实手柄数据，共 1.70
-            小时（可操作 1.51 小时，波次内 1.27 小时）；按整局划分：训练 12
-            局、验证 3 局。练习场 18 段共 0.16 小时，只给 IDM 用。#vod-review
-            的视频在盘上有 128 个文件、44.5
-            小时，但这些玩家大多不如你，不作为策略的学习对象。<b
-              >世界顶级玩家的视频目前为 0</b
-            >，需要你指定来源。
-          </li>
-          <li>
-            <b>路线（VPT 式）：</b>① 用你自己的数据做行为克隆（v0，已跑通）；②
-            用 IDM 给顶级玩家的大量视频打标签，做行为克隆预训练；③
-            用你的真实手柄数据微调；④
-            以后再考虑“你随时接管”的干预学习，强化学习最后再说（或者不做）。
-          </li>
-          <li>
-            <b>模型：</b>复用 IDM 的帧编码器（ResNet-18 + 网格池化 +
-            光流），时间卷积改成只看过去，Transformer 加因果掩码，从 IDM v3
-            的权重初始化（205 个张量全部复用）。输出空间与 IDM 相同（22
-            个键、摇杆、陀螺仪、镜头转动），数值是“我们的手柄在我们的灵敏度 4.5
-            / 5
-            下”的读数，所以其他玩家的设置无关紧要。镜头默认只用陀螺仪发送。预测的是
-            6 帧（200 ms）之后的动作：抵消画面延迟和 bot
-            自身延迟，也约等于人的反应时间。
-          </li>
-          <li>
-            <b>按键：</b>打工里真正起作用的是 10 个键。15 局里：ZR 按下 3,110
-            次、ZL 2,089 次、B 2,077 次，而<b>大招（按下右摇杆）只有 28 次</b
-            >（每班只有 2 次），十字键上（“来这里”，倒地时是“求救”）58
-            次，下（“赞”）192 次。稀有但关键：IDM v3 对大招的 F1 只有约 0.05。
-          </li>
-          <li>
-            <b>武器与大招：</b>Lean 的数据里打工有 71 把武器、11
-            类（射击枪、爆破枪、滚筒、画笔、蓄力狙击枪、泼桶、旋转枪、机动枪、防空伞、猎鱼弓、刮水刀）。同一个
-            ZR
-            在不同武器上意思完全不同：滚筒的滚与甩、蓄力后松开才射出、旋转枪松开后还在射、机动枪按
-            B 翻滚、刮水刀的横斩与蓄力竖斩……Inkipedia 列出 9
-            种打工大招，样子各不相同。IDM
-            和策略都需要按武器类别和大招分别有足够的样本。
-          </li>
-          <li>
-            <b>练习录制计划（只喂 IDM，永远不喂策略）：</b>每类武器 5 分钟 × 11
-            = 55 分钟；每种大招 3 分钟 × 9 = 27 分钟（每种至少用 10 次）；信号 3
-            分钟；今天录的 8 个技巧各补到约 2 分钟 = 16 分钟。共约 1.7
-            小时，每段用工作室的技巧标记写明武器类别或大招。
-          </li>
-          <li>
-            <b>v0 实测：</b>在你的 12 局上训练 3,000 步（50 分钟，每步 0.82
-            秒，显存 6.1 GiB），在 3 局从未见过的验证局上：按键 F1 0.29（多数类
-            0.00，按先验随机按 0.09，重复上一动作 0.39）；按下时刻 F1 0.08（随机
-            0.04，重复上一动作 0.22）；镜头转动相关系数 0.32 /
-            0.28。结论：它确实学到了东西：所有指标都超过两个“不看画面”的基准，对
-            200 ms
-            后镜头转动的预测甚至好于“重复上一动作”；但按键仍不如“重复上一动作”，按键断断续续（ZR、ZL、B、A、R
-            每分钟按下的次数是你的 3–8
-            倍），移动和转镜头偏保守，也从不放大招。符合“先把整条流程跑通”的预期。
-          </li>
-          <li>
-            <b>实时性能（4070 SUPER）：</b>每帧模型耗时中位数 4.2 ms（p95 6.2
-            ms），远低于每帧 33 ms 的预算；降低分辨率几乎不省时间（256×144 也要
-            3.4 ms），所以分辨率只是训练成本和小目标可见度的问题。
-          </li>
-          <li>
-            <b>需要你决定：</b
-            >顶级玩家视频的来源；大招能在哪里反复使用（练习场？私人打工？对战试射场？）；练习录制计划是否可行、先录哪些；策略的输入分辨率；bot
-            第一件要学会的事；bot 运行时能否和录制同时使用 GPU。详见第 12 节。
-          </li>
-        </ul>
+      <section aria-labelledby="h-sum" class="zh">
+        <div
+          style="
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+            flex-wrap: wrap;
+          "
+        >
+          <span class="eyebrow" data-lang="en">Summary</span>
+          <span class="eyebrow" data-lang="zh" lang="zh-Hans" hidden
+            >中文摘要</span
+          >
+          <div class="seg" role="group" aria-label="Summary language">
+            <button type="button" data-pick="en" aria-pressed="true">
+              English
+            </button>
+            <button
+              type="button"
+              data-pick="zh"
+              aria-pressed="false"
+              lang="zh-Hans"
+            >
+              中文
+            </button>
+          </div>
+        </div>
+        <h2 id="h-sum">
+          <span data-lang="en">On one page</span
+          ><span data-lang="zh" lang="zh-Hans" hidden>一页看懂</span>
+        </h2>
+        <div data-lang="en">
+          <ul class="plain">
+            <li>
+              <b>Goal:</b> a bot that works Salmon Run shifts by itself. It sees
+              only past frames (a causal model) and outputs the next controller
+              action every frame (30 fps), sent to the Switch through the procon
+              proxy's replay port (7332). It runs only in the practice area and
+              private jobs with you present, never in public jobs.
+            </li>
+            <li>
+              <b>Data (measured):</b> your own job recordings with true
+              controller data: 15 jobs, 1.70 h (1.51 h controllable, 1.27 h
+              inside waves), split by whole job: 12 train, 3 validation.
+              Practice: 18 clips, 0.16 h, for the IDM only. #vod-review videos
+              on disk: 128 files, 44.5 h, but most of those players are weaker
+              than you, so they are not what the policy learns from.
+              <b>World-top players' videos: 0 so far</b>; their sources come
+              from you.
+            </li>
+            <li>
+              <b>Route (VPT-style):</b> ① behaviour cloning on your own data
+              (v0, done end to end); ② the IDM labels large amounts of top
+              players' video for behaviour-cloning pre-training; ③ fine-tune on
+              your true controller data; ④ later, learning from your take-overs;
+              RL last, if ever.
+            </li>
+            <li>
+              <b>Model:</b> the IDM's frame encoder (ResNet-18 + grid pooling +
+              cell motion) reused, its temporal convolution made past-only, the
+              transformer with a causal mask, initialised from IDM v3 (all 205
+              tensors reused). Same output space as the IDM (22 keys, sticks,
+              gyro, camera turn), in "our controller at our sensitivities 4.5 /
+              5", so other players' settings don't matter. Camera sent as gyro
+              alone by default. It predicts the action 6 frames (200 ms) ahead,
+              covering the video delay and the bot's own latency, about a human
+              reaction time.
+            </li>
+            <li>
+              <b>Buttons:</b> 10 keys matter in Salmon Run. Over the 15 jobs: ZR
+              pressed 3,110 times, ZL 2,089, B 2,077, but
+              <b>the special (right stick click) only 28 times</b> (2 per
+              shift); d-pad up ("This way!", "Help!" when down) 58, down
+              ("Booyah!") 192. Rare but key: IDM v3's F1 on the special is about
+              0.05.
+            </li>
+            <li>
+              <b>Weapons and specials:</b> Lean's data lists 71 Salmon Run
+              weapons in 11 classes (shooters, blasters, rollers, brushes,
+              chargers, sloshers, splatlings, dualies, brellas, stringers,
+              splatanas). The same ZR means very different things per weapon: a
+              roller's roll and flick, charge-then-release, a splatling that
+              keeps firing after release, the dualies' B dodge roll, a
+              splatana's horizontal slash and charged vertical slash… Inkipedia
+              lists 9 Salmon Run specials, each looking different. The IDM and
+              the policy need enough examples per weapon class and special.
+            </li>
+            <li>
+              <b
+                >Practice recording plan (feeds the IDM only, never the
+                policy):</b
+              >
+              5 min per weapon class × 11 = 55 min; 3 min per special × 9 = 27
+              min (each used at least 10 times); signals 3 min; today's 8
+              techniques topped up to about 2 min each = 16 min. About 1.7 h in
+              all, each clip marked with its weapon class or special through the
+              Studio's technique markers.
+            </li>
+            <li>
+              <b>v0 measured:</b> 3,000 steps on your 12 jobs (50 min, 0.82 s a
+              step, 6.1 GiB GPU memory); on the 3 unseen validation jobs: button
+              F1 0.29 (majority 0.00, random at the prior 0.09,
+              repeat-last-action 0.39); press-onset F1 0.08 (random 0.04,
+              repeat-last 0.22); camera turn correlation 0.32 / 0.28. It did
+              learn something: every metric beats both picture-blind baselines,
+              and its camera turn 200 ms ahead beats repeat-last-action; but on
+              buttons it still loses to repeat-last-action, it chops presses
+              (ZR, ZL, B, A, R pressed 3–8× as often per minute as you), moves
+              and turns cautiously, and never uses the special. As expected for
+              "get the pipeline working first".
+            </li>
+            <li>
+              <b>Real-time performance (4070 SUPER):</b> median 4.2 ms of model
+              time per frame (p95 6.2 ms), far under the 33 ms frame budget;
+              lower resolution barely helps (256×144 still takes 3.4 ms), so
+              resolution is a question of training cost and seeing small things.
+            </li>
+            <li>
+              <b>For you to decide:</b> the top players' video sources; where
+              the special can be used over and over (practice area? private job?
+              battle test range?); whether the practice plan works and what to
+              record first; the policy's input resolution; the first thing the
+              bot should learn; whether the bot may use the GPU while the studio
+              records. See section 12.
+            </li>
+          </ul>
+        </div>
+        <div data-lang="zh" lang="zh-Hans" hidden>
+          <ul class="plain">
+            <li>
+              <b>目标：</b>做一个能在鲑鱼跑（打工）里自己打工的
+              bot。它只看过去的画面（因果模型），每帧（30
+              fps）输出下一步手柄动作，通过 procon 代理的 replay
+              端口（7332）发给
+              Switch。只在练习场和私人打工里、你在场时运行，绝不进公开打工。
+            </li>
+            <li>
+              <b>数据（实测）：</b>你自己的打工录像 15 局，带真实手柄数据，共
+              1.70 小时（可操作 1.51 小时，波次内 1.27 小时）；按整局划分：训练
+              12 局、验证 3 局。练习场 18 段共 0.16 小时，只给 IDM
+              用。#vod-review 的视频在盘上有 128 个文件、44.5
+              小时，但这些玩家大多不如你，不作为策略的学习对象。<b
+                >世界顶级玩家的视频目前为 0</b
+              >，需要你指定来源。
+            </li>
+            <li>
+              <b>路线（VPT 式）：</b>① 用你自己的数据做行为克隆（v0，已跑通）；②
+              用 IDM 给顶级玩家的大量视频打标签，做行为克隆预训练；③
+              用你的真实手柄数据微调；④
+              以后再考虑“你随时接管”的干预学习，强化学习最后再说（或者不做）。
+            </li>
+            <li>
+              <b>模型：</b>复用 IDM 的帧编码器（ResNet-18 + 网格池化 +
+              光流），时间卷积改成只看过去，Transformer 加因果掩码，从 IDM v3
+              的权重初始化（205 个张量全部复用）。输出空间与 IDM 相同（22
+              个键、摇杆、陀螺仪、镜头转动），数值是“我们的手柄在我们的灵敏度
+              4.5 / 5
+              下”的读数，所以其他玩家的设置无关紧要。镜头默认只用陀螺仪发送。预测的是
+              6 帧（200 ms）之后的动作：抵消画面延迟和 bot
+              自身延迟，也约等于人的反应时间。
+            </li>
+            <li>
+              <b>按键：</b>打工里真正起作用的是 10 个键。15 局里：ZR 按下 3,110
+              次、ZL 2,089 次、B 2,077 次，而<b>大招（按下右摇杆）只有 28 次</b
+              >（每班只有 2 次），十字键上（“来这里”，倒地时是“求救”）58
+              次，下（“赞”）192 次。稀有但关键：IDM v3 对大招的 F1 只有约 0.05。
+            </li>
+            <li>
+              <b>武器与大招：</b>Lean 的数据里打工有 71 把武器、11
+              类（射击枪、爆破枪、滚筒、画笔、蓄力狙击枪、泼桶、旋转枪、机动枪、防空伞、猎鱼弓、刮水刀）。同一个
+              ZR
+              在不同武器上意思完全不同：滚筒的滚与甩、蓄力后松开才射出、旋转枪松开后还在射、机动枪按
+              B 翻滚、刮水刀的横斩与蓄力竖斩……Inkipedia 列出 9
+              种打工大招，样子各不相同。IDM
+              和策略都需要按武器类别和大招分别有足够的样本。
+            </li>
+            <li>
+              <b>练习录制计划（只喂 IDM，永远不喂策略）：</b>每类武器 5 分钟 ×
+              11 = 55 分钟；每种大招 3 分钟 × 9 = 27 分钟（每种至少用 10
+              次）；信号 3 分钟；今天录的 8 个技巧各补到约 2 分钟 = 16
+              分钟。共约 1.7 小时，每段用工作室的技巧标记写明武器类别或大招。
+            </li>
+            <li>
+              <b>v0 实测：</b>在你的 12 局上训练 3,000 步（50 分钟，每步 0.82
+              秒，显存 6.1 GiB），在 3 局从未见过的验证局上：按键 F1
+              0.29（多数类 0.00，按先验随机按 0.09，重复上一动作
+              0.39）；按下时刻 F1 0.08（随机 0.04，重复上一动作
+              0.22）；镜头转动相关系数 0.32 /
+              0.28。结论：它确实学到了东西：所有指标都超过两个“不看画面”的基准，对
+              200 ms
+              后镜头转动的预测甚至好于“重复上一动作”；但按键仍不如“重复上一动作”，按键断断续续（ZR、ZL、B、A、R
+              每分钟按下的次数是你的 3–8
+              倍），移动和转镜头偏保守，也从不放大招。符合“先把整条流程跑通”的预期。
+            </li>
+            <li>
+              <b>实时性能（4070 SUPER）：</b>每帧模型耗时中位数 4.2 ms（p95 6.2
+              ms），远低于每帧 33 ms 的预算；降低分辨率几乎不省时间（256×144
+              也要 3.4 ms），所以分辨率只是训练成本和小目标可见度的问题。
+            </li>
+            <li>
+              <b>需要你决定：</b
+              >顶级玩家视频的来源；大招能在哪里反复使用（练习场？私人打工？对战试射场？）；练习录制计划是否可行、先录哪些；策略的输入分辨率；bot
+              第一件要学会的事；bot 运行时能否和录制同时使用 GPU。详见第 12 节。
+            </li>
+          </ul>
+        </div>
+        <script>
+          // The summary in English by default; the choice is remembered
+          (() => {
+            const section = document.currentScript.closest("section");
+            const show = (lang) => {
+              for (const el of section.querySelectorAll("[data-lang]"))
+                el.hidden = el.dataset.lang !== lang;
+              for (const b of section.querySelectorAll("[data-pick]"))
+                b.setAttribute("aria-pressed", String(b.dataset.pick === lang));
+              try {
+                localStorage.setItem("agentzero-doc-lang", lang);
+              } catch {}
+            };
+            for (const b of section.querySelectorAll("[data-pick]"))
+              b.addEventListener("click", () => show(b.dataset.pick));
+            let saved = "en";
+            try {
+              saved = localStorage.getItem("agentzero-doc-lang") || "en";
+            } catch {}
+            show(saved);
+          })();
+        </script>
       </section>
 
       <section aria-labelledby="h-goals">
