@@ -28,7 +28,10 @@ delay. The method (version :data:`METHOD_VERSION`):
    lags says how sure the estimate is. ``high``: the interval is within ±1
    frame and there are at least :data:`HIGH_AIMING_S` seconds of aiming;
    ``medium``: within ±2 frames and :data:`MEDIUM_AIMING_S` seconds;
-   ``low`` otherwise, and ``none`` without aiming.
+   ``low`` otherwise, and ``none`` without aiming. A weak fit is ``low``
+   whatever its interval, with a ``reason``: one explaining less than
+   :data:`MIN_R2` of the motion's variance, or whose best lag hardly stands
+   out of the lag curve (:func:`sharpness` below :data:`MIN_SHARPNESS`).
 
 5. **Button events.** Where aiming says little (the camera barely follows
    the controller in some scenes), presses of :data:`EVENT_BUTTON` (jump,
@@ -46,17 +49,33 @@ delay. The method (version :data:`METHOD_VERSION`):
 6. **Combined.** When both estimates are usable (high or medium) and agree
    within their intervals, they are averaged weighted by their inverse
    variances; when only one is usable, it is taken; when they disagree, the
-   one with the narrower interval is taken and the entry says so. A session
-   whose combined estimate is high or medium gets ``source: session``.
+   one with the narrower interval is taken a confidence level lower, and
+   the entry says so (``disagree``, ``reason``). A session whose combined
+   estimate is high or medium gets ``source: session``.
 
 Every session also belongs to a setup era (:data:`ERAS`): before and after
 the studio started stamping frames with the capture card's own clock. A
 session without a usable estimate of its own falls back to its era's
 delay (``source: setup``): the average of the era's usable sessions, with an
-interval covering how much they differ. Entries the user set by hand
-(``source: manual``, written by the studio's Inkspector) are never replaced,
-unless ``--replace-manual`` is given; the computed result is kept under
-``computed`` next to them.
+interval covering how much they differ.
+
+7. **Setup check.** A session's own estimate is compared with the delay of
+   its era's *other* sessions (``setup`` of :func:`combine`); estimates
+   whose intervals do not overlap disagree. An estimate that disagrees with
+   the era stands (at most ``medium``) only if the other method backs it:
+   both were averaged, or the other one, whatever its confidence, agrees
+   with it and not with the era; then it is the era that does not fit this
+   session. When aiming and events disagree with each other, the one the
+   era agrees with is taken (at most ``medium``). Otherwise the session's
+   estimate is the outlier: it drops to ``low`` and the session takes the
+   setup delay. ``reason`` says what happened. Every run combines and
+   checks afresh from ``aiming`` and ``events``, so running it again
+   changes nothing.
+
+Entries the user set by hand (``source: manual``, written by the studio's
+Inkspector) are never replaced, unless ``--replace-manual`` is given; the
+computed result is kept under ``computed`` next to them (combined and
+checked like the others, the manual delay counting as one of the era's).
 
 Results go to :data:`~agentzero.data.session.CALIBRATION_FILE`. Usage::
 
@@ -65,6 +84,7 @@ Results go to :data:`~agentzero.data.session.CALIBRATION_FILE`. Usage::
 """
 
 import argparse
+import copy
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -81,7 +101,7 @@ from agentzero.data.session import (
     read_calibration,
 )
 
-METHOD_VERSION = 5
+METHOD_VERSION = 6
 """Bumped when the method changes, so older results can be told apart."""
 
 LAGS = np.arange(-5, 31)
@@ -107,6 +127,29 @@ HIGH_AIMING_S = 10.0
 
 MEDIUM_AIMING_S = 5.0
 """Seconds of aiming needed for medium confidence."""
+
+MIN_R2 = 0.015
+"""Share of the camera motion's variance the aiming fit must explain at its
+best lag for more than ``low`` confidence. The motion holds everything else
+on screen too, so even good fits explain little: 0.022 to 0.076 on the
+sessions whose aiming the button events confirm (0.022 on
+2026-09-25_13-06-16); this is two thirds of the weakest."""
+
+MIN_SHARPNESS = 0.6
+"""How far the best lag must stand out of the lag curve (:func:`sharpness`)
+for more than ``low`` confidence: 0.70 to 0.98 on the fits the button events
+confirm (2026-09-25_11-55-36, whose horizontal motion alone would say
+466 ms, 0.67), 0.54 at most on the short sessions whose fit is ambiguous."""
+
+RIVAL_FRAMES = 3
+"""Lags at least this many frames from the best one are its rivals
+(:func:`sharpness`)."""
+
+USABLE = ("high", "medium")
+"""Confidences whose estimate is used."""
+
+LOWER = {"high": "medium", "medium": "low", "low": "low", "none": "none"}
+"""Each confidence one level lower."""
 
 EVENT_BUTTON = "b"
 """Button whose presses move the picture at once (jump, squid roll)."""
@@ -316,9 +359,9 @@ def explained(
     return 0.0, float(total)
 
 
-def fit_lag(stats: AimStats, weights: np.ndarray | None = None) -> tuple[float, float]:
-    """The lag (fractional frames) whose joint fit explains the most camera
-    motion, and that fit's R², over the bursts weighted by ``weights``."""
+def lag_curve(stats: AimStats, weights: np.ndarray | None = None) -> np.ndarray:
+    """R² of the joint fit at every lag of :data:`LAGS`, over the bursts
+    weighted by ``weights``."""
     weights = np.ones(len(stats.horizontal)) if weights is None else weights
     horizontal = np.tensordot(weights, stats.horizontal, 1)
     vertical = np.tensordot(weights, stats.vertical, 1)
@@ -335,6 +378,12 @@ def fit_lag(stats: AimStats, weights: np.ndarray | None = None) -> tuple[float, 
             explained(vertical[k], squares[k, 1], [-1]),
         )
         r2[k] = (ex + ey) / (tx + ty) if tx + ty > 0 else 0.0
+    return r2
+
+
+def best_lag(r2: np.ndarray) -> tuple[float, float]:
+    """The lag (fractional frames) with the highest R² of a lag curve,
+    refined by a parabola, and that R²."""
     k = int(np.argmax(r2))
     if r2[k] <= 0 or not 0 < k < len(r2) - 1:
         return float(LAGS[k]), float(r2[k])
@@ -342,6 +391,28 @@ def fit_lag(stats: AimStats, weights: np.ndarray | None = None) -> tuple[float, 
     curvature = y0 - 2 * y1 + y2
     offset = 0.5 * (y0 - y2) / curvature if curvature < 0 else 0.0
     return float(LAGS[k] + offset), float(y1)
+
+
+def fit_lag(stats: AimStats, weights: np.ndarray | None = None) -> tuple[float, float]:
+    """The lag (fractional frames) whose joint fit explains the most camera
+    motion, and that fit's R², over the bursts weighted by ``weights``."""
+    return best_lag(lag_curve(stats, weights))
+
+
+def sharpness(r2: np.ndarray) -> float:
+    """How far the best lag stands out of a lag curve: 1 minus its highest
+    rival (a lag at least as high as its neighbours, at least
+    :data:`RIVAL_FRAMES` frames from the best one) as a share of the best
+    R²; 1 without a rival, near 0 for a flat curve or a rival that fits
+    about as well. A broad single peak counts as sharp: how precisely it
+    places the lag is the bootstrap interval's business."""
+    k = int(np.argmax(r2))
+    if r2[k] <= 0:
+        return 0.0
+    padded = np.concatenate([[-np.inf], r2, [-np.inf]])
+    peaks = (r2 >= padded[:-2]) & (r2 >= padded[2:])
+    rivals = peaks & (np.abs(np.arange(len(r2)) - k) >= RIVAL_FRAMES)
+    return float(1 - r2[rivals].max() / r2[k]) if rivals.any() else 1.0
 
 
 def estimate(stats: AimStats, seed: int = 0) -> dict:
@@ -353,13 +424,16 @@ def estimate(stats: AimStats, seed: int = 0) -> dict:
         "interval_ms": None,
         "spread_ms": None,
         "r2": None,
+        "sharpness": None,
         "aiming_s": round(stats.aiming_s, 1),
         "bursts": count,
     }
     if count == 0:
         return result
     frame_ms = 1000 / stats.fps
-    lag, r2 = fit_lag(stats)
+    curve = lag_curve(stats)
+    lag, r2 = best_lag(curve)
+    sharp = sharpness(curve)
     rng = np.random.default_rng(seed)
     lags = [
         fit_lag(stats, np.bincount(rng.integers(0, count, count), minlength=count))[0]
@@ -373,13 +447,25 @@ def estimate(stats: AimStats, seed: int = 0) -> dict:
         confidence = "medium"
     else:
         confidence = "low"
-    return result | {
-        "video_delay_ms": round(lag * frame_ms, 1),
-        "confidence": confidence,
-        "interval_ms": [round(low, 1), round(high, 1)],
-        "spread_ms": round(half, 1),
-        "r2": round(r2, 4),
-    }
+    weak = [f"R² {r2:.3f} below {MIN_R2}"] if r2 < MIN_R2 else []
+    if sharp < MIN_SHARPNESS:
+        weak.append(f"sharpness {sharp:.2f} below {MIN_SHARPNESS}")
+    reason = {}
+    if weak and confidence in USABLE:
+        confidence = "low"
+        reason = {"reason": "weak fit: " + ", ".join(weak)}
+    return (
+        result
+        | {
+            "video_delay_ms": round(lag * frame_ms, 1),
+            "confidence": confidence,
+            "interval_ms": [round(low, 1), round(high, 1)],
+            "spread_ms": round(half, 1),
+            "r2": round(r2, 4),
+            "sharpness": round(sharp, 3),
+        }
+        | reason
+    )
 
 
 @dataclass
@@ -517,52 +603,118 @@ def event_estimate(found: Presses, fps: float, seed: int = 0) -> dict:
     }
 
 
-USABLE = ("high", "medium")
-"""Confidences whose estimate is used."""
+def agree(a: dict, b: dict) -> bool:
+    """Whether two estimates' intervals overlap (``video_delay_ms`` and
+    ``spread_ms``, the interval's half width)."""
+    return (
+        abs(a["video_delay_ms"] - b["video_delay_ms"])
+        <= a["spread_ms"] + b["spread_ms"]
+    )
 
 
-def combine(aiming: dict, events: dict, frame_ms: float) -> dict:
-    """One estimate from the aiming and event ones (see step 6)."""
+def describe(estimate: dict) -> str:
+    """``"159 ms ±23"``, with the confidence when it is not used."""
+    if estimate.get("video_delay_ms") is None:
+        return "none"
+    text = f"{estimate['video_delay_ms']:.0f} ms ±{estimate['spread_ms']:.0f}"
+    confidence = estimate.get("confidence")
+    return (
+        text if confidence in USABLE or confidence is None else f"{text} {confidence}"
+    )
+
+
+def combine(
+    aiming: dict, events: dict, frame_ms: float, setup: dict | None = None
+) -> dict:
+    """One estimate from the aiming and event ones (see step 6), checked
+    against ``setup``, the delay of the era's other sessions, when given
+    (step 7)."""
     usable = [e for e in (aiming, events) if e["confidence"] in USABLE]
-    none = {
-        "video_delay_ms": None,
-        "interval_ms": None,
-        "spread_ms": None,
-        "confidence": "none",
-        "from": [],
-    }
     if not usable:
-        return none
+        return {
+            "video_delay_ms": None,
+            "interval_ms": None,
+            "spread_ms": None,
+            "confidence": "none",
+            "from": [],
+        }
     names = {id(aiming): "aiming", id(events): "events"}
-    if len(usable) == 2:
-        a, b = usable
-        agree = (
-            abs(a["video_delay_ms"] - b["video_delay_ms"])
-            <= a["spread_ms"] + b["spread_ms"]
+    others = setup and (
+        f"the other {setup['era']} sessions ({describe(setup)})"
+        if setup.get("era")
+        else f"the setup ({describe(setup)})"
+    )
+    # Each outcome: the estimate taken, where from, and what capped it
+    capped, note = None, None
+    if len(usable) == 2 and agree(aiming, events):
+        weights = [1 / e["spread_ms"] ** 2 for e in usable]
+        delay = sum(w * e["video_delay_ms"] for w, e in zip(weights, usable)) / sum(
+            weights
         )
-        if agree:
-            weights = [1 / e["spread_ms"] ** 2 for e in usable]
-            delay = sum(w * e["video_delay_ms"] for w, e in zip(weights, usable)) / sum(
-                weights
+        half = 1 / np.sqrt(sum(weights))
+        chosen = {"from": ["aiming", "events"]}
+    elif len(usable) == 2:
+        both = f"aiming {describe(aiming)} and events {describe(events)} disagree"
+        backed = [e for e in usable if setup and agree(e, setup)]
+        best = (
+            backed[0] if len(backed) == 1 else min(usable, key=lambda e: e["spread_ms"])
+        )
+        delay, half = best["video_delay_ms"], best["spread_ms"]
+        chosen = {"from": [names[id(best)]], "disagree": True}
+        if len(backed) == 1:
+            capped, note = (
+                "medium",
+                f"{both}: took {names[id(best)]}, which agrees with {others}",
             )
-            half = 1 / np.sqrt(sum(weights))
-            chosen = {"from": ["aiming", "events"]}
+        elif setup and not backed:
+            capped = "low"
+            note = f"{both}, and neither agrees with {others}: setup delay used"
         else:
-            best = min(usable, key=lambda e: e["spread_ms"])
-            delay, half = best["video_delay_ms"], best["spread_ms"]
-            chosen = {"from": [names[id(best)]], "disagree": True}
+            capped, note = "lower", f"{both}: took {names[id(best)]}, the narrower"
     else:
         delay, half = usable[0]["video_delay_ms"], usable[0]["spread_ms"]
         chosen = {"from": [names[id(usable[0])]]}
-    confidence = (
-        "high" if half <= frame_ms else "medium" if half <= 2 * frame_ms else "low"
-    )
-    return chosen | {
+    result = chosen | {
         "video_delay_ms": round(delay, 1),
         "interval_ms": [round(delay - half, 1), round(delay + half, 1)],
         "spread_ms": round(float(half), 1),
-        "confidence": confidence,
     }
+    if setup and note is None and not agree(result, setup):
+        # The session's own estimate against its era: it stands if the other
+        # method backs it, else it is the outlier
+        used = chosen["from"]
+        other = "events" if used == ["aiming"] else "aiming"
+        alternative = {"aiming": aiming, "events": events}[other]
+        if len(used) == 2:
+            capped, note = (
+                "medium",
+                f"differs from {others}, but aiming and events agree",
+            )
+        elif (
+            alternative.get("video_delay_ms") is not None
+            and agree(alternative, result)
+            and not agree(alternative, setup)
+        ):
+            capped = "medium"
+            note = (
+                f"differs from {others}, but {other} ({describe(alternative)}) agrees"
+            )
+        else:
+            capped = "low"
+            note = (
+                f"{used[0]} {describe(result)} disagrees with {others}, and {other} "
+                f"({describe(alternative)}) does not back it: setup delay used"
+            )
+    confidence = (
+        "high" if half <= frame_ms else "medium" if half <= 2 * frame_ms else "low"
+    )
+    if capped == "lower":
+        confidence = LOWER[confidence]
+    elif capped == "medium" and confidence == "high":
+        confidence = "medium"
+    elif capped == "low":
+        confidence = "low"
+    return result | {"confidence": confidence} | ({"reason": note} if note else {})
 
 
 def session_estimates(path: str | Path, max_frames: int | None = None) -> dict:
@@ -596,6 +748,7 @@ def session_estimates(path: str | Path, max_frames: int | None = None) -> dict:
         "era": era(Path(path)),
         "aiming": aiming,
         "events": events,
+        "fps": fps,
         "method": METHOD_VERSION,
     }
 
@@ -694,15 +847,39 @@ def update_calibration(
 ) -> dict[str, dict]:
     """The calibration file's entries with new computed ones: entries set by
     hand stay (the computed result goes under ``computed``) unless
-    ``replace_manual``, and every session without a delay of its own falls
-    back to its setup era's."""
-    cache = {name: dict(entry) for name, entry in cache.items()}
+    ``replace_manual``; every own estimate of the current method is combined
+    afresh and checked against its era's other sessions (step 7), and every
+    session without a delay of its own falls back to its setup era's."""
+    cache = copy.deepcopy(cache)
     for name, entry in computed.items():
         known = cache.get(name, {})
         if known.get("source") == "manual" and not replace_manual:
             cache[name] = known | {"computed": entry, "era": entry["era"]}
         else:
             cache[name] = dict(entry)
+    own = {}
+    for name, entry in cache.items():
+        mine = entry.get("computed", {}) if entry.get("source") == "manual" else entry
+        if mine.get("method") == METHOD_VERSION:
+            own[name] = mine
+    # Each session's own combination first, so that every check (and every
+    # later run) sees the same pool...
+    for mine in own.values():
+        set_combined(mine, combine(mine["aiming"], mine["events"], 1000 / mine["fps"]))
+    # ... then each checked against the era of all the others
+    checked = {
+        name: combine(
+            mine["aiming"],
+            mine["events"],
+            1000 / mine["fps"],
+            setup_delays({n: e for n, e in cache.items() if n != name}).get(
+                mine["era"]
+            ),
+        )
+        for name, mine in own.items()
+    }
+    for name, combined in checked.items():
+        set_combined(own[name], combined)
     for entry in cache.values():
         if entry.get("source") in (None, "setup"):
             entry.pop("setup", None)
@@ -715,8 +892,29 @@ def update_calibration(
     return cache
 
 
+COMBINED = (
+    "from",
+    "disagree",
+    "reason",
+    "video_delay_ms",
+    "interval_ms",
+    "spread_ms",
+    "confidence",
+)
+"""Keys of an entry that :func:`combine` writes."""
+
+
+def set_combined(entry: dict, combined: dict) -> None:
+    """Replace an entry's combination (and its ``source``) with ``combined``."""
+    for key in COMBINED:
+        entry.pop(key, None)
+    entry |= combined
+    entry["source"] = "session" if combined["confidence"] in USABLE else None
+
+
 def result_line(name: str, entry: dict) -> str:
-    """One line about a session: the applied delay and both own estimates."""
+    """One line about a session: the applied delay, both own estimates and
+    the reason for any doubt."""
     own = entry.get("computed", entry)
 
     def delay(e: dict) -> str:
@@ -726,10 +924,12 @@ def result_line(name: str, entry: dict) -> str:
 
     applied = entry.get("setup", entry).get("video_delay_ms")
     applied = "—" if applied is None else f"{applied:.0f} ms"
+    reasons = [r for r in (own.get("reason"), own.get("aiming", {}).get("reason")) if r]
     return (
         f"{name}  {applied:>7} ({entry.get('source') or 'unknown'})  "
         f"aiming {delay(own.get('aiming', {}))} ({own.get('aiming', {}).get('aiming_s')} s)  "
         f"events {delay(own.get('events', {}))} ({own.get('events', {}).get('events')} presses)"
+        + "".join(f"; {r}" for r in reasons)
     )
 
 

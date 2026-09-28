@@ -510,7 +510,19 @@ Both estimates, their combination and each session's source go to
 order: set by hand (`manual`, from the studio's Inkspector; the calibrator
 never replaces it unless run with `--replace-manual`), its own estimate when
 confident (`session`), else the pooled delay of sessions recorded with the same
-setup (`setup`, with a wider interval). `load_session` applies it unless
+setup (`setup`, with a wider interval). A narrow interval is not enough: an
+aiming fit explaining less than 1.5% of the motion's variance (those the
+presses confirm explain 2.2 to 7.6%), or whose best lag has a rival with 40%
+of its R² elsewhere on the lag curve, counts as low. Each session's estimate
+is then compared with the delay of the other sessions of its setup; when
+their intervals do not overlap, it stands only if its other method backs it
+(2026-09-25_11-26-22's 410 ms, found by aiming and presses alike, against
+232 ms for the other arrival-stamp sessions), else the session takes the
+setup's delay, and when aiming and presses disagree, the one the setup
+agrees with wins. The entry's `reason` says what happened. This came from
+2026-09-27_13-27-42: aiming put it at 159 ms ±23, rated high, while the other
+capture-stamp sessions lie at 111 to 129 ms and its presses could not tell
+(±404 ms); it is 120 ms by eye, set by hand. `load_session` applies it unless
 `video_delay_ms` is given; the rule lives in the `gameplay-data` crate, shared
 with the Inkspector. 2026-09-25_14-05-24 has no confident estimate of its own
 (both of its estimates, 210 and 187 ms, are low confidence) and its setup's

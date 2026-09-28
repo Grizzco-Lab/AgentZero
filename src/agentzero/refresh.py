@@ -15,7 +15,9 @@ and ``--dry-run`` prints what a run would do without touching a file.
    instead; the Dataset folder is never written to.
 1. **Calibration.** Each new session's ``video_delay_ms``
    (:mod:`agentzero.data.calibrate`) goes to ``calibration.json``. Delays
-   set by hand (``source: manual``) are never replaced. A session that ends
+   set by hand (``source: manual``) are never replaced. Every session's own
+   estimate is checked against the other sessions of its setup (step 7
+   there), so a new session can change an older one's. A session that ends
    without a usable delay is reported: set it in the studio's Inkspector.
 2. **Masks.** Each new segment's frames where the game ignores the
    controller (:mod:`agentzero.data.controllable`, the HUD-corner

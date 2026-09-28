@@ -9,10 +9,11 @@
         426.1
       ],
       "r2": 0.0761,
+      "sharpness": 0.959,
       "spread_ms": 14.3,
       "video_delay_ms": 410.2
     },
-    "confidence": "high",
+    "confidence": "medium",
     "era": "arrival stamps",
     "events": {
       "confidence": "low",
@@ -27,6 +28,7 @@
       "spread_ms": 68.4,
       "video_delay_ms": 410.0
     },
+    "fps": 30.0,
     "from": [
       "aiming"
     ],
@@ -34,7 +36,8 @@
       395.9,
       424.5
     ],
-    "method": 5,
+    "method": 6,
+    "reason": "differs from the other arrival stamps sessions (232 ms \u00b156), but events (410 ms \u00b168 low) agrees",
     "source": "session",
     "spread_ms": 14.3,
     "video_delay_ms": 410.2
@@ -49,6 +52,7 @@
         776.3
       ],
       "r2": 0.0263,
+      "sharpness": 0.535,
       "spread_ms": 422.6,
       "video_delay_ms": 290.9
     },
@@ -67,6 +71,7 @@
       "spread_ms": 26.4,
       "video_delay_ms": 244.8
     },
+    "fps": 30.0,
     "from": [
       "events"
     ],
@@ -74,7 +79,7 @@
       218.4,
       271.2
     ],
-    "method": 5,
+    "method": 6,
     "source": "session",
     "spread_ms": 26.4,
     "video_delay_ms": 244.8
@@ -89,6 +94,7 @@
         291.8
       ],
       "r2": 0.0596,
+      "sharpness": 0.671,
       "spread_ms": 15.1,
       "video_delay_ms": 275.7
     },
@@ -107,6 +113,7 @@
       "spread_ms": 148.7,
       "video_delay_ms": 244.1
     },
+    "fps": 30.0,
     "from": [
       "aiming"
     ],
@@ -114,7 +121,7 @@
       260.6,
       290.8
     ],
-    "method": 5,
+    "method": 6,
     "source": "session",
     "spread_ms": 15.1,
     "video_delay_ms": 275.7
@@ -129,6 +136,7 @@
         229.3
       ],
       "r2": 0.0225,
+      "sharpness": 0.698,
       "spread_ms": 22.8,
       "video_delay_ms": 199.5
     },
@@ -147,6 +155,7 @@
       "spread_ms": 20.9,
       "video_delay_ms": 207.0
     },
+    "fps": 30.0,
     "from": [
       "aiming",
       "events"
@@ -155,7 +164,7 @@
       188.2,
       219.0
     ],
-    "method": 5,
+    "method": 6,
     "source": "session",
     "spread_ms": 15.4,
     "video_delay_ms": 203.6
@@ -170,6 +179,7 @@
         899.8
       ],
       "r2": 0.0419,
+      "sharpness": 0.182,
       "spread_ms": 415.7,
       "video_delay_ms": 780.9
     },
@@ -188,6 +198,7 @@
       "spread_ms": 20.6,
       "video_delay_ms": 205.0
     },
+    "fps": 30.0,
     "from": [
       "events"
     ],
@@ -195,7 +206,7 @@
       184.4,
       225.6
     ],
-    "method": 5,
+    "method": 6,
     "source": "session",
     "spread_ms": 20.6,
     "video_delay_ms": 205.0
@@ -211,6 +222,7 @@
           383.2
         ],
         "r2": 0.0344,
+        "sharpness": 0.274,
         "spread_ms": 274.9,
         "video_delay_ms": 209.9
       },
@@ -229,26 +241,13 @@
         "spread_ms": 259.1,
         "video_delay_ms": 186.6
       },
+      "fps": 30.0,
       "from": [],
-      "method": 5,
-      "setup": {
-        "era": "arrival stamps",
-        "interval_ms": [
-          145.0,
-          422.9
-        ],
-        "sessions": [
-          "2026-09-25_11-26-22",
-          "2026-09-25_11-52-07",
-          "2026-09-25_11-55-36",
-          "2026-09-25_13-06-16",
-          "2026-09-25_13-47-35"
-        ],
-        "spread_ms": 139.0,
-        "video_delay_ms": 284.0
-      },
-      "source": "setup",
-      "spread_ms": null
+      "interval_ms": null,
+      "method": 6,
+      "source": null,
+      "spread_ms": null,
+      "video_delay_ms": null
     },
     "era": "arrival stamps",
     "source": "manual",
@@ -260,12 +259,13 @@
       "bursts": 19,
       "confidence": "low",
       "interval_ms": [
-        -87.7,
-        638.3
+        -87.5,
+        657.6
       ],
-      "r2": 0.0413,
-      "spread_ms": 363.0,
-      "video_delay_ms": -82.5
+      "r2": 0.0318,
+      "sharpness": 0.196,
+      "spread_ms": 372.6,
+      "video_delay_ms": -80.1
     },
     "confidence": "none",
     "era": "capture stamps",
@@ -279,13 +279,15 @@
       "spread_ms": null,
       "video_delay_ms": null
     },
+    "fps": 30.0,
     "from": [],
-    "method": 5,
+    "interval_ms": null,
+    "method": 6,
     "setup": {
       "era": "capture stamps",
       "interval_ms": [
-        103.8,
-        137.6
+        105.4,
+        129.8
       ],
       "sessions": [
         "2026-09-27_13-02-36",
@@ -305,11 +307,12 @@
         "2026-09-27_15-09-34",
         "2026-09-27_15-20-03"
       ],
-      "spread_ms": 16.9,
-      "video_delay_ms": 120.7
+      "spread_ms": 12.2,
+      "video_delay_ms": 117.6
     },
     "source": "setup",
-    "spread_ms": null
+    "spread_ms": null,
+    "video_delay_ms": null
   },
   "2026-09-27_13-01-40": {
     "aiming": {
@@ -317,12 +320,13 @@
       "bursts": 15,
       "confidence": "low",
       "interval_ms": [
-        33.0,
-        660.1
+        -120.7,
+        335.5
       ],
-      "r2": 0.0366,
-      "spread_ms": 313.6,
-      "video_delay_ms": 364.4
+      "r2": 0.031,
+      "sharpness": 0.004,
+      "spread_ms": 228.1,
+      "video_delay_ms": 31.1
     },
     "confidence": "none",
     "era": "capture stamps",
@@ -336,13 +340,15 @@
       "spread_ms": null,
       "video_delay_ms": null
     },
+    "fps": 30.0,
     "from": [],
-    "method": 5,
+    "interval_ms": null,
+    "method": 6,
     "setup": {
       "era": "capture stamps",
       "interval_ms": [
-        103.8,
-        137.6
+        105.4,
+        129.8
       ],
       "sessions": [
         "2026-09-27_13-02-36",
@@ -362,11 +368,12 @@
         "2026-09-27_15-09-34",
         "2026-09-27_15-20-03"
       ],
-      "spread_ms": 16.9,
-      "video_delay_ms": 120.7
+      "spread_ms": 12.2,
+      "video_delay_ms": 117.6
     },
     "source": "setup",
-    "spread_ms": null
+    "spread_ms": null,
+    "video_delay_ms": null
   },
   "2026-09-27_13-02-36": {
     "aiming": {
@@ -374,39 +381,41 @@
       "bursts": 32,
       "confidence": "low",
       "interval_ms": [
-        -41.2,
-        841.4
+        -144.3,
+        912.9
       ],
-      "r2": 0.0215,
-      "spread_ms": 441.3,
-      "video_delay_ms": 29.3
+      "r2": 0.0186,
+      "sharpness": 0.514,
+      "spread_ms": 528.6,
+      "video_delay_ms": 110.6
     },
     "confidence": "high",
     "era": "capture stamps",
     "events": {
       "confidence": "high",
-      "events": 19,
+      "events": 18,
       "interval_ms": [
-        84.4,
-        125.4
+        81.7,
+        125.0
       ],
       "offset_ms": 33.0,
       "presses": 35,
-      "snr": 14.1,
-      "spread_ms": 20.5,
-      "video_delay_ms": 104.9
+      "snr": 15.1,
+      "spread_ms": 21.6,
+      "video_delay_ms": 103.4
     },
+    "fps": 30.0,
     "from": [
       "events"
     ],
     "interval_ms": [
-      84.4,
-      125.4
+      81.8,
+      125.0
     ],
-    "method": 5,
+    "method": 6,
     "source": "session",
-    "spread_ms": 20.5,
-    "video_delay_ms": 104.9
+    "spread_ms": 21.6,
+    "video_delay_ms": 103.4
   },
   "2026-09-27_13-03-41": {
     "aiming": {
@@ -414,12 +423,13 @@
       "bursts": 51,
       "confidence": "low",
       "interval_ms": [
-        -75.8,
-        656.5
+        -63.7,
+        636.6
       ],
-      "r2": 0.0469,
-      "spread_ms": 366.1,
-      "video_delay_ms": 603.9
+      "r2": 0.0488,
+      "sharpness": 0.214,
+      "spread_ms": 350.2,
+      "video_delay_ms": 617.9
     },
     "confidence": "none",
     "era": "capture stamps",
@@ -433,13 +443,15 @@
       "spread_ms": null,
       "video_delay_ms": null
     },
+    "fps": 30.0,
     "from": [],
-    "method": 5,
+    "interval_ms": null,
+    "method": 6,
     "setup": {
       "era": "capture stamps",
       "interval_ms": [
-        103.8,
-        137.6
+        105.4,
+        129.8
       ],
       "sessions": [
         "2026-09-27_13-02-36",
@@ -459,11 +471,12 @@
         "2026-09-27_15-09-34",
         "2026-09-27_15-20-03"
       ],
-      "spread_ms": 16.9,
-      "video_delay_ms": 120.7
+      "spread_ms": 12.2,
+      "video_delay_ms": 117.6
     },
     "source": "setup",
-    "spread_ms": null
+    "spread_ms": null,
+    "video_delay_ms": null
   },
   "2026-09-27_13-04-29": {
     "aiming": {
@@ -471,12 +484,13 @@
       "bursts": 44,
       "confidence": "low",
       "interval_ms": [
-        -112.6,
-        131.4
+        -166.7,
+        144.1
       ],
-      "r2": 0.1507,
-      "spread_ms": 122.0,
-      "video_delay_ms": 105.7
+      "r2": 0.1183,
+      "sharpness": 0.451,
+      "spread_ms": 155.4,
+      "video_delay_ms": 106.0
     },
     "confidence": "none",
     "era": "capture stamps",
@@ -490,13 +504,15 @@
       "spread_ms": null,
       "video_delay_ms": null
     },
+    "fps": 30.0,
     "from": [],
-    "method": 5,
+    "interval_ms": null,
+    "method": 6,
     "setup": {
       "era": "capture stamps",
       "interval_ms": [
-        103.8,
-        137.6
+        105.4,
+        129.8
       ],
       "sessions": [
         "2026-09-27_13-02-36",
@@ -516,11 +532,12 @@
         "2026-09-27_15-09-34",
         "2026-09-27_15-20-03"
       ],
-      "spread_ms": 16.9,
-      "video_delay_ms": 120.7
+      "spread_ms": 12.2,
+      "video_delay_ms": 117.6
     },
     "source": "setup",
-    "spread_ms": null
+    "spread_ms": null,
+    "video_delay_ms": null
   },
   "2026-09-27_13-05-19": {
     "aiming": {
@@ -528,12 +545,13 @@
       "bursts": 35,
       "confidence": "low",
       "interval_ms": [
-        -33.1,
-        322.3
+        -36.8,
+        690.1
       ],
-      "r2": 0.0662,
-      "spread_ms": 177.7,
-      "video_delay_ms": 106.5
+      "r2": 0.0431,
+      "sharpness": 0.042,
+      "spread_ms": 363.4,
+      "video_delay_ms": 109.3
     },
     "confidence": "none",
     "era": "capture stamps",
@@ -547,13 +565,15 @@
       "spread_ms": null,
       "video_delay_ms": null
     },
+    "fps": 30.0,
     "from": [],
-    "method": 5,
+    "interval_ms": null,
+    "method": 6,
     "setup": {
       "era": "capture stamps",
       "interval_ms": [
-        103.8,
-        137.6
+        105.4,
+        129.8
       ],
       "sessions": [
         "2026-09-27_13-02-36",
@@ -573,11 +593,12 @@
         "2026-09-27_15-09-34",
         "2026-09-27_15-20-03"
       ],
-      "spread_ms": 16.9,
-      "video_delay_ms": 120.7
+      "spread_ms": 12.2,
+      "video_delay_ms": 117.6
     },
     "source": "setup",
-    "spread_ms": null
+    "spread_ms": null,
+    "video_delay_ms": null
   },
   "2026-09-27_13-06-07": {
     "aiming": {
@@ -585,12 +606,13 @@
       "bursts": 19,
       "confidence": "low",
       "interval_ms": [
-        131.5,
+        135.1,
         1000.0
       ],
-      "r2": 0.0418,
-      "spread_ms": 434.3,
-      "video_delay_ms": 1000.0
+      "r2": 0.0635,
+      "sharpness": 0.004,
+      "spread_ms": 432.5,
+      "video_delay_ms": 141.2
     },
     "confidence": "high",
     "era": "capture stamps",
@@ -598,26 +620,27 @@
       "confidence": "high",
       "events": 5,
       "interval_ms": [
-        93.5,
-        141.9
+        93.0,
+        134.9
       ],
       "offset_ms": 33.0,
       "presses": 9,
-      "snr": 6.3,
-      "spread_ms": 24.2,
-      "video_delay_ms": 117.7
+      "snr": 7.6,
+      "spread_ms": 20.9,
+      "video_delay_ms": 114.0
     },
+    "fps": 30.0,
     "from": [
       "events"
     ],
     "interval_ms": [
-      93.5,
-      141.9
+      93.1,
+      134.9
     ],
-    "method": 5,
+    "method": 6,
     "source": "session",
-    "spread_ms": 24.2,
-    "video_delay_ms": 117.7
+    "spread_ms": 20.9,
+    "video_delay_ms": 114.0
   },
   "2026-09-27_13-07-18": {
     "aiming": {
@@ -625,12 +648,13 @@
       "bursts": 25,
       "confidence": "low",
       "interval_ms": [
-        23.6,
-        874.1
+        -129.2,
+        969.1
       ],
-      "r2": 0.0398,
-      "spread_ms": 425.3,
-      "video_delay_ms": 166.6
+      "r2": 0.0333,
+      "sharpness": 0.147,
+      "spread_ms": 549.1,
+      "video_delay_ms": 165.9
     },
     "confidence": "none",
     "era": "capture stamps",
@@ -638,22 +662,24 @@
       "confidence": "low",
       "events": 3,
       "interval_ms": [
-        98.6,
-        142.7
+        93.3,
+        138.5
       ],
       "offset_ms": 33.0,
       "presses": 27,
-      "snr": 7.8,
-      "spread_ms": 22.1,
-      "video_delay_ms": 120.7
+      "snr": 6.5,
+      "spread_ms": 22.6,
+      "video_delay_ms": 115.9
     },
+    "fps": 30.0,
     "from": [],
-    "method": 5,
+    "interval_ms": null,
+    "method": 6,
     "setup": {
       "era": "capture stamps",
       "interval_ms": [
-        103.8,
-        137.6
+        105.4,
+        129.8
       ],
       "sessions": [
         "2026-09-27_13-02-36",
@@ -673,11 +699,12 @@
         "2026-09-27_15-09-34",
         "2026-09-27_15-20-03"
       ],
-      "spread_ms": 16.9,
-      "video_delay_ms": 120.7
+      "spread_ms": 12.2,
+      "video_delay_ms": 117.6
     },
     "source": "setup",
-    "spread_ms": null
+    "spread_ms": null,
+    "video_delay_ms": null
   },
   "2026-09-27_13-08-17": {
     "aiming": {
@@ -685,12 +712,13 @@
       "bursts": 22,
       "confidence": "low",
       "interval_ms": [
-        -39.7,
-        969.5
+        24.9,
+        977.1
       ],
-      "r2": 0.0359,
-      "spread_ms": 504.6,
-      "video_delay_ms": 8.8
+      "r2": 0.0452,
+      "sharpness": 0.324,
+      "spread_ms": 476.1,
+      "video_delay_ms": 46.0
     },
     "confidence": "none",
     "era": "capture stamps",
@@ -698,22 +726,24 @@
       "confidence": "low",
       "events": 6,
       "interval_ms": [
-        235.1,
-        548.9
+        117.7,
+        624.3
       ],
       "offset_ms": 33.0,
       "presses": 17,
-      "snr": 13.1,
-      "spread_ms": 156.9,
-      "video_delay_ms": 392.0
+      "snr": 22.7,
+      "spread_ms": 253.3,
+      "video_delay_ms": 371.0
     },
+    "fps": 30.0,
     "from": [],
-    "method": 5,
+    "interval_ms": null,
+    "method": 6,
     "setup": {
       "era": "capture stamps",
       "interval_ms": [
-        103.8,
-        137.6
+        105.4,
+        129.8
       ],
       "sessions": [
         "2026-09-27_13-02-36",
@@ -733,11 +763,12 @@
         "2026-09-27_15-09-34",
         "2026-09-27_15-20-03"
       ],
-      "spread_ms": 16.9,
-      "video_delay_ms": 120.7
+      "spread_ms": 12.2,
+      "video_delay_ms": 117.6
     },
     "source": "setup",
-    "spread_ms": null
+    "spread_ms": null,
+    "video_delay_ms": null
   },
   "2026-09-27_13-08-58": {
     "aiming": {
@@ -745,12 +776,13 @@
       "bursts": 30,
       "confidence": "low",
       "interval_ms": [
-        -100.8,
-        178.1
+        -60.5,
+        181.2
       ],
-      "r2": 0.0756,
-      "spread_ms": 139.4,
-      "video_delay_ms": 167.2
+      "r2": 0.0972,
+      "sharpness": 0.272,
+      "spread_ms": 120.8,
+      "video_delay_ms": 166.3
     },
     "confidence": "high",
     "era": "capture stamps",
@@ -758,26 +790,27 @@
       "confidence": "high",
       "events": 14,
       "interval_ms": [
-        100.4,
-        144.6
+        99.0,
+        143.7
       ],
       "offset_ms": 33.0,
       "presses": 14,
-      "snr": 10.6,
-      "spread_ms": 22.1,
-      "video_delay_ms": 122.5
+      "snr": 9.8,
+      "spread_ms": 22.3,
+      "video_delay_ms": 121.4
     },
+    "fps": 30.0,
     "from": [
       "events"
     ],
     "interval_ms": [
-      100.4,
-      144.6
+      99.1,
+      143.7
     ],
-    "method": 5,
+    "method": 6,
     "source": "session",
-    "spread_ms": 22.1,
-    "video_delay_ms": 122.5
+    "spread_ms": 22.3,
+    "video_delay_ms": 121.4
   },
   "2026-09-27_13-10-05": {
     "aiming": {
@@ -785,12 +818,13 @@
       "bursts": 9,
       "confidence": "low",
       "interval_ms": [
-        26.9,
-        598.9
+        198.1,
+        605.8
       ],
-      "r2": 0.0605,
-      "spread_ms": 286.0,
-      "video_delay_ms": 279.1
+      "r2": 0.0653,
+      "sharpness": 0.236,
+      "spread_ms": 203.8,
+      "video_delay_ms": 283.0
     },
     "confidence": "none",
     "era": "capture stamps",
@@ -804,13 +838,15 @@
       "spread_ms": null,
       "video_delay_ms": null
     },
+    "fps": 30.0,
     "from": [],
-    "method": 5,
+    "interval_ms": null,
+    "method": 6,
     "setup": {
       "era": "capture stamps",
       "interval_ms": [
-        103.8,
-        137.6
+        105.4,
+        129.8
       ],
       "sessions": [
         "2026-09-27_13-02-36",
@@ -830,11 +866,12 @@
         "2026-09-27_15-09-34",
         "2026-09-27_15-20-03"
       ],
-      "spread_ms": 16.9,
-      "video_delay_ms": 120.7
+      "spread_ms": 12.2,
+      "video_delay_ms": 117.6
     },
     "source": "setup",
-    "spread_ms": null
+    "spread_ms": null,
+    "video_delay_ms": null
   },
   "2026-09-27_13-10-35": {
     "aiming": {
@@ -842,12 +879,13 @@
       "bursts": 10,
       "confidence": "low",
       "interval_ms": [
-        -106.1,
-        981.3
+        -101.2,
+        1000.0
       ],
-      "r2": 0.0498,
-      "spread_ms": 543.7,
-      "video_delay_ms": 512.8
+      "r2": 0.0569,
+      "sharpness": 0.128,
+      "spread_ms": 550.6,
+      "video_delay_ms": 534.8
     },
     "confidence": "none",
     "era": "capture stamps",
@@ -861,13 +899,15 @@
       "spread_ms": null,
       "video_delay_ms": null
     },
+    "fps": 30.0,
     "from": [],
-    "method": 5,
+    "interval_ms": null,
+    "method": 6,
     "setup": {
       "era": "capture stamps",
       "interval_ms": [
-        103.8,
-        137.6
+        105.4,
+        129.8
       ],
       "sessions": [
         "2026-09-27_13-02-36",
@@ -887,11 +927,12 @@
         "2026-09-27_15-09-34",
         "2026-09-27_15-20-03"
       ],
-      "spread_ms": 16.9,
-      "video_delay_ms": 120.7
+      "spread_ms": 12.2,
+      "video_delay_ms": 117.6
     },
     "source": "setup",
-    "spread_ms": null
+    "spread_ms": null,
+    "video_delay_ms": null
   },
   "2026-09-27_13-11-08": {
     "aiming": {
@@ -899,12 +940,13 @@
       "bursts": 9,
       "confidence": "low",
       "interval_ms": [
-        -69.2,
-        975.8
+        -130.3,
+        976.7
       ],
-      "r2": 0.0513,
-      "spread_ms": 522.5,
-      "video_delay_ms": 539.3
+      "r2": 0.0509,
+      "sharpness": 0.29,
+      "spread_ms": 553.5,
+      "video_delay_ms": 539.0
     },
     "confidence": "none",
     "era": "capture stamps",
@@ -918,13 +960,15 @@
       "spread_ms": null,
       "video_delay_ms": null
     },
+    "fps": 30.0,
     "from": [],
-    "method": 5,
+    "interval_ms": null,
+    "method": 6,
     "setup": {
       "era": "capture stamps",
       "interval_ms": [
-        103.8,
-        137.6
+        105.4,
+        129.8
       ],
       "sessions": [
         "2026-09-27_13-02-36",
@@ -944,11 +988,12 @@
         "2026-09-27_15-09-34",
         "2026-09-27_15-20-03"
       ],
-      "spread_ms": 16.9,
-      "video_delay_ms": 120.7
+      "spread_ms": 12.2,
+      "video_delay_ms": 117.6
     },
     "source": "setup",
-    "spread_ms": null
+    "spread_ms": null,
+    "video_delay_ms": null
   },
   "2026-09-27_13-11-52": {
     "aiming": {
@@ -956,11 +1001,12 @@
       "bursts": 14,
       "confidence": "low",
       "interval_ms": [
-        189.6,
+        166.7,
         1000.0
       ],
-      "r2": 0.0607,
-      "spread_ms": 405.2,
+      "r2": 0.0548,
+      "sharpness": 0.325,
+      "spread_ms": 416.7,
       "video_delay_ms": 1000.0
     },
     "confidence": "none",
@@ -975,13 +1021,15 @@
       "spread_ms": null,
       "video_delay_ms": null
     },
+    "fps": 30.0,
     "from": [],
-    "method": 5,
+    "interval_ms": null,
+    "method": 6,
     "setup": {
       "era": "capture stamps",
       "interval_ms": [
-        103.8,
-        137.6
+        105.4,
+        129.8
       ],
       "sessions": [
         "2026-09-27_13-02-36",
@@ -1001,11 +1049,12 @@
         "2026-09-27_15-09-34",
         "2026-09-27_15-20-03"
       ],
-      "spread_ms": 16.9,
-      "video_delay_ms": 120.7
+      "spread_ms": 12.2,
+      "video_delay_ms": 117.6
     },
     "source": "setup",
-    "spread_ms": null
+    "spread_ms": null,
+    "video_delay_ms": null
   },
   "2026-09-27_13-20-24": {
     "aiming": {
@@ -1013,40 +1062,42 @@
       "bursts": 294,
       "confidence": "high",
       "interval_ms": [
-        103.3,
-        153.4
+        104.6,
+        138.4
       ],
-      "r2": 0.0366,
-      "spread_ms": 25.0,
-      "video_delay_ms": 125.4
+      "r2": 0.0391,
+      "sharpness": 0.924,
+      "spread_ms": 16.9,
+      "video_delay_ms": 117.0
     },
     "confidence": "high",
     "era": "capture stamps",
     "events": {
       "confidence": "high",
-      "events": 51,
+      "events": 50,
       "interval_ms": [
-        81.8,
-        130.4
+        78.5,
+        127.1
       ],
       "offset_ms": 33.0,
       "presses": 133,
-      "snr": 9.6,
+      "snr": 8.8,
       "spread_ms": 24.3,
-      "video_delay_ms": 106.1
+      "video_delay_ms": 102.8
     },
+    "fps": 30.0,
     "from": [
       "aiming",
       "events"
     ],
     "interval_ms": [
-      98.1,
-      132.9
+      98.5,
+      126.2
     ],
-    "method": 5,
+    "method": 6,
     "source": "session",
-    "spread_ms": 17.4,
-    "video_delay_ms": 115.5
+    "spread_ms": 13.9,
+    "video_delay_ms": 112.4
   },
   "2026-09-27_13-27-42": {
     "computed": {
@@ -1055,39 +1106,42 @@
         "bursts": 318,
         "confidence": "high",
         "interval_ms": [
-          139.3,
-          184.4
+          137.2,
+          169.8
         ],
-        "r2": 0.0745,
-        "spread_ms": 22.6,
-        "video_delay_ms": 158.6
+        "r2": 0.0752,
+        "sharpness": 0.956,
+        "spread_ms": 16.3,
+        "video_delay_ms": 152.8
       },
-      "confidence": "high",
+      "confidence": "low",
       "era": "capture stamps",
       "events": {
         "confidence": "low",
-        "events": 34,
+        "events": 36,
         "interval_ms": [
-          -284.5,
-          524.0
+          -292.6,
+          522.8
         ],
         "offset_ms": 33.0,
         "presses": 78,
-        "snr": 5.3,
-        "spread_ms": 404.3,
-        "video_delay_ms": 119.8
+        "snr": 3.9,
+        "spread_ms": 407.7,
+        "video_delay_ms": 115.1
       },
+      "fps": 30.0,
       "from": [
         "aiming"
       ],
       "interval_ms": [
-        136.0,
-        181.2
+        136.5,
+        169.1
       ],
-      "method": 5,
-      "source": "session",
-      "spread_ms": 22.6,
-      "video_delay_ms": 158.6
+      "method": 6,
+      "reason": "aiming 153 ms \u00b116 disagrees with the other capture stamps sessions (118 ms \u00b112), and events (115 ms \u00b1408 low) does not back it: setup delay used",
+      "source": null,
+      "spread_ms": 16.3,
+      "video_delay_ms": 152.8
     },
     "era": "capture stamps",
     "source": "manual",
@@ -1099,12 +1153,13 @@
       "bursts": 300,
       "confidence": "high",
       "interval_ms": [
-        103.4,
-        161.8
+        100.9,
+        151.5
       ],
-      "r2": 0.0534,
-      "spread_ms": 29.2,
-      "video_delay_ms": 133.7
+      "r2": 0.0548,
+      "sharpness": 0.912,
+      "spread_ms": 25.3,
+      "video_delay_ms": 121.7
     },
     "confidence": "high",
     "era": "capture stamps",
@@ -1112,68 +1167,71 @@
       "confidence": "high",
       "events": 40,
       "interval_ms": [
-        84.1,
-        133.7
+        86.5,
+        136.4
       ],
       "offset_ms": 33.0,
       "presses": 123,
-      "snr": 10.8,
-      "spread_ms": 24.8,
-      "video_delay_ms": 108.9
+      "snr": 9.7,
+      "spread_ms": 24.9,
+      "video_delay_ms": 111.4
     },
+    "fps": 30.0,
     "from": [
       "aiming",
       "events"
     ],
     "interval_ms": [
-      100.4,
-      138.2
+      98.7,
+      134.2
     ],
-    "method": 5,
+    "method": 6,
     "source": "session",
-    "spread_ms": 18.9,
-    "video_delay_ms": 119.3
+    "spread_ms": 17.7,
+    "video_delay_ms": 116.5
   },
   "2026-09-27_13-49-29": {
     "aiming": {
       "aiming_s": 213.2,
       "bursts": 317,
-      "confidence": "high",
+      "confidence": "medium",
       "interval_ms": [
-        113.5,
-        167.9
+        102.7,
+        199.3
       ],
-      "r2": 0.0322,
-      "spread_ms": 27.2,
-      "video_delay_ms": 137.0
+      "r2": 0.0246,
+      "sharpness": 0.854,
+      "spread_ms": 48.3,
+      "video_delay_ms": 137.4
     },
     "confidence": "high",
     "era": "capture stamps",
     "events": {
       "confidence": "high",
-      "events": 50,
+      "events": 47,
       "interval_ms": [
         94.4,
-        141.2
+        145.5
       ],
       "offset_ms": 33.0,
       "presses": 155,
-      "snr": 12.4,
-      "spread_ms": 23.4,
-      "video_delay_ms": 117.8
+      "snr": 11.1,
+      "spread_ms": 25.6,
+      "video_delay_ms": 119.9
     },
+    "fps": 30.0,
     "from": [
       "aiming",
       "events"
     ],
     "interval_ms": [
-      108.2,
-      143.7
+      101.1,
+      146.4
     ],
-    "method": 5,
+    "method": 6,
     "source": "session",
-    "spread_ms": 17.7,
-    "video_delay_ms": 126.0
+    "spread_ms": 22.6,
+    "video_delay_ms": 123.7
   },
   "2026-09-27_13-56-52": {
     "aiming": {
@@ -1181,12 +1239,13 @@
       "bursts": 336,
       "confidence": "high",
       "interval_ms": [
-        110.6,
-        163.2
+        106.9,
+        164.7
       ],
-      "r2": 0.0315,
-      "spread_ms": 26.3,
-      "video_delay_ms": 132.8
+      "r2": 0.028,
+      "sharpness": 0.974,
+      "spread_ms": 28.9,
+      "video_delay_ms": 127.0
     },
     "confidence": "high",
     "era": "capture stamps",
@@ -1194,27 +1253,28 @@
       "confidence": "medium",
       "events": 59,
       "interval_ms": [
-        52.4,
-        120.7
+        45.7,
+        114.8
       ],
       "offset_ms": 33.0,
       "presses": 156,
-      "snr": 9.2,
-      "spread_ms": 34.1,
-      "video_delay_ms": 86.5
+      "snr": 9.3,
+      "spread_ms": 34.5,
+      "video_delay_ms": 80.3
     },
+    "fps": 30.0,
     "from": [
       "aiming",
       "events"
     ],
     "interval_ms": [
-      94.7,
-      136.4
+      85.6,
+      129.9
     ],
-    "method": 5,
+    "method": 6,
     "source": "session",
-    "spread_ms": 20.8,
-    "video_delay_ms": 115.5
+    "spread_ms": 22.2,
+    "video_delay_ms": 107.7
   },
   "2026-09-27_14-04-14": {
     "aiming": {
@@ -1222,12 +1282,13 @@
       "bursts": 402,
       "confidence": "medium",
       "interval_ms": [
-        98.3,
-        165.8
+        103.4,
+        172.7
       ],
-      "r2": 0.0315,
-      "spread_ms": 33.7,
-      "video_delay_ms": 117.7
+      "r2": 0.0305,
+      "sharpness": 0.948,
+      "spread_ms": 34.7,
+      "video_delay_ms": 115.7
     },
     "confidence": "high",
     "era": "capture stamps",
@@ -1235,27 +1296,28 @@
       "confidence": "high",
       "events": 61,
       "interval_ms": [
-        88.2,
-        134.0
+        88.0,
+        130.1
       ],
       "offset_ms": 33.0,
       "presses": 153,
-      "snr": 8.4,
-      "spread_ms": 22.9,
-      "video_delay_ms": 111.1
+      "snr": 9.8,
+      "spread_ms": 21.0,
+      "video_delay_ms": 109.0
     },
+    "fps": 30.0,
     "from": [
       "aiming",
       "events"
     ],
     "interval_ms": [
-      94.2,
-      132.1
+      92.8,
+      128.8
     ],
-    "method": 5,
+    "method": 6,
     "source": "session",
-    "spread_ms": 18.9,
-    "video_delay_ms": 113.2
+    "spread_ms": 18.0,
+    "video_delay_ms": 110.8
   },
   "2026-09-27_14-16-51": {
     "aiming": {
@@ -1267,6 +1329,7 @@
         148.1
       ],
       "r2": 0.0539,
+      "sharpness": 0.976,
       "spread_ms": 20.3,
       "video_delay_ms": 127.0
     },
@@ -1285,6 +1348,7 @@
       "spread_ms": 21.2,
       "video_delay_ms": 110.3
     },
+    "fps": 30.0,
     "from": [
       "aiming",
       "events"
@@ -1293,7 +1357,7 @@
       104.3,
       133.7
     ],
-    "method": 5,
+    "method": 6,
     "source": "session",
     "spread_ms": 14.7,
     "video_delay_ms": 119.0
@@ -1308,6 +1372,7 @@
         133.8
       ],
       "r2": 0.0688,
+      "sharpness": 0.967,
       "spread_ms": 13.4,
       "video_delay_ms": 123.7
     },
@@ -1326,6 +1391,7 @@
       "spread_ms": 25.9,
       "video_delay_ms": 105.5
     },
+    "fps": 30.0,
     "from": [
       "aiming",
       "events"
@@ -1334,7 +1400,7 @@
       108.0,
       131.8
     ],
-    "method": 5,
+    "method": 6,
     "source": "session",
     "spread_ms": 11.9,
     "video_delay_ms": 119.9
@@ -1349,6 +1415,7 @@
         190.1
       ],
       "r2": 0.0434,
+      "sharpness": 0.964,
       "spread_ms": 39.5,
       "video_delay_ms": 134.0
     },
@@ -1367,6 +1434,7 @@
       "spread_ms": 23.9,
       "video_delay_ms": 102.9
     },
+    "fps": 30.0,
     "from": [
       "aiming",
       "events"
@@ -1375,7 +1443,7 @@
       90.8,
       131.7
     ],
-    "method": 5,
+    "method": 6,
     "source": "session",
     "spread_ms": 20.4,
     "video_delay_ms": 111.2
@@ -1390,6 +1458,7 @@
         166.4
       ],
       "r2": 0.0374,
+      "sharpness": 0.918,
       "spread_ms": 26.1,
       "video_delay_ms": 139.1
     },
@@ -1408,6 +1477,7 @@
       "spread_ms": 24.3,
       "video_delay_ms": 103.7
     },
+    "fps": 30.0,
     "from": [
       "aiming",
       "events"
@@ -1416,7 +1486,7 @@
       102.4,
       137.9
     ],
-    "method": 5,
+    "method": 6,
     "source": "session",
     "spread_ms": 17.8,
     "video_delay_ms": 120.1
@@ -1431,6 +1501,7 @@
         156.3
       ],
       "r2": 0.0571,
+      "sharpness": 0.97,
       "spread_ms": 21.5,
       "video_delay_ms": 133.9
     },
@@ -1449,6 +1520,7 @@
       "spread_ms": 38.0,
       "video_delay_ms": 112.6
     },
+    "fps": 30.0,
     "from": [
       "aiming",
       "events"
@@ -1457,7 +1529,7 @@
       110.0,
       147.4
     ],
-    "method": 5,
+    "method": 6,
     "source": "session",
     "spread_ms": 18.7,
     "video_delay_ms": 128.7
@@ -1472,6 +1544,7 @@
         150.2
       ],
       "r2": 0.0613,
+      "sharpness": 0.956,
       "spread_ms": 22.4,
       "video_delay_ms": 127.4
     },
@@ -1490,6 +1563,7 @@
       "spread_ms": 22.0,
       "video_delay_ms": 117.0
     },
+    "fps": 30.0,
     "from": [
       "aiming",
       "events"
@@ -1498,7 +1572,7 @@
       106.4,
       137.8
     ],
-    "method": 5,
+    "method": 6,
     "source": "session",
     "spread_ms": 15.7,
     "video_delay_ms": 122.1
@@ -1513,6 +1587,7 @@
         169.1
       ],
       "r2": 0.0638,
+      "sharpness": 0.984,
       "spread_ms": 27.1,
       "video_delay_ms": 145.9
     },
@@ -1531,6 +1606,7 @@
       "spread_ms": 21.4,
       "video_delay_ms": 109.7
     },
+    "fps": 30.0,
     "from": [
       "aiming",
       "events"
@@ -1539,7 +1615,7 @@
       106.8,
       140.4
     ],
-    "method": 5,
+    "method": 6,
     "source": "session",
     "spread_ms": 16.8,
     "video_delay_ms": 123.6

@@ -5,6 +5,9 @@ import pytest
 
 from agentzero.data.calibrate import (
     EVENT_OFFSET_MS,
+    LAGS,
+    METHOD_VERSION,
+    MIN_SHARPNESS,
     aim_stats,
     aiming_mask,
     bursts,
@@ -15,6 +18,7 @@ from agentzero.data.calibrate import (
     fit_lag,
     frame_motion,
     presses,
+    sharpness,
     update_calibration,
 )
 
@@ -172,3 +176,129 @@ def test_gameplay_delay(session_dirs):
     result = calibrate(path, max_frames=4000)
     assert 380 <= result["video_delay_ms"] <= 450
     assert result["confidence"] in ("high", "medium")
+
+
+def test_sharpness():
+    lags = np.arange(len(LAGS))
+    peak = np.exp(-0.5 * ((lags - 10) / 1.5) ** 2)
+    assert sharpness(0.05 * peak) > 0.8
+    # A flat curve, or a rival lag that fits almost as well
+    assert sharpness(np.full(len(LAGS), 0.05)) == 0.0
+    rival = 0.05 * (peak + 0.95 * np.exp(-0.5 * ((lags - 25) / 1.5) ** 2))
+    assert sharpness(rival) < MIN_SHARPNESS
+    assert sharpness(np.zeros(len(LAGS))) == 0.0
+
+
+def test_rival_lag_is_weak_fit():
+    gyro, sticks, valid, motion, fps = synthetic(7)
+    # The picture also moves, nearly as much, with the input 12 frames later
+    echo = np.zeros_like(motion)
+    echo[12:] = 0.95 * (
+        motion[:-12] - np.random.default_rng(1).normal(0, 1, (len(motion) - 12, 2))
+    )
+    result = estimate(aim_stats(gyro, sticks, valid, motion + echo, fps))
+    assert result["sharpness"] < MIN_SHARPNESS
+    assert result["confidence"] == "low"
+    assert result["reason"].startswith("weak fit")
+
+
+def estimate_of(delay, spread, confidence):
+    return {"video_delay_ms": delay, "spread_ms": spread, "confidence": confidence}
+
+
+FRAME_MS = 1000 / 30
+CAPTURE = {"era": "capture stamps", "video_delay_ms": 119.0, "spread_ms": 11.0}
+
+
+def test_setup_outlier_gives_way():
+    # 2026-09-27_13-27-42: confident aiming far from the era, events no help
+    aiming = estimate_of(158.6, 22.6, "high")
+    events = estimate_of(119.8, 404.3, "low")
+    alone = combine(aiming, events, FRAME_MS)
+    assert alone["confidence"] == "high" and "reason" not in alone
+    checked = combine(aiming, events, FRAME_MS, CAPTURE)
+    assert checked["confidence"] == "low"
+    assert checked["from"] == ["aiming"]
+    assert "setup delay used" in checked["reason"]
+    # Agreeing with the era changes nothing
+    near = combine(aiming | {"video_delay_ms": 125.0}, events, FRAME_MS, CAPTURE)
+    assert near["confidence"] == "high" and "reason" not in near
+
+
+def test_session_backed_by_both_methods_stands():
+    # 2026-09-25_11-26-22: events, though low, agree with aiming, not the era
+    aiming = estimate_of(410.2, 14.3, "high")
+    events = estimate_of(410.0, 68.4, "low")
+    arrival = {"era": "arrival stamps", "video_delay_ms": 232.0, "spread_ms": 56.0}
+    checked = combine(aiming, events, FRAME_MS, arrival)
+    assert checked["video_delay_ms"] == 410.2
+    assert checked["confidence"] == "medium"
+    assert "events" in checked["reason"] and "agrees" in checked["reason"]
+    # Both usable and averaged: the same
+    both = combine(aiming, events | {"confidence": "medium"}, FRAME_MS, arrival)
+    assert both["from"] == ["aiming", "events"] and both["confidence"] == "medium"
+
+
+def test_disagreeing_methods_follow_the_setup():
+    aiming = estimate_of(158.0, 20.0, "high")
+    events = estimate_of(112.0, 22.0, "high")
+    # Without the era: the narrower, a level lower
+    alone = combine(aiming, events, FRAME_MS)
+    assert alone["from"] == ["aiming"] and alone["confidence"] == "medium"
+    assert "disagree" in alone["reason"]
+    # With it: the one the era agrees with
+    checked = combine(aiming, events, FRAME_MS, CAPTURE)
+    assert checked["from"] == ["events"] and checked["video_delay_ms"] == 112.0
+    assert checked["confidence"] == "medium" and "took events" in checked["reason"]
+    # Neither agrees with the era: the setup's delay
+    far = combine(aiming, events | {"video_delay_ms": 300.0}, FRAME_MS, CAPTURE)
+    assert far["confidence"] == "low" and "setup delay used" in far["reason"]
+
+
+def own_entry(aiming, events, era="capture stamps"):
+    """A current-method entry as :func:`session_estimates` writes it."""
+    entry = {
+        "aiming": aiming,
+        "events": events,
+        "era": era,
+        "fps": 30.0,
+        "method": METHOD_VERSION,
+    }
+    combined = combine(aiming, events, FRAME_MS)
+    return entry | combined | {"source": "session"}
+
+
+def test_update_calibration_checks_each_session_against_its_era():
+    cache = {
+        f"s{i}": own_entry(
+            estimate_of(118.0 + 3 * (i % 3), 20.0, "high"),
+            estimate_of(110.0 + 3 * (i % 3), 22.0, "high"),
+        )
+        for i in range(6)
+    }
+    cache["outlier"] = own_entry(
+        estimate_of(158.6, 22.6, "high"), estimate_of(119.8, 404.3, "low")
+    )
+    cache["by hand"] = {
+        "video_delay_ms": 120.0,
+        "source": "manual",
+        "era": "capture stamps",
+    }
+    cache["by hand"]["computed"] = own_entry(
+        estimate_of(170.0, 20.0, "high"), estimate_of(None, None, "none")
+    )
+    updated = update_calibration(cache, {})
+    for i in range(6):
+        assert updated[f"s{i}"]["source"] == "session"
+        assert "reason" not in updated[f"s{i}"]
+    outlier = updated["outlier"]
+    assert outlier["source"] == "setup" and outlier["confidence"] == "low"
+    assert "setup delay used" in outlier["reason"]
+    assert "outlier" not in outlier["setup"]["sessions"]
+    assert abs(outlier["setup"]["video_delay_ms"] - 116) < 5
+    # The delay set by hand stays; its computed result is checked too
+    assert updated["by hand"]["video_delay_ms"] == 120.0
+    assert updated["by hand"]["computed"]["confidence"] == "low"
+    # The input is left alone, and running it again changes nothing
+    assert cache["outlier"]["source"] == "session"
+    assert update_calibration(updated, {}) == updated
