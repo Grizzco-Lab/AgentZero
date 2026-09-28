@@ -31,7 +31,7 @@ Usage::
 
     uv run agentzero-future-eval --checkpoint runs/policy/v2/best.pt
         [--policy runs/policy/v1/best.pt ...] [--aheads 4 8 16 20] [--json FILE]
-        [--frozen 4 8] [--latency] [--preview DIR]
+        [--frozen 4 8] [--latency] [--preview DIR] [--save-latch]
     uv run agentzero-future-eval --checkpoint runs/v4/best.pt --aheads 4 8 16 20
 """
 
@@ -53,7 +53,7 @@ from agentzero.idm.split import read_splits
 from agentzero.idm.train import yield_to_desktop
 from agentzero.policy.corpus import CACHE, CORPUS, open_decoder, resized
 from agentzero.policy.data import action_prior
-from agentzero.policy.evaluate import print_scores, score
+from agentzero.policy.evaluate import print_scores, save_latch, score
 from agentzero.policy.future import (
     LAG,
     READ_WINDOW,
@@ -456,6 +456,12 @@ def main() -> None:
     parser.add_argument("--preview", type=Path, help="write preview strips here")
     parser.add_argument("--moments", type=int, nargs="*", default=[])
     parser.add_argument("--no-score", action="store_true")
+    parser.add_argument(
+        "--save-latch",
+        action="store_true",
+        help="save the latch tuned for the v2 row in the checkpoint, as "
+        "agentzero-policy-eval --tune-latch does",
+    )
     args = parser.parse_args()
     yield_to_desktop()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -541,6 +547,9 @@ def main() -> None:
         scores["turn_scale"] = turn_scale(labelled, predictions)
         scores["latch"] = {k: v.tolist() for k, v in params.items()}
         results[name] = scores
+        if name == "v2" and args.save_latch:
+            save_latch(args.checkpoint, params)
+            print(f"latch saved in {args.checkpoint}")
         print(f"\n== {name}")
         print_scores(scores, model.config.lead)
         print(f"turn spread against yours: {scores['turn_scale']}", flush=True)
