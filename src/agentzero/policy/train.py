@@ -19,20 +19,29 @@ cached).
 
 The defaults are sized for a smoke test (300 steps, a validation every 100
 over a sample of the validation windows); a real run sets ``--steps`` and
-``--val-windows 0`` (all). The rest follows the IDM's trainer
+``--val-windows`` (0: all). The rest follows the IDM's trainer
 (:mod:`agentzero.idm.train`): AdamW with a lower rate for the pretrained
 ResNet stages, warmup then cosine, bf16, augmentation on the GPU, button
-weights by rarity, thresholds tuned on the validation windows at the end,
+weights by rarity, early stopping after ``--patience`` validations without
+a better loss, thresholds tuned on the validation windows at the end,
 ``nice`` and idle IO priority. It refuses to use the GPU while the studio
 records (a ``session.json`` under the dataset root without
 ``stopped_at_unix_ms``).
 
+On the GPU the model is compiled; gradient checkpointing is off when the
+GPU has room for it (``--checkpointing auto``, the IDM's
+:func:`~agentzero.idm.train.use_checkpointing`), except eagerly
+(``--no-compile``): the IDM's memory figures are the compiled model's, and
+eagerly two windows without checkpointing did not fit in the 8.3 GiB a
+desktop leaves on a 12 GB card.
+
 Usage::
 
     uv run agentzero-policy-train --init-idm runs/v3/best.pt
-        [--splits splits.json] [--out runs/policy-NAME] [--steps 300]
+        [--splits splits.json] [--out runs/policy/NAME] [--steps 300]
         [--batch 4] [--accumulate 2] [--context 64] [--lead 6]
-        [--min-context 16] [--freeze 2 | --freeze-encoder] [--no-compile]
+        [--min-context 16] [--freeze 2 | --freeze-encoder] [--patience 4]
+        [--checkpointing auto|on|off] [--no-compile]
 """
 
 import argparse
@@ -56,11 +65,15 @@ from agentzero.idm.evaluate import evaluate
 from agentzero.idm.model import COMPONENT_WEIGHT, button_pos_weight, idm_loss
 from agentzero.idm.split import read_splits
 from agentzero.idm.train import (
+    CHECKPOINTING,
     GIB,
+    PATIENCE,
     WEIGHT_DECAY,
+    compile_model,
     lr_factor,
     to_device,
     tune_thresholds,
+    use_checkpointing,
     yield_to_desktop,
 )
 from agentzero.policy.actions import LEAD_FRAMES
@@ -195,7 +208,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Train the policy (stage 1, BC).")
     parser.add_argument("--splits", type=Path, default=Path("splits.json"))
     parser.add_argument("--root", type=Path, help="default: the one in splits.json")
-    parser.add_argument("--out", type=Path, help="default runs/policy-<date>-<time>")
+    parser.add_argument("--out", type=Path, help="default runs/policy/<date>-<time>")
     parser.add_argument("--init-idm", type=Path, help="IDM checkpoint to start from")
     parser.add_argument("--steps", type=int, default=300)
     parser.add_argument("--batch", type=int, default=4, help="windows per step")
@@ -216,7 +229,10 @@ def main() -> None:
     parser.add_argument("--component-weight", type=float, default=COMPONENT_WEIGHT)
     parser.add_argument("--no-augment", action="store_true")
     parser.add_argument(
-        "--checkpointing", action="store_true", help="recompute encoder activations"
+        "--checkpointing",
+        choices=("auto", "on", "off"),
+        default=CHECKPOINTING,
+        help="recompute encoder activations (auto: when the GPU lacks room)",
     )
     parser.add_argument("--no-compile", action="store_true")
     parser.add_argument("--workers", type=int, default=WORKERS)
@@ -224,6 +240,12 @@ def main() -> None:
     parser.add_argument("--val-every", type=int, default=100)
     parser.add_argument(
         "--val-windows", type=int, default=64, help="validation windows (0: all)"
+    )
+    parser.add_argument(
+        "--patience",
+        type=int,
+        default=PATIENCE,
+        help="validations without a better loss before stopping (0: never)",
     )
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--cpu", action="store_true", help="never use the GPU")
@@ -240,8 +262,9 @@ def main() -> None:
     if use_gpu and recording:
         raise SystemExit(f"the studio is recording {recording}; no GPU work")
     device = torch.device("cuda" if use_gpu else "cpu")
-    args.out = args.out or Path("runs") / datetime.now().astimezone().strftime(
-        "policy-%Y%m%d-%H%M%S"
+    # One level down: the studio's Predictor lists runs/*/best.pt as IDMs
+    args.out = args.out or Path("runs/policy") / datetime.now().astimezone().strftime(
+        "%Y%m%d-%H%M%S"
     )
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "args.json").write_text(json.dumps(vars(args), indent=2, default=str))
@@ -292,7 +315,19 @@ def main() -> None:
     if coefs:  # one fit per game settings: the sessions share it
         model.turn_coef.copy_(torch.from_numpy(np.mean(coefs, 0)))
     model.to(device)
-    model.encoder.checkpointing = args.checkpointing
+    compiled = device.type == "cuda" and not args.no_compile
+    parts = max(1, args.batch // args.accumulate)
+    free = torch.cuda.mem_get_info()[0] if device.type == "cuda" else None
+    model.encoder.checkpointing = use_checkpointing(
+        args.checkpointing, parts, free
+    ) or (args.checkpointing == "auto" and free is not None and not compiled)
+    print(
+        f"{parts} windows per forward pass, gradient checkpointing "
+        + ("on" if model.encoder.checkpointing else "off")
+        + f" ({args.checkpointing}"
+        + ("" if free is None else f", {free / GIB:.1f} GiB free")
+        + ")"
+    )
     if args.freeze_encoder:
         model.encoder.requires_grad_(False)
         if model.flow is not None:
@@ -302,9 +337,8 @@ def main() -> None:
     trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"trainable parameters: {trainable / 1e6:.1f}M")
     optimizer = make_optimizer(model, args.lr, args.encoder_lr)
-    compiled = device.type == "cuda" and not args.no_compile
     if compiled:
-        model.compile(dynamic=False)
+        compile_model(model)
 
     generator = torch.Generator().manual_seed(args.seed)
     sampler = RandomSampler(
@@ -318,13 +352,12 @@ def main() -> None:
     train_loader = DataLoader(
         train_set, args.batch, sampler=sampler, drop_last=True, **loader_args
     )
-    part_size = max(1, args.batch // args.accumulate)
-    val_loader = DataLoader(val_set, part_size, **loader_args)
+    val_loader = DataLoader(val_set, parts, **loader_args)
 
     log = (args.out / "metrics.jsonl").open("a")
     augmenter = torch.Generator(device).manual_seed(args.seed)
     model.train()
-    step, best = 0, math.inf
+    step, best, stale = 0, math.inf, 0
     started = last = time.time()
     data_time, timed, sums = 0.0, 0, {}
     print(f"training {args.steps} steps, output in {args.out}", flush=True)
@@ -399,6 +432,7 @@ def main() -> None:
             )
             improved = val["frames"] > 0 and val["loss_total"] < best
             best = val["loss_total"] if improved else best
+            stale = 0 if improved else stale + 1
             log.write(json.dumps({"step": step, "split": "val"} | val) + "\n")
             log.flush()
             print(
@@ -412,6 +446,9 @@ def main() -> None:
             save(args.out / "last.pt", model, optimizer, step, best, args)
             if improved:
                 save(args.out / "best.pt", model, optimizer, step, best, args)
+            if args.patience and stale >= args.patience:
+                print(f"no better loss in {stale} validations; stopping", flush=True)
+                break
             started = last = time.time()
             timed, data_time = 0, 0.0
 

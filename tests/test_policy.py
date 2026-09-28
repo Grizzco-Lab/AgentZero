@@ -26,8 +26,8 @@ from agentzero.policy.actions import (
     replay_action,
     replay_line,
 )
-from agentzero.policy.data import PolicyWindows, Track
-from agentzero.policy.evaluate import scored_positions
+from agentzero.policy.data import PolicyWindows, Track, action_prior
+from agentzero.policy.evaluate import references, scored_positions
 from agentzero.policy.model import (
     HISTORY,
     Policy,
@@ -297,3 +297,61 @@ def test_websocket_frames():
         assert play.read_ws_frame(stream) == (True, 0x2, payload)
     assert play.read_ws_frame(stream) == (True, 0x2, b"masked")
     assert play.read_ws_frame(stream) is None
+
+
+def test_references():
+    frames = 400
+    rng = np.random.default_rng(1)
+    buttons = np.zeros((frames, 22), bool)
+    buttons[:, BUTTON_NAMES.index("zl")] = rng.random(frames) < 0.7
+    buttons[:, BUTTON_NAMES.index("zr")] = rng.random(frames) < 0.2
+    sticks = rng.uniform(0, 4095, (frames, 4)).astype(np.float32)
+    track = Track(
+        name="t",
+        video=None,
+        constant_rate=True,
+        mask=np.ones(frames, bool),
+        buttons=buttons,
+        sticks=sticks,
+        gyro=rng.normal(0, 1, (frames, 3)).astype(np.float32),
+        bias=np.zeros(3, np.float32),
+        turn_coef=np.full(3, np.nan, np.float32),
+        ranges=[(0, frames)],
+    )
+    prior = action_prior([track])
+    np.testing.assert_allclose(prior["rates"], buttons.mean(0), rtol=1e-6)
+    np.testing.assert_allclose(prior["sticks"], np.median(sticks, 0), rtol=1e-6)
+    target = np.arange(10, 300)
+    guess = references(track, target, 6, prior, np.random.default_rng(0))
+    # Majority: held when held in most frames, the medians otherwise
+    majority = guess["majority"]
+    assert majority["buttons"][:, BUTTON_NAMES.index("zl")].all()
+    assert not majority["buttons"][:, BUTTON_NAMES.index("zr")].any()
+    np.testing.assert_array_equal(majority["sticks"][0], prior["sticks"])
+    # Prior: pressed at about the training rate
+    pressed = guess["prior"]["buttons"].mean(0)
+    for name in ("zl", "zr"):
+        i = BUTTON_NAMES.index(name)
+        assert abs(pressed[i] - prior["rates"][i]) < 0.07
+    # Repeat last: the true action lead frames before the target
+    np.testing.assert_array_equal(guess["repeat_last"]["buttons"], buttons[target - 6])
+    np.testing.assert_array_equal(guess["repeat_last"]["sticks"], sticks[target - 6])
+
+
+def test_press_summary():
+    actions = []
+    for i in range(60):  # 2 s: ZR held in frames 0-9 and 30-49, the stick pushed
+        held = (i < 10) or (30 <= i < 50)
+        actions.append(
+            {
+                "buttons": ["zr"] if held else [],
+                "left_stick": [2048, 4000] if i < 15 else [2048, 2048],
+                "right_stick": [2048, 2048],
+                "gyro": [0, 0, 1000],
+            }
+        )
+    lines = play.press_summary(actions, fps=30)
+    assert lines[0].startswith("zr") and "50.0%" in lines[0]
+    assert "60.0 presses a minute" in lines[0]  # 2 presses in 2 s
+    assert "pushed 25.0%" in lines[1] and "yaw 70 deg/s" in lines[1]
+    assert play.press_summary([]) == []

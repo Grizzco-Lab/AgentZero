@@ -31,7 +31,8 @@ apply ``lead`` frames after the frame (see :mod:`agentzero.policy.actions`).
 the studio's Replay panel plays, and ``--timings FILE`` one JSON line per
 frame with the time spent in the model and, for live sources, the frame's
 age when its action was ready. At the end, the model's time per frame
-(median, 95th percentile, max).
+(median, 95th percentile, max) and what it would have pressed
+(:func:`press_summary`).
 
 **Sending** (``--send HOST:PORT``, the proxy's replay port, 7332): the
 policy's action replaces the controller's input while connected (``--mix``
@@ -43,11 +44,11 @@ connection, which gives the controller back.
 
 Usage::
 
-    uv run agentzero-play --checkpoint runs/NAME/best.pt --video game.mp4
+    uv run agentzero-play --checkpoint runs/policy/NAME/best.pt --video game.mp4
         [--start-s S] [--end-s E] [--dry-run] [--record actions.jsonl]
-    uv run agentzero-play --checkpoint runs/NAME/best.pt
+    uv run agentzero-play --checkpoint runs/policy/NAME/best.pt
         --preview ws://127.0.0.1:8090/ws --dry-run
-    uv run agentzero-play --checkpoint runs/NAME/best.pt --capture "-f v4l2
+    uv run agentzero-play --checkpoint runs/policy/NAME/best.pt --capture "-f v4l2
         -i /dev/video0" --send PI:7332 --yes-control-the-switch
 """
 
@@ -69,10 +70,12 @@ from urllib.parse import urlparse
 import numpy as np
 import torch
 
+from agentzero.data.controller import BUTTON_NAMES
 from agentzero.data.dataset import HEIGHT, WIDTH, open_video_file
-from agentzero.idm.actions import decode_probabilities, probabilities
+from agentzero.idm.actions import STICK_CENTER, decode_probabilities, probabilities
 from agentzero.idm.predict import FPS, sample_times
 from agentzero.policy.actions import (
+    GYRO_DPS_PER_LSB,
     camera_as_gyro,
     neutral_action,
     replay_action,
@@ -86,6 +89,10 @@ otherwise."""
 
 CONFIRM_FLAG = "--yes-control-the-switch"
 """The flag ``--send`` needs, so no one sends by accident."""
+
+STICK_PUSHED = 600
+"""Raw distance from the centre past which a stick counts as pushed (about
+30% of the way)."""
 
 
 def send_refusal(args: argparse.Namespace) -> str | None:
@@ -309,6 +316,39 @@ class Sender:
             self.socket.close()
 
 
+def press_summary(actions: list[dict], fps: float = FPS) -> list[str]:
+    """What a series of replay actions does, as lines to print: each button
+    ever pressed with the share of frames it is held and its presses per
+    minute, then how often the left stick is pushed and how fast the camera
+    turns (mean absolute gyro pitch and yaw, degrees per second)."""
+    if not actions:
+        return []
+    held, presses, before = {}, {}, set()
+    for action in actions:
+        now = set(action["buttons"])
+        for name in now:
+            held[name] = held.get(name, 0) + 1
+        for name in now - before:
+            presses[name] = presses.get(name, 0) + 1
+        before = now
+    minutes = len(actions) / fps / 60
+    lines = [
+        f"{name:8} held {held[name] / len(actions):6.1%} of frames, "
+        f"{presses[name] / minutes:5.1f} presses a minute"
+        for name in BUTTON_NAMES
+        if name in held
+    ]
+    left = np.array([a["left_stick"] for a in actions], np.float64) - STICK_CENTER
+    pushed = np.hypot(left[:, 0], left[:, 1]) > STICK_PUSHED
+    rate = np.abs(np.array([a["gyro"] for a in actions], np.float64))
+    rate *= GYRO_DPS_PER_LSB
+    lines.append(
+        f"left stick pushed {pushed.mean():.1%} of frames; camera pitch "
+        f"{rate[:, 1].mean():.0f} deg/s, yaw {rate[:, 2].mean():.0f} deg/s on average"
+    )
+    return lines
+
+
 def percentiles(values: list[float]) -> str:
     """``median / p95 / max`` of a list of milliseconds."""
     if not values:
@@ -337,14 +377,14 @@ def run(
     predicted gyro and stick when the policy has no turn head or fit),
     ``components`` the predicted gyro and right stick as they are. Returns
     the model's time per frame and, for live sources, each frame's age when
-    its action was ready (ms)."""
+    its action was ready (ms), and the ``actions``."""
     device = next(model.parameters()).device
     thresholds = model.button_thresholds.cpu().numpy()
     bias = model.gyro_bias.cpu().numpy()
     coef = model.turn_coef.cpu().numpy()
     as_gyro = camera == "gyro" and model.config.turn and not np.isnan(coef).any()
     stream = Stream(model)
-    model_ms, age_ms = [], []
+    model_ms, age_ms, actions = [], [], []
     began = time.monotonic()
     last_report = began
     for count, (frame, arrived) in enumerate(frames):
@@ -357,6 +397,7 @@ def run(
         if as_gyro:
             gyro, sticks = camera_as_gyro(decoded["turn"], sticks, coef, bias)
         action = replay_action(decoded["buttons"], sticks, gyro)
+        actions.append(action)
         ready = time.monotonic()
         model_ms.append((ready - tick) * 1000)
         if live:
@@ -385,7 +426,7 @@ def run(
         if max_seconds is not None and ready - began > max_seconds:
             print(f"stopping after {max_seconds:.0f} s", flush=True)
             break
-    return {"model_ms": model_ms, "age_ms": age_ms}
+    return {"model_ms": model_ms, "age_ms": age_ms, "actions": actions}
 
 
 def main() -> None:
@@ -478,6 +519,9 @@ def main() -> None:
             print(f"frame age at action: {percentiles(result['age_ms'][10:])}")
         if process is not None:
             print(f"frames read {frames.read}, skipped {frames.skipped}")
+        print(f"it would have pressed, over {len(result['actions'])} frames:")
+        for line in press_summary(result["actions"]):
+            print(f"  {line}")
 
 
 if __name__ == "__main__":

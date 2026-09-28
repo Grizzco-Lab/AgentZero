@@ -11,13 +11,19 @@ from ``--min-context`` on), so every target is predicted once, with 32 to
 Scores are :func:`agentzero.idm.evaluate.evaluate`'s (buttons: F1 over
 frames and over press onsets within ±2 frames; sticks, gyro and camera
 turn: correlation and error) over the targets that count (controller
-reports, controllable), next to two references on the same frames:
+reports, controllable), next to three references on the same frames, the
+first two from the ``train`` part's job sessions
+(:func:`~agentzero.policy.data.action_prior`):
 
-- ``constant``: nothing pressed, sticks at rest, the controller still;
-- ``persistence``: the *true* action at frame ``n`` as the guess for
-  ``n + lead``, an oracle of "keep doing what you are doing". Actions
-  persist (a held ZR, a pushed stick), so it is strong; a policy that beats
-  it on onsets anticipates rather than copies.
+- ``majority``: every button as it is in most training frames (released:
+  none is held half the time), sticks and gyro at their training medians;
+- ``prior``: each button pressed at random with its training rate, sticks
+  and gyro at the medians: chance with the right amount of pressing;
+- ``repeat_last``: the *true* action at frame ``n``, the last one frame
+  ``n`` shows, as the guess for ``n + lead``: an oracle of "keep doing
+  what you are doing". Actions persist (a held ZR, a pushed stick), so it
+  is strong; a policy that beats it on onsets anticipates rather than
+  copies.
 
 Next-action scores measure imitation, not play: a policy can score well
 and still drift into states the player never visited (compounding errors).
@@ -25,7 +31,7 @@ The online test in the practice area decides.
 
 Usage::
 
-    uv run agentzero-policy-eval --checkpoint runs/NAME/best.pt
+    uv run agentzero-policy-eval --checkpoint runs/policy/NAME/best.pt
         [--splits splits.json] [--part val] [--json metrics.json]
 """
 
@@ -36,12 +42,12 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from agentzero.data.session import load_session
-from agentzero.idm.actions import STICK_CENTER, decode_probabilities, probabilities
+from agentzero.data.session import load_session, practice_sessions
+from agentzero.idm.actions import decode_probabilities, probabilities
 from agentzero.idm.evaluate import evaluate
 from agentzero.idm.split import PARTS, read_splits
 from agentzero.idm.train import yield_to_desktop
-from agentzero.policy.data import PolicyWindows, Track, session_tracks
+from agentzero.policy.data import PolicyWindows, Track, action_prior, session_tracks
 from agentzero.policy.model import HISTORY, Policy, load_policy
 from agentzero.policy.train import MIN_CONTEXT
 
@@ -92,17 +98,34 @@ def predict_track(
     return {"target": np.concatenate(targets)} | decoded
 
 
-def references(track: Track, target: np.ndarray, lead: int) -> dict[str, dict]:
-    """The ``constant`` and ``persistence`` guesses for ``target`` frames."""
+def references(
+    track: Track,
+    target: np.ndarray,
+    lead: int,
+    prior: dict[str, np.ndarray],
+    rng: np.random.Generator,
+) -> dict[str, dict]:
+    """The references' guesses for ``target`` frames (see the module docs).
+
+    Args:
+        track: the track the targets belong to.
+        target: frames whose action is guessed.
+        lead: frames between the last frame seen and the target.
+        prior: :func:`~agentzero.policy.data.action_prior` of the training
+            tracks.
+        rng: draws the ``prior`` reference's presses.
+    """
     n = len(target)
     seen = target - lead
+    rates = prior["rates"]
+    typical = {
+        "sticks": np.tile(prior["sticks"], (n, 1)),
+        "gyro": np.tile(prior["gyro"], (n, 1)),
+    }
     return {
-        "constant": {
-            "buttons": np.zeros((n, track.buttons.shape[1]), bool),
-            "sticks": np.full((n, 4), STICK_CENTER, np.float32),
-            "gyro": np.zeros((n, 3), np.float32),
-        },
-        "persistence": {
+        "majority": typical | {"buttons": np.tile(rates > 0.5, (n, 1))},
+        "prior": typical | {"buttons": rng.random((n, len(rates))) < rates},
+        "repeat_last": {
             "buttons": track.buttons[seen],
             "sticks": track.sticks[seen],
             "gyro": track.gyro[seen],
@@ -125,17 +148,23 @@ def main() -> None:
     model = load_policy(args.checkpoint, device)
     splits = read_splits(args.splits)
     root = args.root or Path(splits["root"])
-    names = sorted({r.session for r in splits[args.part]})
+    practice = practice_sessions()
+    trained = sorted({r.session for r in splits["train"]} - practice)
+    prior = action_prior(
+        session_tracks([load_session(root / name) for name in trained], splits["train"])
+    )
+    names = sorted({r.session for r in splits[args.part]} - practice)
     sessions = [load_session(root / name) for name in names]
     tracks = session_tracks(sessions, splits[args.part])
     lead = model.config.lead
-    rows = {"policy": [], "constant": [], "persistence": []}
+    rng = np.random.default_rng(0)
+    rows = {"policy": [], "majority": [], "prior": [], "repeat_last": []}
     truth, masks = [], []
     for track in tracks:
         predicted = predict_track(model, track, args.min_context)
         target = predicted.pop("target")
         rows["policy"].append(predicted)
-        for name, guess in references(track, target, lead).items():
+        for name, guess in references(track, target, lead, prior, rng).items():
             rows[name].append(guess)
         truth.append(
             {

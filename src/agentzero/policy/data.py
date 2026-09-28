@@ -227,3 +227,21 @@ def button_rates(tracks: Sequence[Track]) -> torch.Tensor:
             pressed = pressed + track.buttons[start:stop][mask].sum(0)
             frames += int(mask.sum())
     return torch.as_tensor(pressed / max(frames, 1), dtype=torch.float32)
+
+
+def action_prior(tracks: Sequence[Track]) -> dict[str, np.ndarray]:
+    """The tracks' typical action, for the evaluation's references: each
+    button's pressed fraction ``rates`` ``[22]`` (:func:`button_rates`) and
+    the median ``sticks`` ``[4]`` and ``gyro`` ``[3]`` over the counted
+    frames of their ranges."""
+    sticks, gyro = [], []
+    for track in tracks:
+        for start, stop in track.ranges:
+            mask = track.mask[start:stop]
+            sticks.append(track.sticks[start:stop][mask])
+            gyro.append(track.gyro[start:stop][mask])
+    return {
+        "rates": button_rates(tracks).numpy(),
+        "sticks": np.median(np.concatenate(sticks), 0).astype(np.float32),
+        "gyro": np.median(np.concatenate(gyro), 0).astype(np.float32),
+    }
