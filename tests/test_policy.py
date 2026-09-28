@@ -94,6 +94,9 @@ def test_replay_round_trip():
     assert action["left_stick"] == [0, 4095] and action["gyro"][2] == 32767
     assert neutral_action()["buttons"] == []
     assert json_keys(replay_line(neutral_action(), mix=True)) <= REPLAY_KEYS
+    # Mixed, the controller alone: nothing pressed, no sticks or gyro of its own
+    mixed = json.loads(replay_line(neutral_action(mix=True), mix=True))
+    assert mixed == {"buttons": [], "mix": True}
 
 
 def test_camera_as_gyro_keeps_the_turn():

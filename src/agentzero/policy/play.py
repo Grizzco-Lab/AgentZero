@@ -64,11 +64,16 @@ frame (median, 95th percentile, max) and what it would have pressed
 
 **Sending** (``--send HOST:PORT``, the proxy's replay port, 7332): the
 policy's action replaces the controller's input while connected (``--mix``
-combines them instead: a button pressed on either counts, the stick and gyro
-that move more win). Only with ``--yes-control-the-switch`` as well, never
-with ``--dry-run``, never from a video file, and for ``--max-seconds`` at
-most (60 by default). On exit it sends a neutral action and closes the
-connection, which gives the controller back.
+combines them instead, so a person can correct it live: a button pressed on
+either counts, and each stick and the gyro are the controller's while it is
+pushed past the proxy's deadzone or turned faster than 10 deg/s, else the
+policy's; procon-rs ``src/replay.rs``). The studio's Predictor sends through
+its own bot instead, which also holds back the d-pad, the special, Home and
+Capture and caps each button's press rate. Only with
+``--yes-control-the-switch`` as well, never with ``--dry-run``, never from a
+video file, and for ``--max-seconds`` at most (60 by default). On exit it
+sends a neutral action and closes the connection, which gives the
+controller back.
 
 Usage::
 
@@ -388,7 +393,7 @@ class Sender:
     def close(self) -> None:
         """A neutral action, then the controller is given back."""
         try:
-            self.send(neutral_action())
+            self.send(neutral_action(self.mix))
         finally:
             self.socket.close()
 

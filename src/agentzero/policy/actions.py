@@ -183,9 +183,14 @@ def replay_line(action: dict, t_ms: int | None = None, mix: bool = False) -> str
     return json.dumps(line, separators=(",", ":"))
 
 
-def neutral_action() -> dict:
+def neutral_action(mix: bool = False) -> dict:
     """Nothing pressed, sticks at rest, the controller still: what the bot
-    sends before it lets go."""
+    sends before it lets go. Mixed with the controller (``mix``), nothing
+    pressed alone: the proxy takes a line's stick wherever the controller's
+    rests within its deadzone, and a resting stick reads its calibrated
+    centre rather than 2048, so sticks and gyro are left to the controller."""
+    if mix:
+        return {"buttons": []}
     return replay_action(
         np.zeros(len(BUTTON_NAMES), bool), np.full(4, 2048.0), np.zeros(3)
     )
