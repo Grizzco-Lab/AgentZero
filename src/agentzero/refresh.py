@@ -171,10 +171,13 @@ BASELINE = "v2"
 
 RECIPE = (
     "--accumulate", "2", "--freeze", "2", "--dropout", "0.2",
-    "--token-dropout", "0.1", "--workers", "4",
+    "--token-dropout", "0.1", "--workers", "2",
 )  # fmt: skip
-"""v2's training arguments (``runs/v2/args.json``); the rest are the
-defaults of :mod:`agentzero.idm.train`."""
+"""v2's training arguments (``runs/v2/args.json``) with 2 decoding
+workers: the trainer keeps as many again for validation, and 4 of each held
+4.2 GB of RAM beside the trainer's 5.6 (v4 trained as fast with 2, no step
+waiting for data, in 6.2 GB; each validation takes about a minute); the
+rest are the defaults of :mod:`agentzero.idm.train`."""
 
 EPOCHS = 12
 """Passes over the training frames a run gets (v2 was best after about 25

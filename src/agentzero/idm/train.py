@@ -70,6 +70,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from torch._inductor import config as inductor_config
 from torch.utils.data import DataLoader, Dataset, RandomSampler
 
 from agentzero.data.controllable import controllable_mask, read_controllable
@@ -412,7 +413,10 @@ def compile_model(model: IDM) -> None:
     """Compile the model in place (:meth:`torch.nn.Module.compile`), for
     fixed shapes: training and validation each compile once per batch shape
     and mode. The parameters and state dict keys stay those of the plain
-    model, so checkpoints load into an uncompiled one (:func:`load_model`)."""
+    model, so checkpoints load into an uncompiled one (:func:`load_model`).
+    Inductor compiles in this process: its default pool of a process per
+    core stays alive for the whole run beside a desktop."""
+    inductor_config.compile_threads = 1
     model.compile(dynamic=False)
 
 

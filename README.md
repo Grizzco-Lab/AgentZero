@@ -175,7 +175,7 @@ and `eval.json`: validation scores per signal over controllable frames for
 the constant prediction, the baseline and the run, and the run's per session.
 GPU work is one job at a time: it refuses to start while the studio records
 (a session without `stopped_at_unix_ms`) or another process holds 1 GiB or
-more of the GPU, and runs with `nice` and 4 decoding workers. Every step is
+more of the GPU, and runs with `nice` and 2 decoding workers. Every step is
 idempotent and logged to the console and `refresh.log`; `--runs-dir` and
 `--out-dir` move the checkpoints and predictions (for a test run).
 
@@ -368,8 +368,13 @@ The losses follow v3's (each 10-step average within 0.08 of v3's, 0.01 on
 the mean; bit for bit when run eagerly with checkpointing), and the workers
 keep up. v4's defaults take 38% less time per step than v3 and leave about
 1.8 GiB of the GPU free beside the desktop; `--accumulate 4` (one clip per
-pass) is nearly as fast in about 3.5 GiB. Training takes about 7 GB of
-RAM (4.3 in the main process, 0.5 per worker). Every `--val-every` steps it
+pass) is nearly as fast in about 3.5 GiB. RAM (proportional set size):
+the trainer keeps its decoding workers and as many again for validation;
+with `--workers 4` that was 10.3 GB (5.6 in the main process, 4.2 in the
+eight workers, 0.5 in inductor's pool of a compile process per core, which
+it now does without), with 2 (`agentzero-refresh`'s recipe since v4) 6.2
+GB (4.0 in the main process): no step waited for data, but each
+validation takes about a minute. Every `--val-every` steps it
 logs the validation loss (per counted frame; v1 averaged it over windows, empty ones
 included, which made it look about half as large) and headline metrics
 and saves `last.pt` (and `best.pt` on a new best); `--resume
