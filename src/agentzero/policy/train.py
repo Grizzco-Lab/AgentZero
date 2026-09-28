@@ -180,6 +180,9 @@ def validate(
         masks.append(batch["mask"].flatten().cpu().numpy())
     model.train()
     truth = {k: np.concatenate(v) for k, v in truth.items()}
+    # Soft targets (the IDM's probabilities on the corpus) count as pressed
+    # past one half
+    truth["buttons"] = truth["buttons"] > 0.5
     predicted = {k: np.concatenate(v) for k, v in predicted.items()}
     mask = np.concatenate(masks)
     metrics = evaluate(truth, predicted, mask)

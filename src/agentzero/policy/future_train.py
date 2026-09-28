@@ -198,6 +198,43 @@ def own_tracks(splits: dict, part: str, cache: Path) -> list[tuple]:
     return rows
 
 
+def held_out_tracks(
+    cache: Path,
+    corpus: Path,
+    names: set[str],
+    thresholds: np.ndarray,
+    coef: np.ndarray,
+    bias: np.ndarray,
+) -> list[tuple]:
+    """``(name, npz, count, Track)`` of the corpus jobs the index lists that
+    ``names`` holds out (videos or ``<video>/job-NN``, see
+    :func:`agentzero.policy.tokens.held_out`), with the labelling IDM's
+    actions as their truth: a button pressed where its probability passes
+    the IDM's threshold (``thresholds``), its sticks and gyro, and the
+    player's camera turn fit ``coef`` and gyro bias ``bias`` (the IDM's
+    actions are in the player's units); frames inside waves count."""
+    rows = []
+    for name, path, _ in corpus_paths(cache, corpus):
+        if name not in names and name.split("/")[0] not in names:
+            continue
+        data = np.load(path)
+        counted = data["in_wave"] & data["valid"]
+        track = Track(
+            name=name,
+            video=None,
+            constant_rate=False,
+            mask=counted,
+            buttons=data["button_probs"].astype(np.float32) > thresholds,
+            sticks=data["sticks"],
+            gyro=data["gyro"],
+            bias=bias,
+            turn_coef=coef,
+            ranges=[(int(np.argmax(data["valid"])), len(counted))],
+        )
+        rows.append((name, path, counted, track))
+    return rows
+
+
 def corpus_paths(cache: Path, corpus: Path) -> list[tuple]:
     """``(name, npz, None)`` of the labelled corpus jobs the index lists
     (dives left out)."""

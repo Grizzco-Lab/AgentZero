@@ -105,6 +105,10 @@ class PolicyConfig:
     lead: int = LEAD_FRAMES
     """Frames between the last frame seen and the predicted action; fixed at
     training time and read back by ``agentzero-play``."""
+    hidden: int = 0
+    """The transformer's width, 0 for the tokens' (``d_model``, the IDM's);
+    a wider transformer reads the tokens through a linear projection
+    (``in_proj``)."""
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -178,27 +182,29 @@ class Policy(nn.Module):
         )
         self.flow = FlowEncoder(c.height, c.width, c.d_model) if c.flow else None
         self.token_dropout = nn.Dropout(c.token_dropout)
+        width = c.hidden or c.d_model
+        self.in_proj = nn.Linear(c.d_model, width) if width != c.d_model else None
         # Learned positions within the window: live, the newest frame always
         # sits at the last position once the window is full
-        self.position = nn.Parameter(torch.randn(1, c.context, c.d_model) * 0.02)
+        self.position = nn.Parameter(torch.randn(1, c.context, width) * 0.02)
         layer = nn.TransformerEncoderLayer(
-            c.d_model,
+            width,
             c.heads,
-            c.mlp_ratio * c.d_model,
+            c.mlp_ratio * width,
             c.dropout,
             activation="gelu",
             batch_first=True,
             norm_first=True,
         )
         self.transformer = nn.TransformerEncoder(
-            layer, c.layers, norm=nn.LayerNorm(c.d_model), enable_nested_tensor=False
+            layer, c.layers, norm=nn.LayerNorm(width), enable_nested_tensor=False
         )
         self.heads = nn.ModuleDict(
-            {"buttons": nn.Linear(c.d_model, len(BUTTON_NAMES))}
-            | {name: nn.Linear(c.d_model, STICK_BINS) for name in STICK_NAMES}
-            | {name: nn.Linear(c.d_model, GYRO_BINS) for name in GYRO_NAMES}
+            {"buttons": nn.Linear(width, len(BUTTON_NAMES))}
+            | {name: nn.Linear(width, STICK_BINS) for name in STICK_NAMES}
+            | {name: nn.Linear(width, GYRO_BINS) for name in GYRO_NAMES}
             | (
-                {name: nn.Linear(c.d_model, TURN_BINS) for name in TURN_NAMES}
+                {name: nn.Linear(width, TURN_BINS) for name in TURN_NAMES}
                 if c.turn
                 else {}
             )
@@ -239,12 +245,15 @@ class Policy(nn.Module):
 
     def states(self, tokens: torch.Tensor) -> torch.Tensor:
         """The causal transformer over ``[B, T, d_model]`` tokens, ``T`` at
-        most ``context``: the ``[B, T, d_model]`` states the heads read."""
+        most ``context``: the ``[B, T, hidden]`` states the heads read."""
         t = tokens.shape[1]
         mask = nn.Transformer.generate_square_subsequent_mask(
             t, device=tokens.device, dtype=tokens.dtype
         )
-        x = self.token_dropout(tokens) + self.position[:, :t]
+        x = self.token_dropout(tokens)
+        if self.in_proj is not None:
+            x = self.in_proj(x)
+        x = x + self.position[:, :t]
         return self.transformer(x, mask=mask, is_causal=True)
 
     def temporal(self, tokens: torch.Tensor) -> dict[str, torch.Tensor]:

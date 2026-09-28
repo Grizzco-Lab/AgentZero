@@ -27,7 +27,10 @@ Two stages, the plan's stages 2 and 3:
 
 Both validate on the player's own held-out sessions (the val part, true
 input), which is what the policy should play like, and stop early on that
-loss. The checkpoint is an ordinary policy's
+loss; ``--hold-out`` keeps some of the corpus's videos or jobs out of
+training and also reports the loss on them (``val_azu``): whether the
+policy imitates the top player on play it never saw, or learns his jobs by
+heart. The checkpoint is an ordinary policy's
 (:func:`~agentzero.policy.model.load_policy`), frame encoder included, so
 ``agentzero-policy-eval`` and ``agentzero-play`` run it on video as any
 other.
@@ -98,7 +101,8 @@ class TokenTrack:
     name: str
     tokens: np.ndarray | torch.Tensor
     """float16 ``[F, d_model]``: each frame's token (the first frames have
-    none; ``ranges`` start after them); a tensor when kept on the GPU."""
+    none; ``ranges`` start after them); a tensor when kept on the GPU, int8
+    with ``scale`` when stored small."""
     mask: np.ndarray
     """bool ``[F]``: frames whose action counts."""
     buttons: np.ndarray
@@ -113,6 +117,14 @@ class TokenTrack:
     """float32 ``[3]``: the camera turn fit, NaN without one."""
     ranges: list[tuple[int, int]]
     """Frame ranges windows (and their targets) stay inside."""
+    scale: torch.Tensor | None = None
+    """float ``[d_model]``: what an int8 token's step is worth, None for
+    float16 tokens."""
+
+    def read(self, index) -> torch.Tensor:
+        """The tokens at ``index`` (a slice or frames) as a float tensor."""
+        tokens = torch.as_tensor(self.tokens[index])
+        return tokens if self.scale is None else tokens.float() * self.scale
 
 
 def idm_pos_weight(run: Path) -> np.ndarray:
@@ -154,6 +166,7 @@ def corpus_tracks(
     pos_weight: np.ndarray | None = None,
     jobs: set[str] | None = None,
     device: torch.device | None = None,
+    int8: bool = False,
 ) -> list:
     """One track per labelled corpus job under ``cache`` (``<video
     id>/job-NN.npz``, see :func:`agentzero.policy.corpus.save_job`), only
@@ -161,7 +174,9 @@ def corpus_tracks(
     token inside a wave count; the button probabilities are the soft
     targets, :func:`calibrated` with the labelling IDM's ``pos_weight`` when
     given. With ``device``, the tokens are kept there (tens of hours take
-    gigabytes)."""
+    gigabytes); ``int8`` stores them in a quarter of float32's room (each
+    dimension of each job to its largest value in 127 steps: under 1% of a
+    dimension's spread)."""
     tracks = []
     for path in sorted(cache.glob("*/job-*.npz")):
         if path.parent.name == "sessions":
@@ -170,13 +185,15 @@ def corpus_tracks(
             continue
         data = np.load(path)
         first = int(np.argmax(data["valid"]))
-        tokens = data["tokens"]
+        tokens, scale = data["tokens"], None
+        if device is not None:
+            tokens = torch.from_numpy(tokens).to(device)
+        if int8:
+            tokens, scale = quantized(tokens, first)
         tracks.append(
             TokenTrack(
                 name=f"{path.parent.name}/{path.stem}",
-                tokens=tokens
-                if device is None
-                else torch.from_numpy(tokens).to(device),
+                tokens=tokens,
                 mask=data["in_wave"],
                 buttons=data["button_probs"].astype(np.float32)
                 if pos_weight is None
@@ -186,9 +203,24 @@ def corpus_tracks(
                 bias=bias,
                 turn_coef=turn_coef,
                 ranges=[(first, len(data["valid"]))],
+                scale=scale,
             )
         )
     return tracks
+
+
+def quantized(tokens, first: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """float16 tokens ``[F, d]`` (array or tensor) as int8 and the step of
+    each dimension: its largest size from frame ``first`` on in 127 steps."""
+    x = torch.as_tensor(tokens).float()
+    scale = (x[first:].abs().amax(0) / 127).clamp(min=1e-6)
+    return (x / scale).round().clamp(-127, 127).to(torch.int8), scale
+
+
+def held_out(path: Path) -> set[str]:
+    """The corpus videos (``<video id>``) and jobs (``<video id>/job-NN``)
+    a file lists, one a line, kept out of training to score imitation on."""
+    return {line.strip() for line in path.read_text().splitlines() if line.strip()}
 
 
 def session_token_tracks(sessions, ranges, cache: Path) -> list[TokenTrack]:
@@ -261,12 +293,12 @@ class TokenWindows(Dataset):
         stop = start + self.length
         item = {}
         if self.future:
-            ahead = torch.as_tensor(track.tokens[stop : stop + self.future])
+            ahead = track.read(slice(stop, stop + self.future))
             item["ahead_count"] = torch.tensor(len(ahead))
             missing = self.future - len(ahead)
             item["ahead"] = torch.cat([ahead, ahead.new_zeros(missing, ahead.shape[1])])
         return item | {
-            "tokens": torch.as_tensor(track.tokens[start:stop]),
+            "tokens": track.read(slice(start, stop)),
             "mask": torch.from_numpy(mask),
             "buttons": torch.from_numpy(track.buttons[target]),
             "sticks": torch.from_numpy(track.sticks[target]),
@@ -284,10 +316,10 @@ class FutureHead(nn.Module):
     own token in units of each dimension's spread (``std``). Starts at
     zero: every future as the token now."""
 
-    def __init__(self, d_model: int, horizon: int):
+    def __init__(self, d_model: int, horizon: int, width: int = 0):
         super().__init__()
         self.horizon = horizon
-        self.linear = nn.Linear(d_model, horizon * d_model)
+        self.linear = nn.Linear(width or d_model, horizon * d_model)
         nn.init.zeros_(self.linear.weight)
         nn.init.zeros_(self.linear.bias)
         self.register_buffer("std", torch.ones(d_model))
@@ -298,12 +330,12 @@ class FutureHead(nn.Module):
         positions of ``batch["mask"]``.
 
         Args:
-            states: ``[B, T, d]`` the transformer's states.
+            states: ``[B, T, width]`` the transformer's states.
             batch: :class:`TokenWindows`' ``tokens`` ``[B, T, d]``, ``ahead``
                 ``[B, horizon, d]``, ``ahead_count`` ``[B]`` and ``mask``.
         """
-        b, t, d = states.shape
-        k = self.horizon
+        b, t, _ = states.shape
+        k, d = self.horizon, batch["tokens"].shape[-1]
         sequence = torch.cat([batch["tokens"].float(), batch["ahead"].float()], 1)
         # Position i's future: tokens i + 1 to i + k
         future = sequence.unfold(1, k, 1)[:, 1 : t + 1].transpose(-1, -2)
@@ -332,7 +364,7 @@ def token_spread(
         )
         if len(frames):
             chosen = rng.choice(frames, min(per, len(frames)), replace=False)
-            picked.append(torch.as_tensor(track.tokens[np.sort(chosen)]).float().cpu())
+            picked.append(track.read(np.sort(chosen)).float().cpu())
     return torch.cat(picked).std(0).clamp(min=1e-3)
 
 
@@ -386,6 +418,28 @@ def main() -> None:
         help="B2: also predict the next frames' tokens (an auxiliary loss)",
     )
     parser.add_argument("--future-horizon", type=int, default=8)
+    parser.add_argument(
+        "--hidden", type=int, default=0, help="the transformer's width (0: the IDM's)"
+    )
+    parser.add_argument("--layers", type=int, help="default: the IDM's")
+    parser.add_argument("--heads", type=int, help="default: the IDM's")
+    parser.add_argument(
+        "--fresh",
+        action="store_true",
+        help="the transformer and heads from scratch, only the frame encoder "
+        "from --init-idm",
+    )
+    parser.add_argument(
+        "--hold-out",
+        type=Path,
+        help="a file of corpus videos (or <video>/job-NN) to leave out and "
+        "validate on (and for agentzero-future-eval --azu)",
+    )
+    parser.add_argument(
+        "--int8-tokens",
+        action="store_true",
+        help="the corpus's tokens as int8 on the GPU (room for bigger models)",
+    )
     args = parser.parse_args()
     yield_to_desktop()
     random.seed(args.seed)
@@ -403,14 +457,22 @@ def main() -> None:
         # The IDM's sizes: its per-frame layers made the tokens
         sizes = ("d_model", "layers", "heads", "mlp_ratio", "height", "width")
         sizes += ("motion", "pool", "flow", "turn")
+        chosen = {"layers": args.layers, "heads": args.heads}
         config = PolicyConfig(
             context=args.context,
             dropout=args.dropout,
             token_dropout=args.token_dropout,
             lead=args.lead,
-            **{k: v for k, v in idm["config"].items() if k in sizes},
+            hidden=args.hidden,
+            **{k: v for k, v in idm["config"].items() if k in sizes}
+            | {k: v for k, v in chosen.items() if v},
         )
         model = Policy(config, pretrained=False)
+        if args.fresh:  # the frame encoder and cell motion only
+            parts = ("encoder.", "flow.")
+            idm = {
+                "model": {k: v for k, v in idm["model"].items() if k.startswith(parts)}
+            }
         counts = init_from_idm(model, idm)
         print(f"from {args.init_idm}: {counts['copied']} tensors copied")
     else:
@@ -446,7 +508,15 @@ def main() -> None:
             f"{job['id']}/job-{job['job']:02d}"
             for job in read_segments(args.corpus_dir / "segments.jsonl")
         }
-        train_tracks = corpus_tracks(args.cache, coef, bias, weight, jobs, device)
+        azu_tracks = []
+        if args.hold_out:  # validated on, never trained on
+            held = held_out(args.hold_out)
+            kept = {j for j in jobs if j in held or j.split("/")[0] in held}
+            jobs -= kept
+            azu_tracks = corpus_tracks(args.cache, coef, bias, weight, kept)
+        train_tracks = corpus_tracks(
+            args.cache, coef, bias, weight, jobs, device, args.int8_tokens
+        )
         labelled = len(list(args.cache.glob("*/job-*.npz")))
         print(
             f"{len(train_tracks)} of {labelled} labelled jobs in the index "
@@ -454,7 +524,7 @@ def main() -> None:
             flush=True,
         )
     else:
-        train_tracks = own_train
+        train_tracks, azu_tracks = own_train, []
     future = args.future_horizon if args.future_weight > 0 else 0
     train_set = TokenWindows(
         train_tracks, args.context, args.lead, 1, args.min_context, future
@@ -488,7 +558,7 @@ def main() -> None:
     optimizer = make_optimizer(model, args.lr, args.lr)
     head, extra = None, {}
     if future:
-        head = FutureHead(model.config.d_model, future)
+        head = FutureHead(model.config.d_model, future, model.config.hidden)
         saved = (
             torch.load(args.init, map_location="cpu", weights_only=False)
             if args.init
@@ -521,6 +591,12 @@ def main() -> None:
     )
     train_loader = DataLoader(train_set, args.batch, sampler=sampler, drop_last=True)
     val_loader = DataLoader(val_set, 64)
+    azu_loader = DataLoader(
+        TokenWindows(
+            azu_tracks, args.context, args.lead, args.context, args.min_context
+        ),
+        64,
+    )
     log = (args.out / "metrics.jsonl").open("a")
     model.train()
     best, stale = math.inf, 0
@@ -593,12 +669,23 @@ def main() -> None:
             best = val["loss_total"] if improved else best
             stale = 0 if improved else stale + 1
             log.write(json.dumps({"step": step, "split": "val"} | val) + "\n")
+            azu = ""
+            if azu_tracks:  # the held-out Azu jobs: overfitting his play?
+                azu_val, _ = validate(
+                    model, azu_loader, device, pos_weight, args.component_weight
+                )
+                log.write(
+                    json.dumps({"step": step, "split": "val_azu"} | azu_val) + "\n"
+                )
+                azu = f"  held-out Azu loss {azu_val['loss_total']:.3f}"
             log.flush()
             print(
                 f"  val {step:5}: loss {val['loss_total']:.3f}  button F1 "
                 f"{val['button_f1']:.3f}  onset F1 {val['onset_f1']:.3f}  "
                 f"turn r x/y {val.get('turn_corr_x', 0):.2f}/"
-                f"{val.get('turn_corr_y', 0):.2f}" + ("  (best)" if improved else ""),
+                f"{val.get('turn_corr_y', 0):.2f}"
+                + azu
+                + ("  (best)" if improved else ""),
                 flush=True,
             )
             if head is not None:

@@ -323,6 +323,7 @@ def score(
     prior: dict[str, np.ndarray],
     latched: ButtonLatch,
     tune: bool = False,
+    effect: bool = False,
 ) -> tuple[dict, dict[str, np.ndarray] | None]:
     """Score predictions of the held-out tracks' targets next to the
     references (see the module docs).
@@ -340,6 +341,8 @@ def score(
         tune: tune the latch on these targets (the ``policy`` row then uses
             it) and score ``latch_cv``, each track through a latch tuned on
             the others.
+        effect: also the effect-aware scores
+            (:func:`agentzero.idm.evaluate.effect_metrics`).
 
     Returns:
         The scores by row (``per_frame``, the references, ``policy``,
@@ -413,7 +416,7 @@ def score(
             k: v for k, v in per_frame.items() if k in guesses["per_frame"]
         } | {"buttons": pressed}
     for name, guess in guesses.items():
-        results[name] = evaluate(truth, guess, mask)
+        results[name] = evaluate(truth, guess, mask, effect=effect)
         results[name]["presses"] = press_rates(guess["buttons"], mask, starts)
     results["truth"] = {"presses": press_rates(truth["buttons"], mask, starts)}
     return results, params

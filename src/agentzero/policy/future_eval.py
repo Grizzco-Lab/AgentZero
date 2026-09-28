@@ -25,13 +25,20 @@ checks that the two agree). Rows:
   frames of predicted future.
 
 With an IDM checkpoint instead of a v2 one, only the oracle and
-``--policy`` rows.
+``--policy`` rows. ``--azu FILE`` scores every row a second time, under
+``azu``, on held-out jobs of the corpus (videos or jobs a file lists, as
+``agentzero-policy-tokens --hold-out`` leaves them out of training)
+against the labelling IDM's actions: whether a policy imitates the top
+player, where the player's own jobs tell whether its controls are sane.
+``--effect`` adds the effect-aware scores
+(:func:`agentzero.idm.evaluate.effect_metrics`).
 
 Usage::
 
     uv run agentzero-future-eval --checkpoint runs/policy/v2/best.pt
         [--policy runs/policy/v1/best.pt ...] [--aheads 4 8 16 20] [--json FILE]
         [--frozen 4 8] [--latency] [--preview DIR] [--save-latch]
+        [--azu runs/policy/v2-ladder/azu-held-out.txt] [--effect]
     uv run agentzero-future-eval --checkpoint runs/v4/best.pt --aheads 4 8 16 20
 """
 
@@ -70,9 +77,11 @@ from agentzero.policy.future_train import (
     FeatureStore,
     build_store,
     corpus_paths,
+    held_out_tracks,
     own_tracks,
 )
 from agentzero.policy.model import Policy, Stream, button_latch, load_policy
+from agentzero.policy.tokens import held_out
 from agentzero.policy.train import MIN_CONTEXT
 
 BATCH = 256
@@ -159,25 +168,29 @@ def track_rows(
     begin = np.maximum(g_first, g_seen - c.context + 1)
     horizon = max([*frozen, *(a for _, a in readouts.values())], default=0)
     future = torch.zeros(n, LAG + horizon, c.d_model, device=device)
-    parts_v1 = {name: [] for name in policies}
-    for length, rows in grouped(g_seen - begin + 1):
+    for length, rows in grouped(g_seen - begin + 1) if horizon else ():
         index = torch.from_numpy(begin[rows][:, None] + np.arange(length)).to(device)
         with torch.autocast(device.type, torch.bfloat16):
-            tokens = store.policy_tokens(model, index)
-            if horizon:
-                frames, motion = model.predictor(
-                    tokens,
-                    store.frame[index - LAG].float(),
-                    store.motion[index].float(),
-                )
-                last = index[:, -1:] + torch.arange(-1, 1, device=device)
-                future[rows] = model.future_tokens(
-                    frames[:, -1], motion[:, -1], store.motion[last].float(), horizon
-                ).float()
-            for name, policy in policies.items():
-                out = policy.temporal(tokens)
-                parts_v1[name].append((rows, {k: v[:, -1] for k, v in out.items()}))
-    probs = {name: to_probs(parts, n) for name, parts in parts_v1.items()}
+            frames, motion = model.predictor(
+                store.policy_tokens(model, index),
+                store.frame[index - LAG].float(),
+                store.motion[index].float(),
+            )
+            last = index[:, -1:] + torch.arange(-1, 1, device=device)
+            future[rows] = model.future_tokens(
+                frames[:, -1], motion[:, -1], store.motion[last].float(), horizon
+            ).float()
+    # Each policy over its own context, its newest position
+    probs = {}
+    for name, policy in policies.items():
+        start = np.maximum(g_first, g_seen - policy.config.context + 1)
+        parts = []
+        for length, rows in grouped(g_seen - start + 1):
+            index = torch.from_numpy(start[rows][:, None] + np.arange(length))
+            with torch.autocast(device.type, torch.bfloat16):
+                out = policy.temporal(store.policy_tokens(model, index.to(device)))
+            parts.append((rows, {k: v[:, -1] for k, v in out.items()}))
+        probs[name] = to_probs(parts, n)
 
     def run(name, readout, start, stop, read, predicted=None, ahead=0):
         """Readout windows over frames ``[start, stop)`` (measured), then
@@ -457,6 +470,12 @@ def main() -> None:
     parser.add_argument("--moments", type=int, nargs="*", default=[])
     parser.add_argument("--no-score", action="store_true")
     parser.add_argument(
+        "--azu",
+        type=Path,
+        help="held-out corpus videos or jobs (a file) scored against the IDM's labels",
+    )
+    parser.add_argument("--effect", action="store_true", help="effect-aware scores")
+    parser.add_argument(
         "--save-latch",
         action="store_true",
         help="save the latch tuned for the v2 row in the checkpoint, as "
@@ -493,17 +512,34 @@ def main() -> None:
     cache = args.cache or CACHE / idm_path.resolve().parent.name
     val_rows = own_tracks(splits, "val", cache)
     train_rows = own_tracks(splits, "train", cache)
-    rows = val_rows
+    own = [row[3] for row in train_rows]
+    azu_rows = []
+    if args.azu:  # the IDM's actions in the player's units, as for training
+        coefs = [t.turn_coef for t in own if not np.isnan(t.turn_coef).any()]
+        azu_rows = held_out_tracks(
+            cache,
+            args.corpus_dir,
+            held_out(args.azu),
+            idm["model"]["button_thresholds"].numpy(),
+            np.mean(coefs, 0).astype(np.float32),
+            np.mean([t.bias for t in own], 0).astype(np.float32),
+        )
+    rows = val_rows + azu_rows
     if args.preview:  # the frames to show predictions as: some of the corpus
         rows = corpus_paths(cache, args.corpus_dir)[::PREVIEW_JOBS] + train_rows + rows
     store = build_store(rows, model, device)
-    tracks = [t for t in store.tracks if t.name in {r[0] for r in val_rows}]
+    parts = {
+        part: [t for t in store.tracks if t.name in {r[0] for r in part_rows}]
+        for part, part_rows in (("player", val_rows), ("azu", azu_rows))
+        if part_rows
+    }
+    tracks = parts["player"]
     labelled = [t.labelled for t in tracks]
     results: dict = {}
-    per_row: dict[str, list[dict]] = {}
+    per_row: dict[str, dict[str, list[dict]]] = {part: {} for part in parts}
     policies = {path.parent.name: load_policy(path, device) for path in args.policy}
-    if not args.no_score:
-        for track in tracks:
+    for part, part_tracks in parts.items() if not args.no_score else ():
+        for track in part_tracks:
             target, probs = track_rows(
                 store,
                 model,
@@ -519,7 +555,7 @@ def main() -> None:
                 decoded = decode_probabilities(
                     p, source.button_thresholds.cpu().numpy()
                 )
-                per_row.setdefault(name, []).append({"target": target} | decoded)
+                per_row[part].setdefault(name, []).append({"target": target} | decoded)
             print(f"{track.name}: {len(target)} targets", flush=True)
     if args.latency:
         frames = video_frames(labelled[0], 700, 360, 640).to(device)
@@ -538,21 +574,32 @@ def main() -> None:
     del store  # the rest runs on the CPU
     if device.type == "cuda":
         torch.cuda.empty_cache()
-    prior = action_prior([row[3] for row in train_rows])
-    for name, predictions in per_row.items():
-        source = policies.get(name, model)
-        scores, params = score(
-            labelled, predictions, model.config.lead, prior, button_latch(source), True
-        )
-        scores["turn_scale"] = turn_scale(labelled, predictions)
-        scores["latch"] = {k: v.tolist() for k, v in params.items()}
-        results[name] = scores
-        if name == "v2" and args.save_latch:
-            save_latch(args.checkpoint, params)
-            print(f"latch saved in {args.checkpoint}")
-        print(f"\n== {name}")
-        print_scores(scores, model.config.lead)
-        print(f"turn spread against yours: {scores['turn_scale']}", flush=True)
+    prior = action_prior(own)
+    for part, rows_of_part in per_row.items():
+        truth = [t.labelled for t in parts[part]]
+        for name, predictions in rows_of_part.items():
+            source = policies.get(name, model)
+            scores, params = score(
+                truth,
+                predictions,
+                model.config.lead,
+                prior,
+                button_latch(source),
+                True,
+                args.effect,
+            )
+            scores["turn_scale"] = turn_scale(truth, predictions)
+            scores["latch"] = {k: v.tolist() for k, v in params.items()}
+            if part == "player":
+                results[name] = scores
+            else:
+                results.setdefault(part, {})[name] = scores
+            if name == "v2" and part == "player" and args.save_latch:
+                save_latch(args.checkpoint, params)
+                print(f"latch saved in {args.checkpoint}")
+            print(f"\n== {name}" + ("" if part == "player" else f" ({part})"))
+            print_scores(scores, model.config.lead)
+            print(f"turn spread against the truth: {scores['turn_scale']}", flush=True)
     if args.json:
         args.json.write_text(json.dumps(results, indent=1) + "\n")
 

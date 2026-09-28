@@ -9,6 +9,7 @@ import struct
 import subprocess
 import sys
 import time
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -63,9 +64,9 @@ REPLAY_KEYS = {"t_ms", "buttons", "left_stick", "right_stick", "gyro", "accel", 
 """The fields procon-rs's replay ``Action`` accepts (it refuses others)."""
 
 
-def tiny_policy(seed: int = 0) -> Policy:
+def tiny_policy(seed: int = 0, hidden: int = 0) -> Policy:
     torch.manual_seed(seed)
-    return Policy(TINY, pretrained=False).eval()
+    return Policy(replace(TINY, hidden=hidden), pretrained=False).eval()
 
 
 def random_frames(b: int, t: int, seed: int = 0) -> torch.Tensor:
@@ -144,9 +145,13 @@ def test_policy_is_causal():
         assert not torch.allclose(a[key][:, k], b[key][:, k])
 
 
+@pytest.mark.parametrize("hidden", [0, 48])
 @torch.no_grad()
-def test_stream_matches_the_whole_window():
-    model = tiny_policy()
+def test_stream_matches_the_whole_window(hidden):
+    # hidden 48: a transformer wider than the tokens (32) reads them through
+    # its input projection, live as over the whole window
+    model = tiny_policy(hidden=hidden)
+    assert (model.in_proj is None) == (hidden == 0)
     frames = random_frames(1, 14, seed=1)
     stream = Stream(model)
     steps = [stream.step(frame) for frame in frames[0]]
@@ -301,6 +306,15 @@ def test_token_windows(tmp_path):
     head.linear.bias.data = perfect[-1]  # right for the last position only
     batch["mask"][0, :-1] = False
     assert head.loss(states, batch) < 1e-6 < guessed
+    # Stored as int8 on the way to the GPU: the same tokens within a step
+    (small,) = corpus_tracks(tmp_path, coef, np.zeros(3, np.float32), int8=True)
+    assert small.tokens.dtype == torch.int8
+    exact = arrays["tokens"][HISTORY:].astype(np.float32)
+    read = small.read(slice(HISTORY, frames)).numpy()
+    step = np.abs(exact).max(0) / 127
+    assert (np.abs(read - exact) <= step / 2 + 1e-6).all()
+    item = TokenWindows([small], length, lead, stride=1, min_context=3)[0]
+    np.testing.assert_allclose(item["tokens"], exact[:length], atol=step.max())
     # An IDM trained with pressed frames weighing 3 says 0.5 for odds of 1/3
     np.testing.assert_allclose(
         calibrated(np.array([0.5, 0.0, 1.0]), np.array([3.0, 3.0, 3.0])),
