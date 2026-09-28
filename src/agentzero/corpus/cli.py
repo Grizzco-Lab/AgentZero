@@ -10,7 +10,8 @@
   (:func:`agentzero.corpus.pipeline.check_video`);
 - ``download``: kept videos into the corpus until the Salmon Run hours
   reach ``--target-hours``, each cut and moved as it finishes;
-- ``cut``: finish staged videos; ``--redo`` scans the corpus's videos again;
+- ``cut``: finish staged videos, and cut older cuts again; ``--redo`` all
+  of the corpus's videos (from the HUD files next to them, else scanning);
 - ``run``: ``check`` and ``download`` at once (downloads start with the
   first kept videos and wait for more while the check runs);
 - ``status``: counts and hours at each stage;
@@ -387,11 +388,11 @@ def main() -> None:
     download_args(downloading)
 
     cutting = commands.add_parser(
-        "cut", help="finish staged videos; --redo scans the corpus again"
+        "cut", help="finish staged videos; --redo cuts the corpus again"
     )
     cutting.add_argument("--ids", nargs="+", help="only these videos")
     cutting.add_argument(
-        "--redo", action="store_true", help="scan videos already cut again"
+        "--redo", action="store_true", help="cut videos already cut again"
     )
 
     running = commands.add_parser("run", help="check and download at once")

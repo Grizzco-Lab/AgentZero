@@ -370,10 +370,11 @@ exit 1
 def test_partial_files_and_memory(tmp_path):
     corpus = Corpus(tmp_path / "corpus", tmp_path / "staging")
     corpus.make_dirs()
-    for name in ("x.f298.mp4.part", "x.f140.m4a", "y.mp4"):
+    (corpus.staging / "30fps").mkdir()
+    for name in ("x.f298.mp4.part", "x.f140.m4a", "y.mp4", "30fps/x.mp4"):
         (corpus.staging / name).write_bytes(b"1")
     pipeline.remove_partial(corpus, "x")
-    assert sorted(p.name for p in corpus.staging.iterdir()) == ["y.mp4"]
+    assert sorted(p.name for p in corpus.staging.rglob("*.*")) == ["y.mp4"]
     assert pipeline.available_gb() > 0
 
 

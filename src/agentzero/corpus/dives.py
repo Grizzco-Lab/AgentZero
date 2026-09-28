@@ -44,9 +44,6 @@ wave played, or the job's start when wave 1 is thrown).
 
 import statistics
 
-METHOD = 1
-"""Bumped when the rules change."""
-
 WIPE_QUIET_S = 10.0
 """Seconds without a timer on the HUD after a countdown breaks off that make
 it a wipe (the failure banner, then the results; a cut in the stream shows

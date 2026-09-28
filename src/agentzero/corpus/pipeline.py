@@ -463,10 +463,12 @@ def download_order(entries: list[dict]) -> list[dict]:
 
 
 def remove_partial(corpus: Corpus, video_id: str) -> None:
-    """Delete a video's files in the staging folder (a download given up)."""
+    """Delete a video's files in the staging folder (a download given up),
+    its transcode included."""
     for path in corpus.staging.glob(f"{video_id}.*"):
         if path.is_file():
             path.unlink()
+    (corpus.staging / f"{transcode.FPS}fps" / f"{video_id}.mp4").unlink(missing_ok=True)
 
 
 def available_gb() -> float:
@@ -723,7 +725,8 @@ class Finisher(threading.Thread):
     def check_hud(self, video_id: str, source: Path, out: Path) -> str:
         """Read the HUD at a few moments of the waves the cut found
         (:func:`agentzero.corpus.transcode.hud_times`) in a video and its
-        transcode; raise if their timers differ."""
+        transcode; raise if the timers differ at half of those both read (a
+        shift in time changes them all; a misread digit, one)."""
         table = self.corpus.staging / f"{video_id}.{CUT_FILES[0]}"
         times = transcode.hud_times(json.loads(table.read_text())["waves"])
         if not times:
@@ -731,9 +734,10 @@ class Finisher(threading.Thread):
         before = hud.read_at(source, times, self.binary, self.stop.track)
         after = hud.read_at(out, times, self.binary, self.stop.track)
         both, differ = transcode.compare_hud(before, after)
-        if differ:
+        if differ and 2 * len(differ) >= both:
             raise RuntimeError(f"the HUD moved in the transcode: {'; '.join(differ)}")
-        return f"{both} of {len(times)} moments read alike"
+        alike = f"{both - len(differ)} of {len(times)} moments read alike"
+        return alike + "".join(f"; {d}" for d in differ)
 
     def finish(self, entry: dict) -> None:
         """Finish one video: a staged download, or a video of the corpus to
