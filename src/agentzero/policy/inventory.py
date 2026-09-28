@@ -8,6 +8,9 @@ Two sources are counted:
   reader's wave table in ``sessions.json``), whether each is a job or the
   lobby's practice area, and which part of ``splits.json`` it belongs to.
   Only job sessions teach a policy; practice sessions train the IDM alone.
+  With ``--presses``, also each button's presses and held frames, per kind
+  of session, over the frames that count (it reads every controller log):
+  how rare the special (the right stick's click) and the d-pad signals are.
 - **Videos of other players on disk**: the #vod-review corpus
   (``<knowledge>/corpus/vod-review.jsonl``, one reviewed VOD per line) and
   every video file under ``<knowledge>/media`` (YouTube downloads and
@@ -21,7 +24,7 @@ Nothing is written; ``--json`` saves the numbers.
 Usage::
 
     uv run agentzero-inventory [--root DATASET] [--knowledge KNOWLEDGE]
-        [--splits splits.json] [--json inventory.json]
+        [--splits splits.json] [--presses] [--json inventory.json]
 """
 
 import argparse
@@ -30,8 +33,17 @@ import subprocess
 from collections import Counter
 from pathlib import Path
 
-from agentzero.data.controllable import read_controllable
-from agentzero.data.session import find_sessions, header_frame_count, read_sessions
+import numpy as np
+
+from agentzero.data.controllable import controllable_mask, read_controllable
+from agentzero.data.controller import BUTTON_NAMES
+from agentzero.data.dataset import decodable_frames
+from agentzero.data.session import (
+    find_sessions,
+    header_frame_count,
+    load_session,
+    read_sessions,
+)
 from agentzero.refresh import DATASET, is_recording
 
 KNOWLEDGE = DATASET.parent / "Knowledge"
@@ -167,6 +179,67 @@ def hours(seconds: float) -> str:
     return f"{seconds / 3600:.2f} h"
 
 
+def press_counts(
+    buttons: np.ndarray, mask: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Presses (the first frame of each press) and held frames of each
+    button, over the frames in ``mask``.
+
+    Args:
+        buttons: bool ``[F, 22]``.
+        mask: bool ``[F]``, frames that count.
+
+    Returns:
+        int ``[22]`` presses and int ``[22]`` held frames.
+    """
+    before = np.zeros_like(buttons)
+    before[1:] = buttons[:-1]
+    onsets = buttons & ~before
+    return onsets[mask].sum(0), buttons[mask].sum(0)
+
+
+def press_summary(root: Path, rows: list[dict]) -> dict:
+    """Presses and held frames of each button per kind of session, over the
+    frames with a controller report where the game follows the controller.
+
+    Args:
+        root: the dataset root.
+        rows: :func:`session_rows`' rows (their ``session`` and ``kind``).
+
+    Returns:
+        ``{kind: {"frames": n, "buttons": {name: {"presses", "held"}}}}``,
+        buttons never held left out.
+    """
+    masks = read_controllable()
+    totals = {}
+    for row in rows:
+        total = totals.setdefault(
+            row["kind"],
+            {"frames": 0, "presses": np.zeros(len(BUTTON_NAMES), int), "held": 0},
+        )
+        for segment in load_session(root / row["session"]).segments:
+            frames = decodable_frames(segment)
+            actions = segment.actions
+            mask = actions.mask[:frames] & controllable_mask(
+                row["session"], segment.video.name, frames, masks
+            )
+            presses, held = press_counts(actions.buttons[:frames], mask)
+            total["frames"] += int(mask.sum())
+            total["presses"] = total["presses"] + presses
+            total["held"] = total["held"] + held
+    return {
+        kind: {
+            "frames": total["frames"],
+            "buttons": {
+                name: {"presses": int(p), "held": int(h)}
+                for name, p, h in zip(BUTTON_NAMES, total["presses"], total["held"])
+                if h
+            },
+        }
+        for kind, total in totals.items()
+    }
+
+
 def summarize(sessions: list[dict], media: list[dict], corpus: dict) -> dict:
     """Totals of :func:`session_rows` and :func:`media_rows`."""
     by_kind = {}
@@ -253,6 +326,16 @@ def print_report(sessions: list[dict], summary: dict) -> None:
         f"{corpus.get('on_disk_by_era')}"
     )
     print("\nTop players' videos: none yet (sources to be named by the user)")
+    for kind, total in summary.get("presses", {}).items():
+        minutes = total["frames"] / 30 / 60
+        print(f"\nPresses in {kind} sessions ({minutes:.1f} minutes that count)")
+        buttons = sorted(total["buttons"].items(), key=lambda kv: -kv[1]["held"])
+        for name, counts in buttons:
+            print(
+                f"{name:8} {counts['presses']:6} presses "
+                f"({counts['presses'] / minutes:5.2f} a minute), held "
+                f"{counts['held'] / total['frames']:6.2%} of frames"
+            )
 
 
 def main() -> None:
@@ -261,6 +344,9 @@ def main() -> None:
     parser.add_argument("--root", type=Path, default=DATASET, help="sessions")
     parser.add_argument("--knowledge", type=Path, default=KNOWLEDGE)
     parser.add_argument("--splits", type=Path, default=Path("splits.json"))
+    parser.add_argument(
+        "--presses", action="store_true", help="count presses (reads every log)"
+    )
     parser.add_argument("--json", type=Path, help="also write the numbers here")
     args = parser.parse_args()
     splits = json.loads(args.splits.read_text()) if args.splits.is_file() else None
@@ -268,6 +354,8 @@ def main() -> None:
     media = media_rows(args.knowledge) if args.knowledge.is_dir() else []
     corpus = corpus_summary(args.knowledge)
     summary = summarize(sessions, media, corpus)
+    if args.presses:
+        summary["presses"] = press_summary(args.root, sessions)
     print_report(sessions, summary)
     if args.json:
         args.json.write_text(

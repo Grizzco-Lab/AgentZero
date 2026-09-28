@@ -28,6 +28,7 @@ from agentzero.policy.actions import (
 )
 from agentzero.policy.data import PolicyWindows, Track, action_prior
 from agentzero.policy.evaluate import references, scored_positions
+from agentzero.policy.inventory import press_counts
 from agentzero.policy.model import (
     HISTORY,
     Policy,
@@ -355,3 +356,16 @@ def test_press_summary():
     assert "60.0 presses a minute" in lines[0]  # 2 presses in 2 s
     assert "pushed 25.0%" in lines[1] and "yaw 70 deg/s" in lines[1]
     assert play.press_summary([]) == []
+
+
+def test_press_counts():
+    buttons = np.zeros((10, 22), bool)
+    buttons[2:5, 0] = True  # one press held 3 frames
+    buttons[7, 0] = True  # a second press, in a frame that does not count
+    buttons[:, 1] = True  # held throughout: one press, at frame 0
+    mask = np.ones(10, bool)
+    mask[7] = False
+    presses, held = press_counts(buttons, mask)
+    assert (presses[0], held[0]) == (1, 3)
+    assert (presses[1], held[1]) == (1, 9)
+    assert not presses[2:].any() and not held[2:].any()
