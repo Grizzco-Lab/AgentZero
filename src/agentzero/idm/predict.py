@@ -243,7 +243,7 @@ def shared_token_outputs(
     a window's first frame gets no motion, exactly as a window run alone;
     then each window goes through the transformer
     (:meth:`~agentzero.idm.model.IDM.temporal`). With half-window strides
-    that is about 40% of the frame encoder's work and half the decoding.
+    that is about 60% of the frame encoder's work and half the decoding.
     Yields ``(starts, probabilities)``; at the end, ``keep`` (if given) gets
     the frames' own tokens: ``frame`` ``[F, d_model]``, the frame encoder's
     (valid from frame ``back`` to ``F - ahead``, see :func:`edge_positions`),

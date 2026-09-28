@@ -1896,6 +1896,19 @@ prediction = <span class="tk-f">decode_probabilities</span>(acc / weight_sum[:, 
           </figure>
         </div>
         <p>
+          Since 2026-09-28 each frame is decoded once and its token (the frame
+          encoder's vector plus the cell motion) computed once, and the windows
+          that overlap share it: a token depends on its frame and the stem's two
+          neighbours on each side only, so only the three positions at a
+          window's start (the zero padding, and the first frame's missing
+          difference) and the two at its end are encoded from the window's own
+          frames; every window's outputs stay what it gives alone. The frame
+          encoder does about 60% of the work it did (the stem sees ten frames
+          and the ResNet five more per window), decoding half, on a thread ahead
+          of the model. On a 6.7-minute job session that is 42 s instead of 111
+          s end to end: 9.5× real time instead of 3.6×.
+        </p>
+        <p>
           Try longer windows below. The frame encoder dominates everything: it
           runs once per frame, while the time model's attention stays cheap even
           at 1800 tokens. The rough numbers use ResNet-18 at 640×360 (≈11 GMACs

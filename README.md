@@ -398,7 +398,18 @@ sessions recorded with sound; the others get a learned "no sound" input.
 
 **Prediction and evaluation.** Windows slide by half a window; each frame's
 probabilities are averaged over the windows covering it, weighted by how
-central it sits in each. The output is in the labels format plus
+central it sits in each. Each frame is decoded once, in order, on a thread
+ahead of the model, and its token (the frame encoder's vector plus the cell
+motion) is computed once and shared by the windows that hold it: only the 3
+positions at a window's start and the 2 at its end see past its edge, and
+those are encoded from the window's own frames, so every window's outputs
+are what it gives alone (`--no-reuse` runs each window alone, as before;
+bit for bit on the CPU, within bf16 rounding on the GPU: on the session
+below 4 of 12,023 frames differ in a button, 29 in a stick bin, the gyro
+by at most 0.017°/frame). On a 6.7-minute job session (2026-09-27_14-54-32,
+v4, RTX 4070 SUPER) prediction takes 42 s end to end instead of 111 s:
+9.5× real time instead of 3.6× (82 s with every window alone but FFmpeg's
+threads). The output is in the labels format plus
 `button_probs` and, from v2 on, `camera_turn` (`[x, y]`, pixels per frame
 at 640×360). `--video FILE` labels any video file without a session,
 controller log, calibration or mask: frames are sampled at 30 fps from
