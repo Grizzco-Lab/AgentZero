@@ -80,6 +80,7 @@ from agentzero.policy.future import (
     read_position,
     save_v2,
 )
+from agentzero.policy.scene import SCENE_DIM, load_scene, scene_file, scene_index
 from agentzero.policy.train import MIN_CONTEXT
 from agentzero.refresh import is_recording
 
@@ -114,7 +115,13 @@ class FeatureStore:
     """The IDM frame vectors, cell motion and counted frames of many videos,
     each in one tensor (see the module docs)."""
 
-    def __init__(self, paths: list[tuple[str, Path, np.ndarray | None]], model, device):
+    def __init__(
+        self,
+        paths: list[tuple[str, Path, np.ndarray | None]],
+        model,
+        device,
+        scene: Path | None = None,
+    ):
         """
         Args:
             paths: ``(name, npz, count)`` per video: its cached arrays
@@ -123,6 +130,8 @@ class FeatureStore:
             model: a :class:`~agentzero.policy.future.PredictThenAct`, whose
                 flow encoder turns motion into tokens.
             device: where the tensors live.
+            scene: the scene features' cache (:mod:`agentzero.policy.scene`):
+                each frame's in :attr:`scene` (zeros for videos without).
         """
         lengths = [len(np.load(path)["valid"]) for _, path, _ in paths]
         total = sum(lengths)
@@ -130,6 +139,11 @@ class FeatureStore:
         self.frame = torch.zeros(total, d, dtype=torch.float16, device=device)
         self.motion = torch.zeros(total, MOTION, dtype=torch.float16, device=device)
         self.count = torch.zeros(total, dtype=torch.bool, device=device)
+        self.scene = None
+        if scene is not None:
+            self.scene = torch.zeros(
+                total, SCENE_DIM, dtype=torch.float16, device=device
+            )
         self.tracks: list[FeatureTrack] = []
         offset = 0
         for (name, path, count), n in zip(paths, lengths):
@@ -147,6 +161,9 @@ class FeatureStore:
             counted[: min(n, len(given))] = given[:n]
             self.count[offset : offset + n] = torch.from_numpy(counted).to(device)
             self.count[offset : offset + FIRST_VECTOR + LAG] = False
+            if scene is not None and scene_file(scene, name).is_file():
+                features = load_scene(scene, name, n)[scene_index(np.arange(n))]
+                self.scene[offset : offset + n] = torch.from_numpy(features).to(device)
             self.tracks.append(FeatureTrack(name, offset, n, [(0, n)]))
             offset += n
         self.device = device
@@ -250,11 +267,11 @@ def corpus_paths(cache: Path, corpus: Path) -> list[tuple]:
     return rows
 
 
-def build_store(rows: list[tuple], model, device) -> FeatureStore:
+def build_store(rows: list[tuple], model, device, scene=None) -> FeatureStore:
     """A :class:`FeatureStore` of ``rows`` (``(name, npz, count[, Track])``),
     the player's tracks keeping their :class:`~agentzero.policy.data.Track`
-    and split ranges."""
-    store = FeatureStore([row[:3] for row in rows], model, device)
+    and split ranges; ``scene``, the scene features' cache."""
+    store = FeatureStore([row[:3] for row in rows], model, device, scene)
     for track, row in zip(store.tracks, rows):
         if len(row) > 3:
             track.labelled = row[3]

@@ -109,6 +109,9 @@ class PolicyConfig:
     """The transformer's width, 0 for the tokens' (``d_model``, the IDM's);
     a wider transformer reads the tokens through a linear projection
     (``in_proj``)."""
+    scene: int = 0
+    """Numbers a frame of scene features (:mod:`agentzero.policy.scene`)
+    added to each token through ``scene_proj``, 0 for none."""
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -184,6 +187,14 @@ class Policy(nn.Module):
         self.token_dropout = nn.Dropout(c.token_dropout)
         width = c.hidden or c.d_model
         self.in_proj = nn.Linear(c.d_model, width) if width != c.d_model else None
+        self.scene_proj = None
+        if c.scene:
+            # Starts at zero: the policy as without the scene
+            self.scene_proj = nn.Sequential(
+                nn.LayerNorm(c.scene), nn.Linear(c.scene, c.d_model)
+            )
+            nn.init.zeros_(self.scene_proj[1].weight)
+            nn.init.zeros_(self.scene_proj[1].bias)
         # Learned positions within the window: live, the newest frame always
         # sits at the last position once the window is full
         self.position = nn.Parameter(torch.randn(1, c.context, width) * 0.02)
@@ -243,10 +254,18 @@ class Policy(nn.Module):
             x = x + self.flow(pad_history(frames, history)[:, -t - 1 :])[:, 1:]
         return x
 
-    def states(self, tokens: torch.Tensor) -> torch.Tensor:
+    def states(
+        self, tokens: torch.Tensor, scene: torch.Tensor | None = None
+    ) -> torch.Tensor:
         """The causal transformer over ``[B, T, d_model]`` tokens, ``T`` at
-        most ``context``: the ``[B, T, hidden]`` states the heads read."""
+        most ``context``, and with ``scene_proj`` each frame's ``[B, T,
+        scene]`` scene features: the ``[B, T, hidden]`` states the heads
+        read."""
         t = tokens.shape[1]
+        if self.scene_proj is not None:
+            if scene is None:
+                raise ValueError("this policy reads scene features")
+            tokens = tokens + self.scene_proj(scene.to(tokens.dtype))
         mask = nn.Transformer.generate_square_subsequent_mask(
             t, device=tokens.device, dtype=tokens.dtype
         )
@@ -256,10 +275,13 @@ class Policy(nn.Module):
         x = x + self.position[:, :t]
         return self.transformer(x, mask=mask, is_causal=True)
 
-    def temporal(self, tokens: torch.Tensor) -> dict[str, torch.Tensor]:
+    def temporal(
+        self, tokens: torch.Tensor, scene: torch.Tensor | None = None
+    ) -> dict[str, torch.Tensor]:
         """The causal transformer and the heads over ``[B, T, d_model]``
-        tokens, ``T`` at most ``context``."""
-        return self.read(self.states(tokens))
+        tokens, ``T`` at most ``context`` (and scene features, see
+        :meth:`states`)."""
+        return self.read(self.states(tokens, scene))
 
     def read(self, x: torch.Tensor) -> dict[str, torch.Tensor]:
         """The heads' logits from the transformer's states ``x``."""
@@ -313,6 +335,8 @@ class Stream:
         """uint8 ``[3, H, W]`` on the model's device -> logits of the action
         ``lead`` frames later, shaped as :meth:`Policy.forward`'s for one
         window of one frame (``[1, 1, ...]``)."""
+        if self.model.scene_proj is not None:
+            raise NotImplementedError("live play with scene features")
         history = len(self.frames)
         clip = torch.stack([*self.frames, frame])[None]
         token = self.model.tokens(clip, history)

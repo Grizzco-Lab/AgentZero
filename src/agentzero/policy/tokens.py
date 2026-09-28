@@ -83,6 +83,7 @@ from agentzero.policy.actions import LEAD_FRAMES
 from agentzero.policy.corpus import CACHE, CORPUS
 from agentzero.policy.data import session_tracks, window_starts
 from agentzero.policy.model import Policy, PolicyConfig, init_from_idm, load_policy
+from agentzero.policy.scene import SCENE_DIM, load_scene, scene_index
 from agentzero.policy.train import (
     MIN_CONTEXT,
     WEIGHT_DECAY,
@@ -120,11 +121,19 @@ class TokenTrack:
     scale: torch.Tensor | None = None
     """float ``[d_model]``: what an int8 token's step is worth, None for
     float16 tokens."""
+    scene: np.ndarray | torch.Tensor | None = None
+    """float16 ``[ceil(F / EVERY), SCENE_DIM]``: the scene features
+    (:mod:`agentzero.policy.scene`), None without."""
 
     def read(self, index) -> torch.Tensor:
         """The tokens at ``index`` (a slice or frames) as a float tensor."""
         tokens = torch.as_tensor(self.tokens[index])
         return tokens if self.scale is None else tokens.float() * self.scale
+
+    def read_scene(self, start: int, stop: int) -> torch.Tensor:
+        """Frames ``[start, stop)``'s scene features, each the newest sample
+        at or before it."""
+        return torch.as_tensor(self.scene[scene_index(np.arange(start, stop))])
 
 
 def idm_pos_weight(run: Path) -> np.ndarray:
@@ -167,6 +176,7 @@ def corpus_tracks(
     jobs: set[str] | None = None,
     device: torch.device | None = None,
     int8: bool = False,
+    scene: Path | None = None,
 ) -> list:
     """One track per labelled corpus job under ``cache`` (``<video
     id>/job-NN.npz``, see :func:`agentzero.policy.corpus.save_job`), only
@@ -176,7 +186,7 @@ def corpus_tracks(
     given. With ``device``, the tokens are kept there (tens of hours take
     gigabytes); ``int8`` stores them in a quarter of float32's room (each
     dimension of each job to its largest value in 127 steps: under 1% of a
-    dimension's spread)."""
+    dimension's spread); ``scene``, the cache of their scene features."""
     tracks = []
     for path in sorted(cache.glob("*/job-*.npz")):
         if path.parent.name == "sessions":
@@ -185,11 +195,16 @@ def corpus_tracks(
             continue
         data = np.load(path)
         first = int(np.argmax(data["valid"]))
-        tokens, scale = data["tokens"], None
+        tokens, scale, features = data["tokens"], None, None
         if device is not None:
             tokens = torch.from_numpy(tokens).to(device)
         if int8:
             tokens, scale = quantized(tokens, first)
+        if scene is not None:
+            name = f"{path.parent.name}/{path.stem}"
+            features = load_scene(scene, name, len(tokens))
+            if device is not None:
+                features = torch.from_numpy(features).to(device)
         tracks.append(
             TokenTrack(
                 name=f"{path.parent.name}/{path.stem}",
@@ -204,6 +219,7 @@ def corpus_tracks(
                 turn_coef=turn_coef,
                 ranges=[(first, len(data["valid"]))],
                 scale=scale,
+                scene=features,
             )
         )
     return tracks
@@ -223,9 +239,12 @@ def held_out(path: Path) -> set[str]:
     return {line.strip() for line in path.read_text().splitlines() if line.strip()}
 
 
-def session_token_tracks(sessions, ranges, cache: Path) -> list[TokenTrack]:
+def session_token_tracks(
+    sessions, ranges, cache: Path, scene: Path | None = None
+) -> list[TokenTrack]:
     """The job sessions' tracks (:func:`~agentzero.policy.data.session_tracks`)
-    with their tokens from ``cache`` (``<session>/<segment stem>.npz``)."""
+    with their tokens from ``cache`` (``<session>/<segment stem>.npz``) and
+    their scene features from ``scene`` when given."""
     tracks = []
     for track in session_tracks(sessions, ranges):
         session, video = track.name.split("/")
@@ -247,6 +266,7 @@ def session_token_tracks(sessions, ranges, cache: Path) -> list[TokenTrack]:
                     for a, b in track.ranges
                     if min(b, frames) > max(a, first)
                 ],
+                scene=None if scene is None else load_scene(scene, track.name, frames),
             )
         )
     return tracks
@@ -297,6 +317,8 @@ class TokenWindows(Dataset):
             item["ahead_count"] = torch.tensor(len(ahead))
             missing = self.future - len(ahead)
             item["ahead"] = torch.cat([ahead, ahead.new_zeros(missing, ahead.shape[1])])
+        if track.scene is not None:
+            item["scene"] = track.read_scene(start, stop)
         return item | {
             "tokens": track.read(slice(start, stop)),
             "mask": torch.from_numpy(mask),
@@ -436,6 +458,14 @@ def main() -> None:
         "validate on (and for agentzero-future-eval --azu)",
     )
     parser.add_argument(
+        "--scene",
+        type=Path,
+        help="scene features' cache (agentzero-scene): the policy reads them too",
+    )
+    parser.add_argument(
+        "--subset", type=Path, help="a file of the corpus videos or jobs to train on"
+    )
+    parser.add_argument(
         "--int8-tokens",
         action="store_true",
         help="the corpus's tokens as int8 on the GPU (room for bigger models)",
@@ -464,6 +494,7 @@ def main() -> None:
             token_dropout=args.token_dropout,
             lead=args.lead,
             hidden=args.hidden,
+            scene=SCENE_DIM if args.scene else 0,
             **{k: v for k, v in idm["config"].items() if k in sizes}
             | {k: v for k, v in chosen.items() if v},
         )
@@ -490,8 +521,15 @@ def main() -> None:
     left_out = skipped_sessions()
     names = sorted({r.session for p in ("train", "val") for r in splits[p]} - left_out)
     sessions = [load_session(root / name) for name in names]
-    own_train = session_token_tracks(sessions, splits["train"], args.cache / "sessions")
-    val_tracks = session_token_tracks(sessions, splits["val"], args.cache / "sessions")
+    if model.config.scene and not args.scene:
+        raise SystemExit("the policy reads scene features: --scene")
+    scene = args.scene if model.config.scene else None
+    own_train = session_token_tracks(
+        sessions, splits["train"], args.cache / "sessions", scene
+    )
+    val_tracks = session_token_tracks(
+        sessions, splits["val"], args.cache / "sessions", scene
+    )
     bias = np.mean([t.bias for t in own_train], 0).astype(np.float32)
     coefs = [t.turn_coef for t in own_train if not np.isnan(t.turn_coef).any()]
     coef = np.mean(coefs, 0).astype(np.float32)
@@ -513,9 +551,14 @@ def main() -> None:
             held = held_out(args.hold_out)
             kept = {j for j in jobs if j in held or j.split("/")[0] in held}
             jobs -= kept
-            azu_tracks = corpus_tracks(args.cache, coef, bias, weight, kept)
+            azu_tracks = corpus_tracks(
+                args.cache, coef, bias, weight, kept, scene=scene
+            )
+        if args.subset:
+            chosen = held_out(args.subset)
+            jobs = {j for j in jobs if j in chosen or j.split("/")[0] in chosen}
         train_tracks = corpus_tracks(
-            args.cache, coef, bias, weight, jobs, device, args.int8_tokens
+            args.cache, coef, bias, weight, jobs, device, args.int8_tokens, scene
         )
         labelled = len(list(args.cache.glob("*/job-*.npz")))
         print(
@@ -614,7 +657,8 @@ def main() -> None:
             outputs = forward(model, batch)
         else:
             with torch.autocast(device.type, torch.bfloat16):
-                states = model.states(batch["tokens"].float())
+                features = batch["scene"].float() if "scene" in batch else None
+                states = model.states(batch["tokens"].float(), features)
                 outputs = model.read(states)
                 future_loss = head.loss(states, batch)
         losses = idm_loss(

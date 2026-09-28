@@ -187,8 +187,14 @@ def track_rows(
         parts = []
         for length, rows in grouped(g_seen - start + 1):
             index = torch.from_numpy(start[rows][:, None] + np.arange(length))
+            index = index.to(device)
+            scene = None
+            if policy.scene_proj is not None:
+                if store.scene is None:
+                    raise SystemExit(f"{name} reads scene features: --scene")
+                scene = store.scene[index]
             with torch.autocast(device.type, torch.bfloat16):
-                out = policy.temporal(store.policy_tokens(model, index.to(device)))
+                out = policy.temporal(store.policy_tokens(model, index), scene)
             parts.append((rows, {k: v[:, -1] for k, v in out.items()}))
         probs[name] = to_probs(parts, n)
 
@@ -476,6 +482,9 @@ def main() -> None:
     )
     parser.add_argument("--effect", action="store_true", help="effect-aware scores")
     parser.add_argument(
+        "--scene", type=Path, help="scene features' cache, for policies that read them"
+    )
+    parser.add_argument(
         "--save-latch",
         action="store_true",
         help="save the latch tuned for the v2 row in the checkpoint, as "
@@ -527,7 +536,7 @@ def main() -> None:
     rows = val_rows + azu_rows
     if args.preview:  # the frames to show predictions as: some of the corpus
         rows = corpus_paths(cache, args.corpus_dir)[::PREVIEW_JOBS] + train_rows + rows
-    store = build_store(rows, model, device)
+    store = build_store(rows, model, device, args.scene)
     parts = {
         part: [t for t in store.tracks if t.name in {r[0] for r in part_rows}]
         for part, part_rows in (("player", val_rows), ("azu", azu_rows))

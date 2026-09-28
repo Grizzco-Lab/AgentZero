@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -50,6 +51,7 @@ from agentzero.policy.model import (
     Stream,
     init_from_idm,
 )
+from agentzero.policy.scene import EVERY, SCENE_DIM, scene_file
 from agentzero.policy.tokens import (
     FutureHead,
     TokenWindows,
@@ -168,6 +170,61 @@ def test_stream_matches_the_whole_window(hidden):
         torch.testing.assert_close(
             steps[-1][key][:, 0], last[key][:, -1], atol=1e-4, rtol=1e-4
         )
+
+
+@torch.no_grad()
+def test_scene_features_start_silent_and_stay_causal():
+    plain = tiny_policy()
+    torch.manual_seed(0)
+    model = Policy(replace(TINY, scene=12), pretrained=False).eval()
+    model.load_state_dict(plain.state_dict(), strict=False)
+    g = torch.Generator().manual_seed(1)
+    tokens = torch.randn(1, 8, 32, generator=g)
+    scene = torch.randn(1, 8, 12, generator=g)
+    # Zero projection: the policy as without the scene
+    a, b = plain.temporal(tokens), model.temporal(tokens, scene)
+    for key in a:
+        torch.testing.assert_close(a[key], b[key])
+    with pytest.raises(ValueError):
+        model.temporal(tokens)
+    torch.nn.init.normal_(model.scene_proj[1].weight)
+    changed = scene.clone()
+    changed[:, 5:] = torch.randn(1, 3, 12, generator=g)  # (a shift LayerNorm hides)
+    a, b = model.temporal(tokens, scene), model.temporal(tokens, changed)
+    for key in a:
+        torch.testing.assert_close(a[key][:, :5], b[key][:, :5])
+        assert not torch.allclose(a[key][:, 5], b[key][:, 5])
+
+
+def test_scene_windows_hold_each_sample(tmp_path):
+    frames, width = 40, 8
+    rng = np.random.default_rng(0)
+    (tmp_path / "vid").mkdir()
+    np.savez(
+        tmp_path / "vid" / "job-00.npz",
+        tokens=rng.normal(size=(frames, width)).astype(np.float16),
+        valid=np.arange(frames) >= HISTORY,
+        in_wave=np.ones(frames, bool),
+        button_probs=rng.random((frames, 22)).astype(np.float16),
+        sticks=np.full((frames, 4), STICK_CENTER, np.float32),
+        gyro=np.zeros((frames, 3), np.float32),
+    )
+    samples = (frames + EVERY - 1) // EVERY
+    scene = np.arange(samples, dtype=np.float16)[:, None].repeat(SCENE_DIM, 1)
+    scene_file(tmp_path / "scene", "vid/job-00").parent.mkdir(parents=True)
+    np.savez(scene_file(tmp_path / "scene", "vid/job-00"), scene=scene)
+    coef = np.array([7.7, -0.01, -4.9], np.float32)
+    (track,) = corpus_tracks(
+        tmp_path, coef, np.zeros(3, np.float32), scene=tmp_path / "scene"
+    )
+    item = TokenWindows([track], 8, 4, stride=1, min_context=3)[2]
+    start = int(item["frame_index"][0])
+    np.testing.assert_array_equal(
+        item["scene"][:, 0].numpy(), (start + np.arange(8)) // EVERY
+    )
+    assert scene_file(Path("s"), "2026-09-27_13-20-24/video-01.mkv") == Path(
+        "s/sessions/2026-09-27_13-20-24/video-01.npz"
+    )
 
 
 def test_policy_starts_from_an_idm():

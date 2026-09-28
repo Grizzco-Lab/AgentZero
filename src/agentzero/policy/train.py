@@ -105,8 +105,9 @@ def forward(model: Policy, batch: dict) -> dict[str, torch.Tensor]:
     on its ``tokens`` when the per-frame parts are frozen and their tokens
     cached (:mod:`agentzero.policy.tokens`)."""
     if "tokens" in batch:
+        scene = batch["scene"].float() if "scene" in batch else None
         with torch.autocast(batch["tokens"].device.type, torch.bfloat16):
-            return model.temporal(batch["tokens"].float())
+            return model.temporal(batch["tokens"].float(), scene)
     with torch.autocast(batch["frames"].device.type, torch.bfloat16):
         return model(batch["frames"], HISTORY)
 
