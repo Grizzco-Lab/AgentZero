@@ -148,8 +148,9 @@ class LatestFrame:
         size = HEIGHT * WIDTH * 3
         stream = self.process.stdout
         while True:
-            data = stream.read(size)
-            if data is None or len(data) < size:
+            # An unbuffered pipe gives what it holds, often less than a frame
+            data = read_exact(stream, size)
+            if len(data) < size:
                 break
             array = np.frombuffer(data, np.uint8).reshape(HEIGHT, WIDTH, 3)
             frame = torch.from_numpy(array.copy()).permute(2, 0, 1)

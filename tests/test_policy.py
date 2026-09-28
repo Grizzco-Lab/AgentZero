@@ -369,3 +369,23 @@ def test_press_counts():
     assert (presses[0], held[0]) == (1, 3)
     assert (presses[1], held[1]) == (1, 9)
     assert not presses[2:].any() and not held[2:].any()
+
+
+def test_latest_frame_reads_whole_frames():
+    """ffmpeg's frames arrive through an unbuffered pipe in pieces."""
+    size = play.HEIGHT * play.WIDTH * 3
+    writer = (
+        "import sys\n"
+        f"data = bytes(range(256)) * ({3 * size} // 256)\n"
+        "for i in range(0, len(data), 10000):\n"
+        "    sys.stdout.buffer.write(data[i:i + 10000]); sys.stdout.buffer.flush()\n"
+    )
+    process = subprocess.Popen(
+        [sys.executable, "-c", writer], stdout=subprocess.PIPE, bufsize=0
+    )
+    frames = play.LatestFrame(process)
+    seen = list(frames)
+    process.wait()
+    assert frames.read == 3 and len(seen) + frames.skipped == 3
+    frame, _ = seen[-1]
+    assert frame.shape == (3, play.HEIGHT, play.WIDTH) and frame.dtype == torch.uint8
