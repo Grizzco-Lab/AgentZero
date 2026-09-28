@@ -582,8 +582,9 @@
               on disk: 128 files, 44.5 h, but most of those players are weaker
               than you, so they are not what the policy learns from.
               <b>Top players:</b> Azu's streams, the first channel you named:
-              31.3 h of jobs downloaded by 2026-09-28 4 a.m., 12.0 h labelled by
-              IDM v4 (9.6 h inside waves).
+              36.3 h of jobs downloaded by 2026-09-28 6:30 a.m. (64 of the 424
+              jobs marked as dives), 22.8 h labelled by IDM v4 (18.3 h inside
+              waves).
             </li>
             <li>
               <b>Route (VPT-style):</b> ① behaviour cloning on your own data
@@ -653,22 +654,22 @@
               faster defaults, 2 h 6 min) scores as v3 within noise. IDM
               labelling is 2.6× faster (each frame decoded and encoded once:
               9.5× real time on a 360p session, 11× on 720p streams). IDM v4
-              labelled 12.0 h of Azu's jobs; its camera labels follow his
+              labelled 22.8 h of Azu's jobs; its camera labels follow his
               picture as closely as yours (r 0.64 against 0.65), its button
               labels are noisier. Two policies, both 4 frames ahead with a tuned
               latch: <b>v0.1</b> (v0's recipe on your jobs, from IDM v4) and
-              <b>v1</b> (Azu's labelled waves, then your jobs, frame encoder
-              frozen and trained on cached tokens in 2 minutes). On the 3
-              held-out jobs, as live: button F1 0.32 and 0.31 (v0 0.30;
-              repeat-last 0.49), camera turn r 0.41 / 0.30 and 0.44 / 0.35 (v0
-              0.32 / 0.28), left stick r 0.43 and 0.47. The latch brings presses
-              a minute from 1.5–2.5× yours to at most 1.5×; over a held-out job
-              v1 holds ZR, B and A for as large a share of the frames as you.
-              v1-azu, trained on Azu alone, nearly matches them: a top player's
-              IDM labels carry over. Try <b>v1</b> first
-              (<code>runs/policy/v1/best.pt</code>), then v0.1. Still missing:
-              the special, and a camera that turns as fast as yours (pitch at
-              40% of yours, yaw at 75%).
+              <b>v1</b> (9.2 h of Azu's labelled waves, then your jobs, frame
+              encoder frozen and trained on cached tokens in 2 minutes; the same
+              on 16.6 h, v1b, scores the same). On the 3 held-out jobs, as live:
+              button F1 0.32 and 0.31 (v0 0.30; repeat-last 0.49), camera turn r
+              0.41 / 0.30 and 0.44 / 0.35 (v0 0.32 / 0.28), left stick r 0.43
+              and 0.47. The latch brings presses a minute from 1.5–2.5× yours to
+              at most 1.5×; over a held-out job v1 holds ZR, B and A for as
+              large a share of the frames as you. v1-azu, trained on Azu alone,
+              nearly matches them: a top player's IDM labels carry over. Try
+              <b>v1</b> first (<code>runs/policy/v1/best.pt</code>), then v0.1.
+              Still missing: the special, and a camera that turns as fast as
+              yours (pitch at 40% of yours, yaw at 75%).
             </li>
             <li>
               <b>Real-time performance (4070 SUPER):</b> median 4.2 ms of model
@@ -705,8 +706,9 @@
               12 局、验证 3 局。练习场 18 段共 0.16 小时，只给 IDM
               用。#vod-review 的视频在盘上有 128 个文件、44.5
               小时，但这些玩家大多不如你，不作为策略的学习对象。<b>顶级玩家：</b>你指定的第一个频道
-              Azu 的直播录像，到 9 月 28 日凌晨 4 点已下载 31.3 小时的打工，其中
-              12.0 小时已由 IDM v4 打好标签（波次内 9.6 小时）。
+              Azu 的直播录像，到 9 月 28 日早上 6:30 已下载 36.3 小时的打工（424
+              局中有 64 局被标为故意放弃），其中 22.8 小时已由 IDM v4
+              打好标签（波次内 18.3 小时）。
             </li>
             <li>
               <b>路线（VPT 式）：</b>① 用你自己的数据做行为克隆（v0，已跑通）；②
@@ -764,19 +766,19 @@
               更快的默认设置，训练 2 小时 6 分钟）与 v3
               的成绩在误差之内相同。IDM 打标签快了 2.6
               倍（每帧只解码、编码一次：360p 录像 9.5 倍实时，720p 直播 11
-              倍）。IDM v4 给 Azu 的 12.0
+              倍）。IDM v4 给 Azu 的 22.8
               小时打工打了标签；镜头标签跟随他画面的程度与跟随你的一样（r 0.64
               对 0.65），按键标签噪声更大。两个策略都预测 4
               帧之后的动作、都带调好的锁存：<b>v0.1</b>（v0
               的做法，用你的打工，从 IDM v4 开始）和 <b>v1</b>（先学 Azu
-              打了标签的波次，再学你的打工；帧编码器冻结，在缓存的 token
-              上训练，只要 2 分钟）。在 3 局留出的打工上按实时方式评估：按键 F1
-              分别为 0.32 和 0.31（v0 0.30；重复上一动作
-              0.49），镜头转动相关系数 0.41 / 0.30 和 0.44 / 0.35（v0 0.32 /
-              0.28），左摇杆相关系数 0.43 和 0.47。锁存把每分钟按下次数从你的
-              1.5–2.5 倍降到最多 1.5 倍；在一局留出的打工上，v1 按住 ZR、B、A
-              的时间比例与你相当。只用 Azu 训练的 v1-azu 几乎一样好：顶级玩家的
-              IDM 标签可以迁移。先试
+              打了标签的 9.2 小时波次，再学你的打工；帧编码器冻结，在缓存的
+              token 上训练，只要 2 分钟；用 16.6 小时训练的 v1b 成绩相同）。在 3
+              局留出的打工上按实时方式评估：按键 F1 分别为 0.32 和 0.31（v0
+              0.30；重复上一动作 0.49），镜头转动相关系数 0.41 / 0.30 和 0.44 /
+              0.35（v0 0.32 / 0.28），左摇杆相关系数 0.43 和
+              0.47。锁存把每分钟按下次数从你的 1.5–2.5 倍降到最多 1.5
+              倍；在一局留出的打工上，v1 按住 ZR、B、A 的时间比例与你相当。只用
+              Azu 训练的 v1-azu 几乎一样好：顶级玩家的 IDM 标签可以迁移。先试
               <b>v1</b>（<code>runs/policy/v1/best.pt</code>），再试
               v0.1。仍然缺少：大招，以及和你一样快的转镜头（俯仰约为你的
               40%，偏航约 75%）。
@@ -919,14 +921,14 @@
               <tr>
                 <td>
                   <b>Top players' videos</b>: Azu's streams
-                  (<code>agentzero-corpus</code>, 2026-09-28 04:00)
+                  (<code>agentzero-corpus</code>, 2026-09-28 06:30)
                 </td>
-                <td class="num">13 streams, 375 jobs</td>
-                <td class="num">31.3 of jobs · 25.1 in waves</td>
+                <td class="num">14 streams, 424 jobs (64 dives)</td>
+                <td class="num">36.3 of jobs · 29.2 in waves</td>
                 <td>IDM labels</td>
                 <td>
-                  policy pretraining (v1); 12.0 h of jobs (9.6 in waves, 148
-                  jobs of 5 streams) labelled by IDM v4
+                  policy pretraining (v1); 22.8 h of jobs (18.3 in waves, 278
+                  jobs of 8 streams) labelled by IDM v4
                 </td>
               </tr>
             </tbody>
@@ -963,10 +965,12 @@
               VPT's foundation policy saw 70,000 hours of IDM-labelled video.
               <code>agentzero-corpus</code> downloads the channels you named
               (Azu's first; twelve more queued in <code>channels.toml</code>) at
-              720p and cuts them into jobs by the HUD: by 4 a.m. 13 of Azu's
-              streams, 31.3 h of jobs (25.1 h inside waves), including Team
-              Contest runs. <code>agentzero-label-corpus</code> labelled 12.0 h
-              of them with IDM v4 in 65 minutes (section 9 has what the labels
+              720p and cuts them into jobs by the HUD: by 6:30 a.m. 14 of Azu's
+              streams, 36.3 h of jobs (29.2 h inside waves), Team Contest runs
+              among them; 64 of the 424 jobs are marked as dives (thrown on
+              purpose) and left out.
+              <code>agentzero-label-corpus</code> labelled 22.8 h of them with
+              IDM v4 in two runs of about an hour (section 9 has what the labels
               say and how far they can be trusted).
             </p>
           </article>
@@ -3008,14 +3012,16 @@
 
         <h3>What the IDM says Azu does</h3>
         <p>
-          IDM v4 labelled 12.0 h of Azu's jobs (148 jobs from 5 streams of
-          2025-05 to 2026-05, 720p, 30 and 60 fps; frames sampled at 30 fps by
-          timestamp and scaled to 640×360 as <code>agentzero-predict</code>
-          does), 9.6 h of them inside waves. Labels land next to the videos
+          IDM v4 labelled 12.0 h of Azu's jobs before the policies trained (148
+          jobs from 5 streams of 2025-05 to 2026-05, 720p, 30 and 60 fps; frames
+          sampled at 30 fps by timestamp and scaled to 640×360 as
+          <code>agentzero-predict</code> does), 9.6 h of them inside waves, and
+          10.8 h more by morning (22.8 h, 278 jobs of 8 streams). The checks
+          below are on the first 12 h. Labels land next to the videos
           (<code>TopPlayers/labels/v4/&lt;stream&gt;/job-NN.pred.jsonl</code>, a
           record per stream); the tokens and label arrays a policy trains on
-          stay local (<code>.cache/corpus/v4/</code>, 1.7 GB). There is no truth
-          for Azu's controller, so two checks:
+          stay local (<code>.cache/corpus/v4/</code>, 2.9 GB for 22.8 h). There
+          is no truth for Azu's controller, so two checks:
         </p>
         <div class="cards">
           <article class="card" style="--c: var(--video)">
@@ -3087,7 +3093,10 @@
               While it learned Azu, its loss on your held-out jobs rose (5.15 to
               5.37: his play is not yours), yet after the fine-tuning it ended
               lower than without him: 4.474 against 4.549 for v0.1-frozen, and
-              4.512 with only 250 steps of Azu.
+              4.512 with only 250 steps of Azu. v1b, the same on 16.6 h of his
+              waves (233 jobs, 12,000 steps), scores the same within noise (loss
+              4.477, button F1 0.32, turn r 0.45 / 0.34): at this size, more of
+              one player adds little.
             </p>
           </article>
           <article class="card" style="--c: var(--audio)">
@@ -3382,10 +3391,10 @@
           the checkpoint; <code>agentzero-play</code> uses them as they are
           (section 8 for the order: shadow on the preview, then 10 to 30 s in
           the practice area with <code>--mix</code>). The side runs are in
-          <code>runs/policy/v1-azu</code>, <code>v0.1-frozen</code> and
-          <code>v0-latch</code> (v0 with its latch), each with
-          <code>eval-val-live.json</code> and, for v0.1 and v1,
-          <code>dry-run-live-latch.txt</code>.
+          <code>runs/policy/v1-azu</code>, <code>v1b</code> (16.6 h of Azu),
+          <code>v0.1-frozen</code> and <code>v0-latch</code> (v0 with its
+          latch), each with <code>eval-val-live.json</code> and, for v0.1 and
+          v1, <code>dry-run-live-latch.txt</code>.
         </p>
       </section>
 
