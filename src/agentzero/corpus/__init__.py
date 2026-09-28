@@ -52,8 +52,8 @@ from the manifest):
      "waves": [{"wave": 1, "start_s": 302.5, "end_s": 402.5,
                 "extra": false, "to_zero": true}, ...],
      "width": 1280, "height": 720, "fps": 30.0,
-     "ending": {"kind": "wipe", "wave": 2, "after_s": 20.5, "eggs": 0,
-                "quota": 32},
+     "ending": {"kind": "wipe", "wave": 2, "after_s": 20.5,
+                "at_s": 443.0, "eggs": 0, "quota": 32},
      "dive": true, "dive_score": 1.0,
      "dive_reason": "wave 2 lost 20 s into its countdown with 0/32 eggs",
      "dive_at_s": 402.5}

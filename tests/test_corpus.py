@@ -494,7 +494,9 @@ def test_dives():
     rows = countdown(100, 106) + [reading(float(t), None) for t in range(107, 140)]
     job = job_of((1, 100.0, 106.5, False))
     end = dives.ending(job, [], rows, 1000)
-    assert end == {"kind": "wipe", "wave": 1, "after_s": 6.5, "eggs": 0, "quota": 30}
+    assert end == {
+        "kind": "wipe", "wave": 1, "after_s": 6.5, "at_s": 106.5, "eggs": 0, "quota": 30
+    }  # fmt: skip
     (marked,) = dives.mark([job], [], rows, 1000)
     assert marked["dive"] and marked["dive_score"] == 1.0
     assert marked["dive_reason"] == "wave 1 lost 6 s into its countdown with 0/30 eggs"
@@ -550,14 +552,15 @@ def test_dives_between_waves():
     job = job_of((1, 0.0, 100.0, False))
     (marked,) = dives.mark([job], [], cleared + waiting + results, 1000)
     assert marked["ending"] == {
-        "kind": "wipe", "wave": 2, "after_s": 0.0, "eggs": 0, "quota": 32
+        "kind": "wipe", "wave": 2, "after_s": 0.0, "at_s": 120.0, "eggs": 0, "quota": 32
     }  # fmt: skip
     assert marked["dive"] and marked["dive_at_s"] == 100.0
     assert marked["dive_reason"] == "wave 2 lost before its countdown began (0/32 eggs)"
     # Its countdown starts, 99 to 97, and stops: too short for the wave table
     begun = [reading(121.0 + k, 99 - k, 2, [0, 32]) for k in range(3)]
     (marked,) = dives.mark([job], [], cleared + waiting + begun, 1000)
-    assert marked["ending"]["after_s"] == 3.0 and marked["dive"]
+    assert marked["ending"]["after_s"] == 3.0 and marked["ending"]["at_s"] == 123.0
+    assert marked["dive"]
     # A countdown that goes on is a wave the table split off (not a loss);
     # the King Salmonid's wave shows no egg counter
     going = [reading(121.0 + k, 99 - k, 3, [0, 35]) for k in range(20)]

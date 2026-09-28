@@ -264,7 +264,7 @@ def lost_jobs(corpus: Corpus) -> tuple[Counter, list[dict]]:
 def clip(corpus: Corpus, job: dict, out: Path, before_s: float = 16.0) -> None:
     """A 640 x 360 clip from ``before_s`` before a job's loss to 4 s after,
     with its score and reason written on it."""
-    end = job["waves"][-1]["end_s"]
+    end = job["ending"]["at_s"]
     start = max(job["start_s"], end - before_s)
     verdict = "DIVE" if job["dive"] else "kept"
     note = out.with_suffix(".txt")
@@ -303,7 +303,7 @@ def dives_command(corpus: Corpus, args) -> None:
     )
     shown = lost if args.all else [j for j in lost if j.get("dive")]
     for job in shown:
-        end = job["waves"][-1]["end_s"]
+        end = job["ending"]["at_s"]
         print(
             f"{'DIVE' if job['dive'] else 'kept'} {job['dive_score']:.2f} "
             f"{job['id']} job {job['job']:>2} {clock(job['start_s'])}-{clock(end)} "

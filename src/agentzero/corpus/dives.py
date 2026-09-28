@@ -111,7 +111,8 @@ def _next_wave_lost(
     """The wave after one that ran out at ``end``, if it showed its number,
     egg counter and waiting timer (100) and was lost before its countdown
     or within seconds of it (fewer than :data:`MIN_COUNTDOWN` readings, too
-    few for the wave table): ``after_s``, ``eggs`` and ``quota``."""
+    few for the wave table): ``after_s``, ``at_s`` (its last reading),
+    ``eggs`` and ``quota``."""
     if duration_s is not None and end + NEXT_WAVE_S + WIPE_QUIET_S > duration_s:
         return None
     waiting = [
@@ -145,14 +146,20 @@ def _next_wave_lost(
         last_t, after_s = countdown[-1]["t"], WAVE_SECONDS - countdown[-1]["timer"]
     if not _quiet(readings, last_t):
         return None
-    return {"after_s": float(after_s), "eggs": counter[0], "quota": counter[1]}
+    return {
+        "after_s": float(after_s),
+        "at_s": last_t,
+        "eggs": counter[0],
+        "quota": counter[1],
+    }
 
 
 def ending(
     job: dict, waves: list[dict], readings: list[dict], duration_s: float | None
 ) -> dict:
     """How a job ended (see the module): ``kind``, the last ``wave``,
-    ``after_s`` (seconds since its countdown began), ``eggs`` and ``quota``
+    ``after_s`` (seconds since its countdown began), ``at_s`` (the video
+    time it ended: that wave's last reading), ``eggs`` and ``quota``
     at its end (None when the counter was not read). ``waves`` is the wave
     table's (for each wave's ``timer_at_start``)."""
     last = job["waves"][-1]
@@ -164,6 +171,7 @@ def ending(
     out = {
         "wave": last["wave"],
         "after_s": round(begun + last["end_s"] - last["start_s"], 1),
+        "at_s": last["end_s"],
         "eggs": None if counter is None else counter[0],
         "quota": None if counter is None else counter[1],
     }

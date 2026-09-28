@@ -550,7 +550,7 @@ on the local disk holds one video at a time.
   is a line of `segments.jsonl`:
 
 ```json
-{"video": "AzuJETMAN/RqqRtI53lJc.mp4", "id": "RqqRtI53lJc", "channel": "Azu", "date": "2025-04-10", "job": 0, "start_s": 14.0, "end_s": 382.0, "waves": [{"wave": 1, "start_s": 28.5, "end_s": 128.5, "extra": false, "to_zero": true}, ...], "width": 1280, "height": 720, "fps": 30.0, "ending": {"kind": "clear", "wave": 3, "after_s": 100.0, "eggs": 41, "quota": 35}, "dive": false, "dive_score": 0.0, "dive_reason": "cleared"}
+{"video": "AzuJETMAN/RqqRtI53lJc.mp4", "id": "RqqRtI53lJc", "channel": "Azu", "date": "2025-04-10", "job": 0, "start_s": 14.0, "end_s": 382.0, "waves": [{"wave": 1, "start_s": 28.5, "end_s": 128.5, "extra": false, "to_zero": true}, ...], "width": 1280, "height": 720, "fps": 30.0, "ending": {"kind": "clear", "wave": 3, "after_s": 100.0, "at_s": 368.5, "eggs": 41, "quota": 35}, "dive": false, "dive_score": 0.0, "dive_reason": "cleared"}
 ```
 
 `video` is relative to the corpus folder; decode `[start_s, end_s)` of it
