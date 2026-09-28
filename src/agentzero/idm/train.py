@@ -30,6 +30,13 @@ each button's threshold is tuned on the validation windows
 metrics with tuned thresholds are optimistic, since the same frames chose
 them.
 
+On the GPU the model is compiled (``torch.compile``, :func:`compile_model`;
+``--no-compile`` runs it eagerly): the first step and the first validation
+take longer while it compiles, and the first step's time is logged apart
+(``split`` ``warmup``). Gradient checkpointing (``--checkpointing``) trades
+time for memory; ``auto`` leaves it off when the GPU has room
+(:func:`use_checkpointing`).
+
 The output folder holds the checkpoints, ``metrics.jsonl`` (one JSON object
 per logged training step or validation) and ``args.json``.
 
@@ -41,7 +48,7 @@ Usage::
         [--pool grid|attention] [--no-motion] [--no-flow] [--no-turn]
         [--no-augment] [--freeze 2] [--dropout 0.2] [--token-dropout 0.1]
         [--component-weight 0.5] [--effect-weight 1] [--patience 4]
-        [--accumulate 2]
+        [--accumulate 1] [--checkpointing auto|on|off] [--no-compile]
         [--resume runs/NAME/last.pt]
 """
 
@@ -117,6 +124,21 @@ FREEZE = 0
 
 PATIENCE = 4
 """Validations without a new best loss before training stops."""
+
+CHECKPOINTING = "auto"
+"""Gradient checkpointing by default: ``auto`` (:func:`use_checkpointing`),
+``on`` or ``off``."""
+
+NO_CHECKPOINTING_GIB = 1.5
+"""GPU memory (GiB) training needs without checkpointing, besides the
+activations (:data:`NO_CHECKPOINTING_GIB_PER_CLIP`): weights, optimizer
+state, workspace, and a margin for the desktop."""
+
+NO_CHECKPOINTING_GIB_PER_CLIP = 3.0
+"""GPU memory (GiB) the activations of one clip of :data:`CLIP_LEN` frames
+at 360p take without checkpointing."""
+
+GIB = 2**30
 
 
 class WindowDataset(Dataset):
@@ -345,6 +367,34 @@ def make_optimizer(model: IDM, lr: float, encoder_lr: float) -> torch.optim.Adam
     return torch.optim.AdamW(groups, fused=torch.cuda.is_available())
 
 
+def use_checkpointing(choice: str, clips: int, free: float | None) -> bool:
+    """Whether to recompute the frame encoder's activations in the backward
+    pass (:attr:`agentzero.idm.model.FrameEncoder.checkpointing`).
+
+    Args:
+        choice: ``on``, ``off`` or ``auto``: on unless the GPU has
+            ``free`` bytes for :data:`NO_CHECKPOINTING_GIB` plus
+            :data:`NO_CHECKPOINTING_GIB_PER_CLIP` per clip of a part.
+        clips: clips per forward pass (``--batch`` / ``--accumulate``).
+        free: free GPU memory in bytes, None on the CPU (which does not
+            checkpoint on ``auto``).
+    """
+    if choice != "auto":
+        return choice == "on"
+    if free is None:
+        return False
+    needed = NO_CHECKPOINTING_GIB + NO_CHECKPOINTING_GIB_PER_CLIP * clips
+    return free / GIB < needed
+
+
+def compile_model(model: IDM) -> None:
+    """Compile the model in place (:meth:`torch.nn.Module.compile`), for
+    fixed shapes: training and validation each compile once per batch shape
+    and mode. The parameters and state dict keys stay those of the plain
+    model, so checkpoints load into an uncompiled one (:func:`load_model`)."""
+    model.compile(dynamic=False)
+
+
 def to_device(batch: dict, device: torch.device) -> dict:
     return {k: v.to(device, non_blocking=True) for k, v in batch.items()}
 
@@ -529,9 +579,14 @@ def main() -> None:
         help="validations without a new best before stopping (0: never)",
     )
     parser.add_argument(
-        "--no-checkpointing",
-        action="store_true",
-        help="keep activations instead of recomputing them (faster, more memory)",
+        "--checkpointing",
+        choices=("auto", "on", "off"),
+        default=CHECKPOINTING,
+        help="recompute the frame encoder's activations (less memory, slower); "
+        "auto: only when the GPU lacks room",
+    )
+    parser.add_argument(
+        "--no-compile", action="store_true", help="run the model without torch.compile"
     )
     parser.add_argument(
         "--workers", type=int, default=WORKERS, help="decoding processes"
@@ -593,7 +648,16 @@ def main() -> None:
         token_dropout=args.token_dropout,
     )
     model = IDM(config).to(device)
-    model.encoder.checkpointing = not args.no_checkpointing
+    parts = max(1, args.batch // args.accumulate)
+    free = torch.cuda.mem_get_info()[0] if device.type == "cuda" else None
+    model.encoder.checkpointing = use_checkpointing(args.checkpointing, parts, free)
+    print(
+        f"{parts} clips per forward pass, gradient checkpointing "
+        + ("on" if model.encoder.checkpointing else "off")
+        + f" ({args.checkpointing}"
+        + ("" if free is None else f", {free / GIB:.1f} GiB free")
+        + ")"
+    )
     for stage in model.encoder.stages[: args.freeze]:
         stage.requires_grad_(False)
     # Predictions add back the training sessions' mean gyro bias
@@ -610,6 +674,9 @@ def main() -> None:
         optimizer.load_state_dict(checkpoint["optimizer"])
         step, best = checkpoint["step"], checkpoint["best_val"]
         print(f"resumed from {args.resume} at step {step}")
+    compiled = device.type == "cuda" and not args.no_compile
+    if compiled:
+        compile_model(model)
     params = count_parameters(model)
     print(
         f"parameters: frame encoder {params['encoder'] / 1e6:.1f}M, "
@@ -637,7 +704,8 @@ def main() -> None:
     augmenter = torch.Generator(device).manual_seed(args.seed + step)
     stale = 0  # validations since the last new best
     started = last = time.time()
-    data_time = 0.0
+    first_step = step + 1  # timed apart: it compiles and starts the workers
+    data_time, timed = 0.0, 0  # timed: steps since started
     sums: dict[str, float] = {}
     print(f"training {args.steps} steps, output in {args.out}")
     for batch in train_loader:
@@ -676,6 +744,16 @@ def main() -> None:
         for key, value in losses.items():
             sums[key] = sums.get(key, 0.0) + value.item()
         last = time.time()
+        timed += 1
+        if step == first_step:
+            warmup = last - started
+            log.write(json.dumps({"step": step, "split": "warmup", "s": warmup}) + "\n")
+            print(
+                f"first step in {warmup:.0f} s"
+                + (" (compiling the model)" if compiled else ""),
+                flush=True,
+            )
+            started, data_time, timed = last, 0.0, 0
 
         if step % args.log_every == 0 or step == args.steps:
             n = args.log_every if step % args.log_every == 0 else step % args.log_every
@@ -684,9 +762,12 @@ def main() -> None:
                 "step": step,
                 "split": "train",
                 "lr": optimizer.param_groups[-1]["lr"],
-                "s_per_step": elapsed / n,
-                "data_s_per_step": data_time / n,
-                "gpu_gib": torch.cuda.max_memory_reserved() / 2**30
+                "s_per_step": elapsed / max(timed, 1),
+                "data_s_per_step": data_time / max(timed, 1),
+                "gpu_gib": torch.cuda.max_memory_reserved() / GIB
+                if device.type == "cuda"
+                else 0.0,
+                "gpu_allocated_gib": torch.cuda.max_memory_allocated() / GIB
                 if device.type == "cuda"
                 else 0.0,
             } | {f"loss_{k}": v / n for k, v in sums.items()}
@@ -704,9 +785,10 @@ def main() -> None:
                 f"{record['gpu_gib']:.1f} GiB reserved  eta {eta:.0f} min",
                 flush=True,
             )
-            sums, data_time, started = {}, 0.0, time.time()
+            sums, data_time, timed, started = {}, 0.0, 0, time.time()
 
         if step % args.val_every == 0 or step == args.steps:
+            validating = time.time()
             val, _ = validate(
                 model,
                 val_loader,
@@ -731,7 +813,8 @@ def main() -> None:
                     if "turn_corr_x" in val
                     else ""
                 )
-                + ("  (best)" if improved else ""),
+                + ("  (best)" if improved else "")
+                + f"  ({time.time() - validating:.0f} s)",
                 flush=True,
             )
             save(args.out / "last.pt", model, optimizer, step, best, args, pos_weight)
@@ -740,6 +823,7 @@ def main() -> None:
                     args.out / "best.pt", model, optimizer, step, best, args, pos_weight
                 )
             started = last = time.time()
+            timed = 0
             if args.patience and stale >= args.patience:
                 print(f"stopping: no new best in {stale} validations", flush=True)
                 break

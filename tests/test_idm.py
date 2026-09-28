@@ -49,7 +49,13 @@ from agentzero.idm.predict import (
     window_starts,
 )
 from agentzero.idm.split import FrameRange, session_split, time_split
-from agentzero.idm.train import load_model, tune_thresholds
+from agentzero.idm.train import (
+    GIB,
+    compile_model,
+    load_model,
+    tune_thresholds,
+    use_checkpointing,
+)
 from agentzero.idm.turn import fit, huber_fit
 
 TINY = IDMConfig(clip_len=8, d_model=32, layers=1, heads=2, height=64, width=96)
@@ -408,6 +414,26 @@ def test_old_checkpoints_load(tmp_path):
     with torch.no_grad():
         out = loaded(tiny_batch()["frames"])
     assert "turn" not in out
+
+
+def test_compiled_checkpoints_load_uncompiled(tmp_path):
+    """A compiled model saves the plain model's keys (no ``_orig_mod.``)."""
+    model = IDM(TINY, pretrained=False)
+    keys = list(model.state_dict())
+    compile_model(model)  # lazy: nothing compiles until it runs
+    assert list(model.state_dict()) == keys
+    path = tmp_path / "compiled.pt"
+    torch.save({"model": model.state_dict(), "config": TINY.to_dict()}, path)
+    assert list(load_model(path).state_dict()) == keys
+
+
+def test_checkpointing_choice():
+    assert use_checkpointing("on", 2, None)
+    assert not use_checkpointing("off", 2, 1.0)
+    assert not use_checkpointing("auto", 2, None)  # CPU
+    assert not use_checkpointing("auto", 2, 12 * GIB)
+    assert use_checkpointing("auto", 2, 2 * GIB)
+    assert use_checkpointing("auto", 64, 12 * GIB)
 
 
 def test_huber_fit_ignores_outliers():
