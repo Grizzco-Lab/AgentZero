@@ -1,83 +1,209 @@
 {
-  "mode": "time",
+  "mode": "session",
   "root": "/home/cjr/DropboxRemote/SalmonRun/Dataset",
   "clip_len": 64,
-  "version": 1,
+  "version": 2,
   "updated": "2026-09-27",
   "train": [
     {
       "session": "2026-09-25_11-26-22",
       "segment": "video-01.mkv",
       "start": 0,
-      "stop": 10843
-    },
-    {
-      "session": "2026-09-25_11-52-07",
-      "segment": "video-01.mkv",
-      "start": 0,
-      "stop": 1128
-    },
-    {
-      "session": "2026-09-25_11-55-36",
-      "segment": "video-01.mkv",
-      "start": 0,
-      "stop": 1015
-    },
-    {
-      "session": "2026-09-25_13-06-16",
-      "segment": "video-01.mkv",
-      "start": 0,
-      "stop": 6581
-    },
-    {
-      "session": "2026-09-25_13-47-35",
-      "segment": "video-01.mkv",
-      "start": 0,
-      "stop": 400
-    },
-    {
-      "session": "2026-09-25_14-05-24",
-      "segment": "video-01.mkv",
-      "start": 0,
-      "stop": 398
-    }
-  ],
-  "val": [
-    {
-      "session": "2026-09-25_11-26-22",
-      "segment": "video-01.mkv",
-      "start": 10907,
       "stop": 12832
     },
     {
       "session": "2026-09-25_11-52-07",
       "segment": "video-01.mkv",
-      "start": 1192,
+      "start": 0,
       "stop": 1402
     },
     {
       "session": "2026-09-25_11-55-36",
       "segment": "video-01.mkv",
-      "start": 1079,
+      "start": 0,
       "stop": 1269
     },
     {
       "session": "2026-09-25_13-06-16",
       "segment": "video-01.mkv",
-      "start": 6645,
+      "start": 0,
       "stop": 7818
     },
     {
       "session": "2026-09-25_13-47-35",
       "segment": "video-01.mkv",
-      "start": 464,
+      "start": 0,
       "stop": 546
     },
     {
       "session": "2026-09-25_14-05-24",
       "segment": "video-01.mkv",
-      "start": 462,
+      "start": 0,
       "stop": 543
+    },
+    {
+      "session": "2026-09-27_13-00-46",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 1367
+    },
+    {
+      "session": "2026-09-27_13-01-40",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 1179
+    },
+    {
+      "session": "2026-09-27_13-02-36",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 1642
+    },
+    {
+      "session": "2026-09-27_13-03-41",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 1329
+    },
+    {
+      "session": "2026-09-27_13-04-29",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 1098
+    },
+    {
+      "session": "2026-09-27_13-05-19",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 1039
+    },
+    {
+      "session": "2026-09-27_13-06-07",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 851
+    },
+    {
+      "session": "2026-09-27_13-07-18",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 1052
+    },
+    {
+      "session": "2026-09-27_13-08-17",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 846
+    },
+    {
+      "session": "2026-09-27_13-08-58",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 1290
+    },
+    {
+      "session": "2026-09-27_13-10-05",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 311
+    },
+    {
+      "session": "2026-09-27_13-10-35",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 313
+    },
+    {
+      "session": "2026-09-27_13-11-08",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 296
+    },
+    {
+      "session": "2026-09-27_13-11-52",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 387
+    },
+    {
+      "session": "2026-09-27_13-27-42",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 12179
+    },
+    {
+      "session": "2026-09-27_13-35-01",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 12153
+    },
+    {
+      "session": "2026-09-27_13-49-29",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 12149
+    },
+    {
+      "session": "2026-09-27_13-56-52",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 12470
+    },
+    {
+      "session": "2026-09-27_14-16-51",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 11991
+    },
+    {
+      "session": "2026-09-27_14-24-08",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 11829
+    },
+    {
+      "session": "2026-09-27_14-36-56",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 11975
+    },
+    {
+      "session": "2026-09-27_14-44-22",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 11556
+    },
+    {
+      "session": "2026-09-27_15-09-34",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 15679
+    },
+    {
+      "session": "2026-09-27_15-20-03",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 11772
+    }
+  ],
+  "val": [
+    {
+      "session": "2026-09-27_13-20-24",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 12150
+    },
+    {
+      "session": "2026-09-27_14-04-14",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 15336
+    },
+    {
+      "session": "2026-09-27_14-54-32",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 12023
     }
   ],
   "test": []
