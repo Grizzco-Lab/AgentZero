@@ -39,6 +39,8 @@ agentzero-play = "agentzero.policy.play:main"
 agentzero-corpus = "agentzero.corpus.cli:main"
 agentzero-label-corpus = "agentzero.policy.corpus:main"
 agentzero-policy-tokens = "agentzero.policy.tokens:main"
+agentzero-future-train = "agentzero.policy.future_train:main"
+agentzero-future-eval = "agentzero.policy.future_eval:main"
 
 [build-system]
 requires = ["uv_build>=0.12.10,<0.13.0"]

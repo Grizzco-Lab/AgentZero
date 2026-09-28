@@ -69,7 +69,7 @@ from agentzero.idm.evaluate import evaluate
 from agentzero.idm.predict import FrameBuffer, ReadAhead
 from agentzero.idm.split import PARTS, read_splits
 from agentzero.idm.train import yield_to_desktop
-from agentzero.policy.actions import latch, tune_latch
+from agentzero.policy.actions import ButtonLatch, latch, tune_latch
 from agentzero.policy.data import (
     PolicyWindows,
     Track,
@@ -316,6 +316,127 @@ def save_latch(path: Path, params: dict[str, np.ndarray]) -> None:
     torch.save(saved, path)
 
 
+def score(
+    tracks: list[Track],
+    predictions: list[dict[str, np.ndarray]],
+    lead: int,
+    prior: dict[str, np.ndarray],
+    latched: ButtonLatch,
+    tune: bool = False,
+) -> tuple[dict, dict[str, np.ndarray] | None]:
+    """Score predictions of the held-out tracks' targets next to the
+    references (see the module docs).
+
+    Args:
+        tracks: the tracks predicted.
+        predictions: per track, ``target`` (frames whose action was
+            predicted, in order) and the decoded predictions
+            (:func:`~agentzero.idm.actions.decode_probabilities`, gyro
+            without its bias) for them.
+        lead: frames between the last frame seen and each target.
+        prior: :func:`~agentzero.policy.data.action_prior` of the training
+            tracks.
+        latched: the button latch the ``policy`` row goes through.
+        tune: tune the latch on these targets (the ``policy`` row then uses
+            it) and score ``latch_cv``, each track through a latch tuned on
+            the others.
+
+    Returns:
+        The scores by row (``per_frame``, the references, ``policy``,
+        ``latch_cv``, and ``truth``'s presses) and the tuned latch
+        (``press``, ``release``, ``hold``; None without ``tune``).
+    """
+    rng = np.random.default_rng(0)
+    rows = {"per_frame": [], "majority": [], "prior": [], "repeat_last": []}
+    truth, masks, probs, starts, owners = [], [], [], [], []
+    for k, (track, predicted) in enumerate(zip(tracks, predictions)):
+        predicted = dict(predicted)
+        target = predicted.pop("target")
+        rows["per_frame"].append(predicted)
+        for name, guess in references(track, target, lead, prior, rng).items():
+            rows[name].append(guess)
+        truth.append(
+            {
+                "buttons": track.buttons[target],
+                "sticks": track.sticks[target],
+                "gyro": track.gyro[target],
+                "turn_coef": np.tile(track.turn_coef, (len(target), 1)),
+            }
+        )
+        masks.append(track.mask[target])
+        probs.append(predicted["button_probs"])
+        starts.append(sequence_starts(target))
+        owners.append(np.full(len(target), k))
+    truth = {k: np.concatenate([t[k] for t in truth]) for k in truth[0]}
+    mask = np.concatenate(masks)
+    probs, starts = np.concatenate(probs), np.concatenate(starts)
+    owners = np.concatenate(owners)
+    per_frame = {
+        k: np.concatenate([p[k] for p in rows["per_frame"]])
+        for k in rows["per_frame"][0]
+    }
+    buttons, params = {}, None
+    if tune:
+        thresholds = latched.press  # buttons too rare to tune keep them
+        params = tune_latch(probs, truth["buttons"], mask, thresholds, starts)
+        latched = ButtonLatch(params["press"], params["release"], params["hold"])
+        # Honest: each track's buttons from a latch tuned on the others
+        cv = np.zeros_like(truth["buttons"])
+        for k in range(len(tracks) if len(tracks) > 1 else 0):
+            own = owners == k
+            other = tune_latch(
+                probs[~own],
+                truth["buttons"][~own],
+                mask[~own],
+                thresholds,
+                starts[~own],
+            )
+            cv[own] = latch(
+                probs[own],
+                other["press"],
+                other["release"],
+                other["hold"],
+                starts[own],
+            )
+        if len(tracks) > 1:
+            buttons["latch_cv"] = cv
+    buttons = {
+        "policy": latch(probs, latched.press, latched.release, latched.hold, starts)
+    } | buttons
+    results = {}
+    guesses = {}
+    for name, parts in rows.items():
+        keys = ("buttons", "sticks", "gyro") + (("turn",) if "turn" in parts[0] else ())
+        guesses[name] = {k: np.concatenate([p[k] for p in parts]) for k in keys}
+    for name, pressed in buttons.items():
+        guesses[name] = {
+            k: v for k, v in per_frame.items() if k in guesses["per_frame"]
+        } | {"buttons": pressed}
+    for name, guess in guesses.items():
+        results[name] = evaluate(truth, guess, mask)
+        results[name]["presses"] = press_rates(guess["buttons"], mask, starts)
+    results["truth"] = {"presses": press_rates(truth["buttons"], mask, starts)}
+    return results, params
+
+
+def print_scores(results: dict, lead: int) -> None:
+    """Print :func:`score`'s headline numbers and presses a minute."""
+    names = [name for name, row in results.items() if "summary" in row]
+    print(f"\n{results['policy']['frames']} targets, lead {lead} frames\n")
+    keys = list(results["policy"]["summary"])
+    print(f"{'':28}" + "".join(f"{name:>13}" for name in names))
+    for key in keys:
+        values = [results[name]["summary"].get(key) for name in names]
+        print(
+            f"{key:28}"
+            + "".join("—".rjust(13) if v is None else f"{v:13.3f}" for v in values)
+        )
+    print(f"\npresses a minute{'':12}" + "".join(f"{n:>13}" for n in names + ["truth"]))
+    for button in PRESS_BUTTONS:
+        values = [results[n]["presses"][button]["per_min"] for n in names + ["truth"]]
+        print(f"{button:28}" + "".join(f"{v:13.1f}" for v in values))
+
+
 def main() -> None:
     """Command line entry point."""
     parser = argparse.ArgumentParser(description="Score a policy offline.")
@@ -351,45 +472,21 @@ def main() -> None:
     sessions = [load_session(root / name) for name in names]
     tracks = session_tracks(sessions, splits[args.part])
     lead = model.config.lead
-    rng = np.random.default_rng(0)
-    rows = {"per_frame": [], "majority": [], "prior": [], "repeat_last": []}
-    truth, masks, probs, starts, owners = [], [], [], [], []
-    for k, track in enumerate(tracks):
+    predictions = []
+    for track in tracks:
         if args.live:
             predicted = predict_track_live(model, track, args.min_context)
         else:
             predicted = predict_track(model, track, args.min_context)
-        target = predicted.pop("target")
-        rows["per_frame"].append(predicted)
-        for name, guess in references(track, target, lead, prior, rng).items():
-            rows[name].append(guess)
-        truth.append(
-            {
-                "buttons": track.buttons[target],
-                "sticks": track.sticks[target],
-                "gyro": track.gyro[target],
-                "turn_coef": np.tile(track.turn_coef, (len(target), 1)),
-            }
-        )
-        masks.append(track.mask[target])
-        probs.append(predicted["button_probs"])
-        starts.append(sequence_starts(target))
-        owners.append(np.full(len(target), k))
+        predictions.append(predicted)
+        target = predicted["target"]
         print(f"{track.name}: {int(track.mask[target].sum())} targets", flush=True)
-    truth = {k: np.concatenate([t[k] for t in truth]) for k in truth[0]}
-    mask = np.concatenate(masks)
-    probs, starts = np.concatenate(probs), np.concatenate(starts)
-    owners = np.concatenate(owners)
-    per_frame = {
-        k: np.concatenate([p[k] for p in rows["per_frame"]])
-        for k in rows["per_frame"][0]
-    }
-    buttons = {}
-    if args.tune_latch:
-        thresholds = model.button_thresholds.cpu().numpy()
-        params = tune_latch(probs, truth["buttons"], mask, thresholds, starts)
+    results, params = score(
+        tracks, predictions, lead, prior, button_latch(model), args.tune_latch
+    )
+    if params is not None:
         save_latch(args.checkpoint, params)
-        model = load_policy(args.checkpoint, device)
+        thresholds = model.button_thresholds.cpu().numpy()
         tuned = {
             name: (
                 float(params["press"][i]),
@@ -402,57 +499,7 @@ def main() -> None:
             or params["press"][i] != thresholds[i]
         }
         print(f"latch (press, release, hold) saved in {args.checkpoint}: {tuned}")
-        # Honest: each track's buttons from a latch tuned on the others
-        cv = np.zeros_like(truth["buttons"])
-        for k in range(len(tracks) if len(tracks) > 1 else 0):
-            own = owners == k
-            other = tune_latch(
-                probs[~own],
-                truth["buttons"][~own],
-                mask[~own],
-                thresholds,
-                starts[~own],
-            )
-            cv[own] = latch(
-                probs[own],
-                other["press"],
-                other["release"],
-                other["hold"],
-                starts[own],
-            )
-        if len(tracks) > 1:
-            buttons["latch_cv"] = cv
-    latched = button_latch(model)
-    buttons = {
-        "policy": latch(probs, latched.press, latched.release, latched.hold, starts)
-    } | buttons
-    results = {}
-    guesses = {}
-    for name, parts in rows.items():
-        keys = ("buttons", "sticks", "gyro") + (("turn",) if "turn" in parts[0] else ())
-        guesses[name] = {k: np.concatenate([p[k] for p in parts]) for k in keys}
-    for name, pressed in buttons.items():
-        guesses[name] = {
-            k: v for k, v in per_frame.items() if k in guesses["per_frame"]
-        } | {"buttons": pressed}
-    for name, guess in guesses.items():
-        results[name] = evaluate(truth, guess, mask)
-        results[name]["presses"] = press_rates(guess["buttons"], mask, starts)
-    results["truth"] = {"presses": press_rates(truth["buttons"], mask, starts)}
-    print(f"\n{int(mask.sum())} targets, lead {lead} frames\n")
-    names = [name for name in results if name != "truth"]
-    keys = list(results["policy"]["summary"])
-    print(f"{'':28}" + "".join(f"{name:>13}" for name in names))
-    for key in keys:
-        values = [results[name]["summary"].get(key) for name in names]
-        print(
-            f"{key:28}"
-            + "".join("—".rjust(13) if v is None else f"{v:13.3f}" for v in values)
-        )
-    print(f"\npresses a minute{'':12}" + "".join(f"{n:>13}" for n in names + ["truth"]))
-    for button in PRESS_BUTTONS:
-        values = [results[n]["presses"][button]["per_min"] for n in names + ["truth"]]
-        print(f"{button:28}" + "".join(f"{v:13.1f}" for v in values))
+    print_scores(results, lead)
     if args.json:
         args.json.write_text(json.dumps(results, indent=2) + "\n")
 

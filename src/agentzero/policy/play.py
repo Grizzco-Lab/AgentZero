@@ -35,7 +35,8 @@ ones included.
 
 **Each frame** goes through the policy's :class:`~agentzero.policy.model.Stream`
 (the per-frame parts once, then the causal transformer over the last 64
-tokens) and the newest position's prediction is decoded with the
+tokens; for a v2 checkpoint :class:`~agentzero.policy.future.FutureStream`:
+the predictor, then the IDM's readout) and the newest position's prediction is decoded with the
 checkpoint's button latch (press and release thresholds, minimum hold;
 :class:`~agentzero.policy.actions.ButtonLatch`) and gyro bias into a replay line
 (:func:`agentzero.policy.actions.replay_action`), the camera turn as gyro
@@ -139,7 +140,8 @@ from agentzero.policy.actions import (
     replay_action,
     replay_line,
 )
-from agentzero.policy.model import Policy, Stream, button_latch, load_policy
+from agentzero.policy.future import load_any_policy, stream_for
+from agentzero.policy.model import Policy, button_latch
 
 MAX_SEND_S = 60.0
 """Longest the policy controls the Switch unless ``--max-seconds`` says
@@ -696,7 +698,7 @@ def run(
     as_gyro = camera == "gyro" and model.config.turn and not np.isnan(coef).any()
     lead = model.config.lead
     buttons = button_latch(model)
-    stream = Stream(model)
+    stream = stream_for(model)
     # A source may put its frames on the device itself (converting them)
     place = getattr(frames, "place", None)
     model_ms, age_ms, actions = [], [], []
@@ -818,7 +820,7 @@ def main() -> None:
     )
     if device.type == "cpu":
         torch.set_num_threads(min(torch.get_num_threads(), CPU_THREADS))
-    model = load_policy(args.checkpoint, device)
+    model = load_any_policy(args.checkpoint, device)
     print(
         f"policy {args.checkpoint}: context {model.config.context} frames, "
         f"lead {model.config.lead} frames, on {device}",
