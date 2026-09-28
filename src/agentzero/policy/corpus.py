@@ -18,7 +18,9 @@ scaled to 640 x 360, each decoded and encoded once), and writes, per video:
 
 Both go under a temporary name first and are renamed, so a file that
 exists is whole. Jobs already labelled are skipped, so the command can run
-again as the corpus grows; videos still downloading are left alone.
+again as the corpus grows; videos still downloading are left alone, and so
+are dives (jobs the corpus marks as thrown on purpose, ``dive``: nothing a
+policy should imitate).
 
 For training a policy on the labels, each job also gets a local
 ``<cache>/<video id>/job-NN.npz`` (:func:`save_job`): per frame the
@@ -51,6 +53,7 @@ import torch
 from torch.nn import functional as F
 from torchcodec.decoders import VideoDecoder
 
+from agentzero.corpus.store import read_segments
 from agentzero.data.dataset import decodable_frames, open_video, open_video_file
 from agentzero.data.labels import write_labels
 from agentzero.data.session import find_sessions, load_session, practice_sessions
@@ -105,10 +108,11 @@ def done_videos(corpus: Path) -> dict[str, dict]:
 
 def corpus_jobs(corpus: Path) -> dict[str, list[dict]]:
     """``segments.jsonl``'s jobs of the videos :func:`done_videos` lists, by
-    file, in order."""
+    file, in order; dives (jobs thrown on purpose, ``dive``) left out, as
+    :func:`agentzero.corpus.store.read_segments` leaves them."""
     videos = done_videos(corpus)
     jobs: dict[str, list[dict]] = {}
-    for job in json_lines(corpus / "segments.jsonl"):
+    for job in read_segments(corpus / "segments.jsonl"):
         if job["video"] in videos:
             jobs.setdefault(job["video"], []).append(job)
     return jobs

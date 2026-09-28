@@ -15,10 +15,12 @@ augmentation; token dropout and dropout remain.
 
 Two stages, the plan's stages 2 and 3:
 
-- ``--corpus``: the IDM's labels of the corpus's jobs, inside waves only:
-  button probabilities as soft targets, the decoded sticks, gyro and camera
-  turn (the IDM's actions are in our controller's units at our settings,
-  so the player's own camera turn fit applies to them);
+- ``--corpus``: the IDM's labels of the corpus's jobs (those its index
+  still lists: dives marked since the labelling are left out), inside
+  waves only: button probabilities as soft targets (calibrated, see
+  :func:`calibrated`), the decoded sticks, gyro and camera turn (the IDM's
+  actions are in our controller's units at our settings, so the player's
+  own camera turn fit applies to them);
 - without it: the player's own job sessions (the train part of
   ``--splits``) with their true controller input, from ``--init-idm`` or,
   to fine-tune, from a first stage's checkpoint (``--init``).
@@ -50,6 +52,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader, Dataset, RandomSampler
 
+from agentzero.corpus.store import read_segments
 from agentzero.data.controller import BUTTON_NAMES
 from agentzero.data.session import find_sessions, load_session, practice_sessions
 from agentzero.idm.actions import targets
@@ -64,7 +67,7 @@ from agentzero.idm.train import (
     yield_to_desktop,
 )
 from agentzero.policy.actions import LEAD_FRAMES
-from agentzero.policy.corpus import CACHE
+from agentzero.policy.corpus import CACHE, CORPUS
 from agentzero.policy.data import session_tracks, window_starts
 from agentzero.policy.model import Policy, PolicyConfig, init_from_idm, load_policy
 from agentzero.policy.train import MIN_CONTEXT, forward, make_optimizer, save, validate
@@ -132,15 +135,19 @@ def corpus_tracks(
     turn_coef: np.ndarray,
     bias: np.ndarray,
     pos_weight: np.ndarray | None = None,
+    jobs: set[str] | None = None,
 ) -> list:
     """One track per labelled corpus job under ``cache`` (``<video
-    id>/job-NN.npz``, see :func:`agentzero.policy.corpus.save_job`): frames
-    with a token inside a wave count; the button probabilities are the
-    soft targets, :func:`calibrated` with the labelling IDM's
-    ``pos_weight`` when given."""
+    id>/job-NN.npz``, see :func:`agentzero.policy.corpus.save_job`), only
+    those named in ``jobs`` (``<video id>/job-NN``) when given: frames with a
+    token inside a wave count; the button probabilities are the soft
+    targets, :func:`calibrated` with the labelling IDM's ``pos_weight`` when
+    given."""
     tracks = []
     for path in sorted(cache.glob("*/job-*.npz")):
         if path.parent.name == "sessions":
+            continue
+        if jobs is not None and f"{path.parent.name}/{path.stem}" not in jobs:
             continue
         data = np.load(path)
         first = int(np.argmax(data["valid"]))
@@ -262,6 +269,9 @@ def main() -> None:
     parser.add_argument(
         "--corpus", action="store_true", help="train on the corpus's IDM labels"
     )
+    parser.add_argument(
+        "--corpus-dir", type=Path, default=CORPUS, help="its segments.jsonl"
+    )
     parser.add_argument("--steps", type=int, default=4000)
     parser.add_argument("--batch", type=int, default=32, help="windows per step")
     parser.add_argument("--context", type=int, default=64)
@@ -331,7 +341,18 @@ def main() -> None:
             + ", ".join(f"{n} {w:.1f}" for n, w in zip(BUTTON_NAMES, weight) if w != 1),
             flush=True,
         )
-        train_tracks = corpus_tracks(args.cache, coef, bias, weight)
+        # The corpus's index as it is now: dives marked since are left out
+        jobs = {
+            f"{job['id']}/job-{job['job']:02d}"
+            for job in read_segments(args.corpus_dir / "segments.jsonl")
+        }
+        train_tracks = corpus_tracks(args.cache, coef, bias, weight, jobs)
+        labelled = len(list(args.cache.glob("*/job-*.npz")))
+        print(
+            f"{len(train_tracks)} of {labelled} labelled jobs in the index "
+            "(dives left out)",
+            flush=True,
+        )
     else:
         train_tracks = own_train
     train_set = TokenWindows(train_tracks, args.context, args.lead, 1, args.min_context)
