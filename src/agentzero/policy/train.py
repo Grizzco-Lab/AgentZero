@@ -55,6 +55,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from torch._inductor import config as inductor_config
 from torch.utils.data import DataLoader, RandomSampler, Subset
 
 from agentzero.data.controller import BUTTON_NAMES
@@ -87,7 +88,9 @@ always has a full window, and the first frames of a window cannot know
 what is going on (half a second in, it can)."""
 
 WORKERS = 4
-"""Decoding processes, as the IDM's trainer."""
+"""Decoding processes for the training windows, as the IDM's trainer
+(each holds 0.5 to 1 GB of RAM); the validation windows are decoded in the
+main process, so ``--workers`` is all there are."""
 
 
 def forward(model: Policy, batch: dict) -> dict[str, torch.Tensor]:
@@ -338,6 +341,9 @@ def main() -> None:
     print(f"trainable parameters: {trainable / 1e6:.1f}M")
     optimizer = make_optimizer(model, args.lr, args.encoder_lr)
     if compiled:
+        # In this process: inductor's default pool of a process per core held
+        # several GB of RAM beside a desktop
+        inductor_config.compile_threads = 1
         compile_model(model)
 
     generator = torch.Generator().manual_seed(args.seed)
@@ -352,7 +358,7 @@ def main() -> None:
     train_loader = DataLoader(
         train_set, args.batch, sampler=sampler, drop_last=True, **loader_args
     )
-    val_loader = DataLoader(val_set, parts, **loader_args)
+    val_loader = DataLoader(val_set, parts, pin_memory=loader_args["pin_memory"])
 
     log = (args.out / "metrics.jsonl").open("a")
     augmenter = torch.Generator(device).manual_seed(args.seed)
