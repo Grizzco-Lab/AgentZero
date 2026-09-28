@@ -32,6 +32,10 @@ agentzero-track-serve = "agentzero.track.serve:main"
 agentzero-detect = "agentzero.detect.cli:main"
 agentzero-detect-serve = "agentzero.detect.serve:main"
 agentzero-vtext = "agentzero.vtext.cli:main"
+agentzero-inventory = "agentzero.policy.inventory:main"
+agentzero-policy-train = "agentzero.policy.train:main"
+agentzero-policy-eval = "agentzero.policy.evaluate:main"
+agentzero-play = "agentzero.policy.play:main"
 
 [build-system]
 requires = ["uv_build>=0.12.10,<0.13.0"]
