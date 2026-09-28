@@ -129,6 +129,12 @@ STICK_PUSHED = 600
 """Raw distance from the centre past which a stick counts as pushed (about
 30% of the way)."""
 
+CPU_THREADS = 4
+"""Threads the policy uses on the CPU at most. The CPU is shared when it
+runs there (the GPU is busy training; the studio's ffmpeg scales the
+frames): with a thread per core, a step took 1.3 s on a 16-thread machine
+under such load, with 4 threads 45 ms."""
+
 
 def send_refusal(args: argparse.Namespace) -> str | None:
     """Why ``args`` may not send to the proxy, or None when they may."""
@@ -589,6 +595,8 @@ def main() -> None:
     device = torch.device(
         "cuda" if torch.cuda.is_available() and not args.cpu else "cpu"
     )
+    if device.type == "cpu":
+        torch.set_num_threads(min(torch.get_num_threads(), CPU_THREADS))
     model = load_policy(args.checkpoint, device)
     print(
         f"policy {args.checkpoint}: context {model.config.context} frames, "
