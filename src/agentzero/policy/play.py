@@ -27,7 +27,8 @@ answers the latest picture. Every frame keeps its number in the source
 **Each frame** goes through the policy's :class:`~agentzero.policy.model.Stream`
 (the per-frame parts once, then the causal transformer over the last 64
 tokens) and the newest position's prediction is decoded with the
-checkpoint's button thresholds and gyro bias into a replay line
+checkpoint's button latch (press and release thresholds, minimum hold;
+:class:`~agentzero.policy.actions.ButtonLatch`) and gyro bias into a replay line
 (:func:`agentzero.policy.actions.replay_action`), the camera turn as gyro
 alone unless ``--camera components``. The action is the one to
 apply ``lead`` frames after the frame (see :mod:`agentzero.policy.actions`).
@@ -98,8 +99,10 @@ from urllib.parse import urlparse
 import numpy as np
 import torch
 
+from agentzero.data.controllable import controllable_mask
 from agentzero.data.controller import BUTTON_NAMES
 from agentzero.data.dataset import HEIGHT, WIDTH, open_video_file
+from agentzero.data.session import load_session
 from agentzero.idm.actions import (
     STICK_CENTER,
     decode_probabilities,
@@ -116,7 +119,7 @@ from agentzero.policy.actions import (
     replay_action,
     replay_line,
 )
-from agentzero.policy.model import Policy, Stream, load_policy
+from agentzero.policy.model import Policy, Stream, button_latch, load_policy
 
 MAX_SEND_S = 60.0
 """Longest the policy controls the Switch unless ``--max-seconds`` says
@@ -423,6 +426,27 @@ def press_summary(actions: list[dict], fps: float = FPS) -> list[str]:
     return lines
 
 
+def truth_actions(session_dir: Path, video: Path) -> tuple[list[dict], np.ndarray]:
+    """The player's actions over a recorded session's segment, as replay
+    lines, and bool ``[F]``, the frames with reports where the game follows
+    the controller: to compare what a policy run on that segment's video
+    would press with what the player pressed."""
+    session = load_session(session_dir)
+    segment = next(
+        s
+        for s in session.segments
+        if video.name in (s.video.name, s.source.name) or video.stem == s.video.stem
+    )
+    actions = segment.actions
+    frames = len(actions.mask)
+    mask = actions.mask & controllable_mask(session.name, segment.video.name, frames)
+    lines = [
+        replay_action(actions.buttons[n], actions.sticks[n], actions.gyro[n])
+        for n in range(frames)
+    ]
+    return lines, mask
+
+
 def percentiles(values: list[float]) -> str:
     """``median / p95 / max`` of a list of milliseconds."""
     if not values:
@@ -493,6 +517,7 @@ def run(
     coef = model.turn_coef.cpu().numpy()
     as_gyro = camera == "gyro" and model.config.turn and not np.isnan(coef).any()
     lead = model.config.lead
+    buttons = button_latch(model)
     stream = Stream(model)
     model_ms, age_ms, actions = [], [], []
     began = time.monotonic()
@@ -505,6 +530,7 @@ def run(
             outputs = stream.step(frame.to(device, non_blocking=True))
         probs = {k: v[0, 0] for k, v in probabilities(outputs).items()}
         decoded = decode_probabilities(probs, thresholds, bias)
+        decoded["buttons"] = buttons.step(probs["buttons"])
         gyro, sticks = decoded["gyro"], decoded["sticks"]
         if as_gyro:
             gyro, sticks = camera_as_gyro(decoded["turn"], sticks, coef, bias)
@@ -584,6 +610,11 @@ def main() -> None:
     parser.add_argument("--print", action="store_true", help="print every action")
     parser.add_argument(
         "--json", action="store_true", help="JSON lines on stdout (see the docs)"
+    )
+    parser.add_argument(
+        "--truth",
+        type=Path,
+        help="the session of --video: compare with the player's presses",
     )
     parser.add_argument("--cpu", action="store_true")
     args = parser.parse_args()
@@ -674,6 +705,19 @@ def main() -> None:
         print(f"it would have pressed, over {len(result['actions'])} frames:", file=log)
         for line in press_summary(result["actions"]):
             print(f"  {line}", file=log)
+        if args.truth is not None and args.video is not None:
+            player, mask = truth_actions(args.truth, args.video)
+            count = min(len(mask), len(result["actions"]))
+            kept = np.flatnonzero(mask[:count])
+            minutes = len(kept) / FPS / 60
+            print(
+                f"over the {len(kept)} frames the game follows ({minutes:.1f} min):",
+                file=log,
+            )
+            for who, lines in (("policy", result["actions"]), ("the player", player)):
+                print(f"  {who}:", file=log)
+                for line in press_summary([lines[n] for n in kept]):
+                    print(f"    {line}", file=log)
         if events is not None:
             end = {
                 "event": "end",

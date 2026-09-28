@@ -40,6 +40,7 @@ are the action to send.
 from collections import deque
 from dataclasses import asdict, dataclass
 
+import numpy as np
 import torch
 from torch import nn
 from torch.utils.checkpoint import checkpoint
@@ -61,7 +62,7 @@ from agentzero.idm.model import (
     FlowEncoder,
     FrameEncoder,
 )
-from agentzero.policy.actions import LEAD_FRAMES
+from agentzero.policy.actions import LEAD_FRAMES, ButtonLatch
 
 CONTEXT = 64
 """Frames the transformer sees at once (about 2.1 s at 30 fps), as the IDM."""
@@ -207,6 +208,17 @@ class Policy(nn.Module):
         )
         """Probability above which each button is pressed (tuned after
         training, as the IDM's)."""
+        self.register_buffer(
+            "button_release", torch.full((len(BUTTON_NAMES),), torch.nan)
+        )
+        """Probability below which a pressed button is let go, NaN for its
+        press threshold (no hysteresis); with :attr:`button_hold`, the latch
+        of :class:`~agentzero.policy.actions.ButtonLatch`, tuned by
+        ``agentzero-policy-eval --tune-latch``."""
+        self.register_buffer(
+            "button_hold", torch.ones(len(BUTTON_NAMES), dtype=torch.long)
+        )
+        """Fewest frames a press lasts."""
         self.register_buffer("gyro_bias", torch.zeros(len(GYRO_NAMES)))
         """The controller's gyro reading at rest, added back when decoding."""
         self.register_buffer("turn_coef", torch.full((3,), torch.nan))
@@ -319,8 +331,21 @@ def init_from_idm(model: Policy, idm: dict) -> dict[str, int]:
 
 
 def load_policy(path, device: str | torch.device = "cpu") -> Policy:
-    """Rebuild a trained policy from a checkpoint, in eval mode."""
+    """Rebuild a trained policy from a checkpoint, in eval mode (one saved
+    before the button latch decides each frame alone)."""
     saved = torch.load(path, map_location="cpu", weights_only=False)
     model = Policy(PolicyConfig(**saved["config"]), pretrained=False)
-    model.load_state_dict(saved["model"])
+    state = saved["model"]
+    state.setdefault("button_release", model.button_release)
+    state.setdefault("button_hold", model.button_hold)
+    model.load_state_dict(state)
     return model.to(device).eval()
+
+
+def button_latch(model: Policy) -> ButtonLatch:
+    """The latch the policy's buttons go through (see
+    :mod:`agentzero.policy.actions`)."""
+    press = model.button_thresholds.cpu().numpy()
+    release = model.button_release.cpu().numpy()
+    release = np.where(np.isnan(release), press, release)
+    return ButtonLatch(press, release, model.button_hold.cpu().numpy())

@@ -56,7 +56,6 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from torch._inductor import config as inductor_config
 from torch.utils.data import DataLoader, RandomSampler, Subset
 
 from agentzero.data.controller import BUTTON_NAMES
@@ -81,7 +80,13 @@ from agentzero.idm.train import (
 )
 from agentzero.policy.actions import LEAD_FRAMES
 from agentzero.policy.data import PolicyWindows, button_rates, session_tracks
-from agentzero.policy.model import HISTORY, Policy, PolicyConfig, init_from_idm
+from agentzero.policy.model import (
+    HISTORY,
+    Policy,
+    PolicyConfig,
+    init_from_idm,
+    load_policy,
+)
 from agentzero.refresh import is_recording
 
 MIN_CONTEXT = 16
@@ -96,7 +101,12 @@ main process, so ``--workers`` is all there are."""
 
 
 def forward(model: Policy, batch: dict) -> dict[str, torch.Tensor]:
-    """Run the policy on a batch under bf16 autocast."""
+    """Run the policy on a batch under bf16 autocast: on its ``frames``, or
+    on its ``tokens`` when the per-frame parts are frozen and their tokens
+    cached (:mod:`agentzero.policy.tokens`)."""
+    if "tokens" in batch:
+        with torch.autocast(batch["tokens"].device.type, torch.bfloat16):
+            return model.temporal(batch["tokens"].float())
     with torch.autocast(batch["frames"].device.type, torch.bfloat16):
         return model(batch["frames"], HISTORY)
 
@@ -215,6 +225,12 @@ def main() -> None:
     parser.add_argument("--root", type=Path, help="default: the one in splits.json")
     parser.add_argument("--out", type=Path, help="default runs/policy/<date>-<time>")
     parser.add_argument("--init-idm", type=Path, help="IDM checkpoint to start from")
+    parser.add_argument(
+        "--init-policy",
+        type=Path,
+        help="policy checkpoint to start from instead (e.g. one trained on "
+        "cached tokens, to fine-tune its frame encoder too)",
+    )
     parser.add_argument("--steps", type=int, default=300)
     parser.add_argument("--batch", type=int, default=4, help="windows per step")
     parser.add_argument("--accumulate", type=int, default=2, help="parts per step")
@@ -307,7 +323,15 @@ def main() -> None:
         lead=args.lead,
     )
     model = Policy(config, pretrained=args.init_idm is None)
-    if args.init_idm:
+    if args.init_policy:
+        started_from = load_policy(args.init_policy)
+        if started_from.config.lead != args.lead:
+            raise SystemExit(
+                f"{args.init_policy} predicts {started_from.config.lead} frames ahead"
+            )
+        model.load_state_dict(started_from.state_dict())
+        print(f"from {args.init_policy}")
+    elif args.init_idm:
         idm = torch.load(args.init_idm, map_location="cpu", weights_only=False)
         counts = init_from_idm(model, idm)
         print(
@@ -343,9 +367,6 @@ def main() -> None:
     print(f"trainable parameters: {trainable / 1e6:.1f}M")
     optimizer = make_optimizer(model, args.lr, args.encoder_lr)
     if compiled:
-        # In this process: inductor's default pool of a process per core held
-        # several GB of RAM beside a desktop
-        inductor_config.compile_threads = 1
         compile_model(model)
 
     generator = torch.Generator().manual_seed(args.seed)

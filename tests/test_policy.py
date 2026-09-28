@@ -16,19 +16,24 @@ import torch
 from agentzero.data.controller import BUTTON_NAMES
 from agentzero.idm.actions import STICK_CENTER, turn
 from agentzero.idm.model import IDM, IDMConfig
+from agentzero.idm.predict import predict_frames
 from agentzero.policy import play
 from agentzero.policy.actions import (
     GYRO_DPS_PER_LSB,
     LEAD_FRAMES,
+    ButtonLatch,
     camera_as_gyro,
     from_replay,
+    latch,
     lead_frames,
     neutral_action,
     replay_action,
     replay_line,
+    tune_latch,
 )
+from agentzero.policy.corpus import policy_tokens
 from agentzero.policy.data import PolicyWindows, Track, action_prior
-from agentzero.policy.evaluate import references, scored_positions
+from agentzero.policy.evaluate import predict_track, references, scored_positions
 from agentzero.policy.inventory import press_counts
 from agentzero.policy.model import (
     HISTORY,
@@ -37,6 +42,7 @@ from agentzero.policy.model import (
     Stream,
     init_from_idm,
 )
+from agentzero.policy.tokens import TokenWindows, corpus_tracks
 
 TINY = PolicyConfig(context=8, d_model=32, layers=1, heads=2, height=64, width=96)
 """A policy small enough for the CPU."""
@@ -56,8 +62,8 @@ def random_frames(b: int, t: int, seed: int = 0) -> torch.Tensor:
 
 
 def test_lead_is_a_reaction_time():
-    assert LEAD_FRAMES == 6
-    assert lead_frames(120, 80) == 6
+    assert LEAD_FRAMES == 4  # 120 ms to the capture, 20 ms of loop
+    assert lead_frames(120, 80) == 6  # v0's
     assert lead_frames(0, 0) == 1  # never 0: the frames would show the action
 
 
@@ -152,8 +158,9 @@ def test_policy_starts_from_an_idm():
     )
     model = tiny_policy(seed=1)
     counts = init_from_idm(model, {"model": idm.state_dict()})
-    # Everything but the camera turn fit, which the IDM keeps elsewhere
-    assert counts["kept"] == 1 and counts["copied"] == len(idm.state_dict())
+    # Everything but the camera turn fit, which the IDM keeps elsewhere, and
+    # the button latch's release and hold, which it has not
+    assert counts["kept"] == 3 and counts["copied"] == len(idm.state_dict())
     torch.testing.assert_close(model.encoder.stem.weight, idm.encoder.stem.weight)
     torch.testing.assert_close(
         model.transformer.layers[0].linear1.weight,
@@ -161,6 +168,101 @@ def test_policy_starts_from_an_idm():
     )
     # The same taps, looking back instead of around
     assert model.encoder.stem.padding[0] == 0 and idm.encoder.stem.padding[0] == 2
+
+
+def test_corpus_tokens_are_the_policys():
+    # The tokens the IDM's shared pass keeps, shifted as the causal stem
+    # shifts its taps, are what a policy started from that IDM computes
+    torch.manual_seed(0)
+    idm = IDM(
+        IDMConfig(clip_len=8, d_model=32, layers=1, heads=2, height=64, width=96),
+        pretrained=False,
+    ).eval()
+    model = tiny_policy(seed=1)
+    init_from_idm(model, {"model": idm.state_dict()})
+    video = random_frames(1, 30)[0]
+    kept = {}
+    predict_frames(idm, lambda a, b: video[a:b], len(video), stride=4, tokens=kept)
+    tokens, valid = policy_tokens(idm, kept, len(video))
+    assert valid.tolist() == [False] * HISTORY + [True] * (len(video) - HISTORY)
+    with torch.no_grad(), torch.autocast("cpu", torch.bfloat16):
+        expected = model.tokens(video[None], HISTORY)[0].float().numpy()
+    np.testing.assert_allclose(tokens[HISTORY:], expected, atol=1e-3, rtol=1e-3)
+
+
+def test_button_latch():
+    probs = np.array([0.1, 0.6, 0.45, 0.6, 0.45, 0.2, 0.7, 0.1, 0.1])[:, None]
+    # A plain threshold flickers with the probability
+    plain = latch(probs, [0.5], [0.5], [1])[:, 0]
+    assert plain.tolist() == [0, 1, 0, 1, 0, 0, 1, 0, 0]
+    # Released only below 0.3: one press through the dip, one more later
+    held = latch(probs, [0.5], [0.3], [1])[:, 0]
+    assert held.tolist() == [0, 1, 1, 1, 1, 0, 1, 0, 0]
+    # A minimum hold of 3 frames keeps the last press on
+    long = latch(probs, [0.5], [0.3], [3])[:, 0]
+    assert long.tolist() == [0, 1, 1, 1, 1, 0, 1, 1, 1]
+    # A new sequence starts released
+    starts = np.zeros(9, bool)
+    starts[7] = True
+    assert not latch(probs, [0.5], [0.3], [3], starts)[7, 0]
+    # Live, frame by frame, the same
+    buttons = ButtonLatch([0.5], [0.3], [3])
+    assert [bool(buttons.step(p)[0]) for p in probs] == long.tolist()
+
+
+def test_tune_latch_stops_the_flicker():
+    rng = np.random.default_rng(0)
+    frames = 3000
+    truth = np.zeros((frames, 2), bool)
+    for start in rng.choice(frames - 20, 60, replace=False):
+        truth[start : start + 12, 0] = True
+    # Probabilities that hover around 0.5 while pressed
+    probs = np.where(truth, 0.55, 0.1) + rng.normal(0, 0.12, truth.shape)
+    probs = probs.clip(0, 1).astype(np.float32)
+    mask = np.ones(frames, bool)
+    thresholds = np.full(2, 0.5, np.float32)
+    tuned = tune_latch(probs, truth, mask, thresholds)
+    assert tuned["release"][0] < tuned["press"][0] or tuned["hold"][0] > 1
+    assert tuned["hold"][1] == 1 and tuned["press"][1] == 0.5  # never pressed
+
+    def presses(pressed):
+        return int((pressed[1:] & ~pressed[:-1]).sum() + pressed[0])
+
+    plain = presses(probs[:, 0] > 0.5)
+    latched = latch(probs, tuned["press"], tuned["release"], tuned["hold"])[:, 0]
+    real = presses(truth[:, 0])
+    assert 0.5 * real <= presses(latched) <= 1.5 * real < plain / 2
+
+
+def test_token_windows(tmp_path):
+    frames, width = 60, 8
+    rng = np.random.default_rng(0)
+    arrays = {
+        "tokens": rng.normal(size=(frames, width)).astype(np.float16),
+        "valid": np.arange(frames) >= HISTORY,
+        "in_wave": np.arange(frames) < 50,
+        "button_probs": rng.random((frames, 22)).astype(np.float16),
+        "sticks": np.full((frames, 4), STICK_CENTER, np.float32),
+        "gyro": np.zeros((frames, 3), np.float32),
+        "turn": np.zeros((frames, 2), np.float32),
+    }
+    (tmp_path / "vid").mkdir()
+    np.savez(tmp_path / "vid" / "job-00.npz", **arrays)
+    coef = np.array([7.7, -0.01, -4.9], np.float32)
+    (track,) = corpus_tracks(tmp_path, coef, np.zeros(3, np.float32))
+    assert track.ranges == [(HISTORY, frames)]
+    length, lead = 8, 4
+    windows = TokenWindows([track], length, lead, stride=1, min_context=3)
+    assert len(windows) == frames - HISTORY - length - lead + 1
+    item = windows[0]
+    assert item["frame_index"][0] == HISTORY
+    assert (item["target_index"] == item["frame_index"] + lead).all()
+    np.testing.assert_array_equal(item["tokens"], arrays["tokens"][5:13])
+    assert item["buttons"].dtype == torch.float32  # soft targets
+    assert item["mask"][:2].tolist() == [False, False] and item["mask"][2]
+    # Targets past the waves do not count
+    last = windows[len(windows) - 1]
+    assert not last["mask"][-1]
 
 
 @pytest.fixture(scope="module")
@@ -229,6 +331,21 @@ def test_lead_zero_is_refused(counting_video):
     path, frames = counting_video
     with pytest.raises(ValueError):
         PolicyWindows([counting_track(path, frames, [(0, 80)])], 8, 0)
+
+
+def test_evaluation_shares_tokens(counting_video):
+    # Each frame decoded and its token computed once gives every window's
+    # own outputs, at the video's start (history repeated) and in a later
+    # range alike
+    path, frames = counting_video
+    track = counting_track(path, frames, [(0, 40), (50, 80)])
+    model = tiny_policy()
+    model.config.lead = 3
+    shared = predict_track(model, track, min_context=3, batch=2)
+    alone = predict_track(model, track, min_context=3, batch=2, reuse=False)
+    np.testing.assert_array_equal(shared["target"], alone["target"])
+    np.testing.assert_allclose(shared["button_probs"], alone["button_probs"], atol=1e-5)
+    np.testing.assert_allclose(shared["gyro"], alone["gyro"], atol=1e-5)
 
 
 def test_scored_positions_cover_each_target_once():
