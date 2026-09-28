@@ -3,6 +3,7 @@
 import argparse
 import io
 import json
+import os
 import socket
 import struct
 import subprocess
@@ -543,6 +544,9 @@ def test_json_lines_for_the_studio():
         # Unix times, the studio's clock
         assert abs(row["ready_ms"] / 1000 - time.time()) < 60
         assert row["arrived_ms"] <= row["ready_ms"] and row["model_ms"] >= 0
+        # The loop's moments on the monotonic clock, the studio's too
+        assert row["taken_ns"] <= row["placed_ns"] <= row["ready_ns"]
+        assert abs(row["ready_ns"] - time.monotonic_ns()) < 60e9
     assert len(result["age_ms"]) == 4
 
 
@@ -588,3 +592,55 @@ def test_latest_frame_reads_whole_frames():
     assert frame.shape == (3, play.HEIGHT, play.WIDTH) and frame.dtype == torch.uint8
     # Numbered in the stream, skipped frames included
     assert index == 2 and [i for _, _, i in seen] == sorted({i for _, _, i in seen})
+
+
+def shared_frames(slots: int, frames: dict[int, int]) -> int:
+    """A memfd laid out as the studio's shared frames, frame ``n`` (filled
+    with the byte ``n``) in slot ``n % slots`` for each ``n`` of
+    ``frames``, whose value is the number the slot's header gives."""
+    size = play.HEIGHT * play.WIDTH * 3
+    stride = -(-size // 4096) * 4096
+    fd = os.memfd_create("frames")
+    os.ftruncate(fd, 4096 + slots * stride)
+    header = play.SHARED_HEADER.pack(
+        play.SHARED_MAGIC, 1, slots, play.WIDTH, play.HEIGHT, size, stride, 4096
+    )
+    os.pwrite(fd, header, 0)
+    for number, recorded in frames.items():
+        slot = number % slots
+        os.pwrite(fd, bytes([number]) * size, 4096 + slot * stride)
+        os.pwrite(fd, struct.pack("<Q", recorded), play.SLOT_SEQ_AT + 8 * slot)
+    return fd
+
+
+def test_shared_frames_take_the_newest():
+    """The studio's frames in shared memory: of the notices that came while
+    the model was busy, the newest; a slot overwritten meanwhile is
+    skipped."""
+    fd = shared_frames(4, {n: n for n in range(3, 7)})
+    notices_out, notices_in = os.pipe()
+    for number in range(3, 7):
+        os.write(notices_in, play.NOTICE.pack(number, number % 4, 10, 20 + number))
+    frames = play.SharedFrames(fd, notices_out)
+    frame, arrived, index = next(iter(frames))
+    assert index == 6 and frames.read == 4 and frames.skipped == 3
+    assert frame.shape == (3, play.HEIGHT, play.WIDTH) and frame.dtype == torch.uint8
+    assert int(frame[0, 0, 0]) == int(frame[2, -1, -1]) == 6
+    assert arrived == pytest.approx(26e-9)  # published, on the monotonic clock
+    # Frame 7's slot already holds frame 11: skipped, and the notices end
+    os.pwrite(fd, struct.pack("<Q", 11), play.SLOT_SEQ_AT + 8 * 3)
+    os.write(notices_in, play.NOTICE.pack(7, 3, 30, 40))
+    os.close(notices_in)
+    assert list(frames) == [] and frames.read == 5 and frames.skipped == 4
+    assert frames.take(6, 2) is not None and frames.take(5, 2) is None
+    frames.close()
+    os.close(fd)
+    os.close(notices_out)
+
+
+def test_shared_frames_refuse_another_size():
+    fd = shared_frames(2, {})
+    os.pwrite(fd, struct.pack("<II", 320, 180), 16)
+    with pytest.raises(ValueError, match="320x180"):
+        play.SharedFrames(fd, 0)
+    os.close(fd)

@@ -7,14 +7,20 @@ send; send them to the Switch only when told twice.
   ``--end-s`` (as ``agentzero-predict`` does), as fast as the model goes;
   ``--realtime`` paces it at 30 fps as if it were live, skipping a frame
   when the next one is due already (as a live source does).
+- ``--shared-frames``: the studio's live capture (procon-rs, its
+  Predictor's online mode), which holds the capture card: its grabber
+  already scales frames to 640 x 360 RGB (bilinear, as training's decoder
+  does) at 30 fps, and the studio writes each into shared memory (a memfd
+  it passes as file descriptor 3: a header, then a ring of slots) with a
+  notice on stdin (:class:`SharedFrames`). No ffmpeg, no pipe of pictures
+  and no thread here: the newest notice names the frame to take.
 - ``--capture "FFMPEG INPUT"``: anything ffmpeg can open, e.g. ``"-f v4l2
   -i /dev/video0"`` for the capture card (only while the studio does not
   hold it: choose no input there) or ``"-re -i game.mkv"`` to replay a file
   as if live. Frames are scaled to 640 x 360 by ffmpeg. ffmpeg shares this
-  command's stdin, so ``"-f rawvideo -pix_fmt yuv420p -video_size
-  1920x1080 -framerate 30 -i pipe:0"`` reads raw frames piped in: the
-  studio's Predictor hands over its captured frames this way, since the
-  capture card opens only once.
+  command's stdin, so ``"-f rawvideo ... -i pipe:0"`` reads raw frames
+  piped in (the first is dropped: ``-fflags nobuffer`` discards what ffmpeg
+  reads while probing its input, so ``seen`` counts from the second).
 - ``--preview ws://HOST:PORT/ws``: the studio's live preview (the
   fragmented MP4 its dashboard plays), decoded by ffmpeg. Set the preview
   to 30 fps and at least 360p in the studio.
@@ -22,7 +28,8 @@ send; send them to the Switch only when told twice.
 A live source keeps only the newest frame: when the model falls behind,
 frames are skipped (and counted) rather than queued, so the action always
 answers the latest picture. Every frame keeps its number in the source
-(``seen`` below), skipped ones included.
+(``seen`` below; the studio's own number for ``--shared-frames``), skipped
+ones included.
 
 **Each frame** goes through the policy's :class:`~agentzero.policy.model.Stream`
 (the per-frame parts once, then the causal transformer over the last 64
@@ -58,6 +65,9 @@ frame (median, 95th percentile, max) and what it would have pressed
   after ``--start-s``); ``send``, the replay line's fields it would send;
   ``model_ms``; ``arrived_ms`` and ``ready_ms``, Unix times (ms) when the
   frame was there (a paced file's frame: when it was due) and when its
+  action was ready; ``taken_ns``, ``placed_ns`` and ``ready_ns``, the same
+  moments on ``CLOCK_MONOTONIC`` (ns, the clock the studio times its loop
+  on): the loop took the frame, the frame was on the model's device, the
   action was ready; ``skipped``, frames skipped so far.
 - ``end``: ``frames`` predicted, ``read`` and ``skipped``, and the
   ``model_ms`` and ``age_ms`` percentiles.
@@ -88,8 +98,10 @@ Usage::
 import argparse
 import base64
 import json
+import mmap
 import os
 import queue
+import select
 import shlex
 import socket
 import struct
@@ -153,7 +165,7 @@ def send_refusal(args: argparse.Namespace) -> str | None:
     if not args.yes_control_the_switch:
         return f"--send needs {CONFIRM_FLAG}: the policy takes over the controller"
     if args.video is not None:
-        return "--send needs a live source (--capture or --preview), not a file"
+        return "--send needs a live source, not a file"
     return None
 
 
@@ -259,15 +271,114 @@ class LatestFrame:
         self.process.kill()
 
 
+SHARED_MAGIC = b"PCFRAME1"
+"""The first bytes of the studio's shared frames (procon-rs
+``src/predictor/online.rs``, ``SharedFrames``), whose layout follows."""
+
+SHARED_HEADER = struct.Struct("<8sIIIIQQQ")
+"""The shared memory's header: magic, version, slots, width, height, bytes
+of a frame, bytes from one slot to the next, where slot 0 starts."""
+
+SHARED_VERSION = 1
+"""The layout this reader knows."""
+
+SLOT_SEQ_AT = 64
+"""Where the slots' numbers start in the header: slot ``i``'s is the ``u64``
+at ``64 + 8 * i``, the number of the frame it holds, all ones while the
+studio writes it."""
+
+NOTICE = struct.Struct("<QQQQ")
+"""A frame's notice on stdin, as the studio writes it once the frame is in
+its slot: the frame's number, its slot, when it was captured and when it
+was published (``CLOCK_MONOTONIC``, ns)."""
+
+
+class SharedFrames:
+    """The studio's frames from shared memory (see the module docs): the
+    memfd at ``fd`` holds a header and a ring of slots of 640 x 360 RGB,
+    and ``notices`` (stdin) gets a :data:`NOTICE` per frame written. Each
+    time the model is free, the newest notice names the frame to take; the
+    others are skipped (and counted). A frame is copied out of its slot and
+    checked against the slot's number afterwards, so one the studio began
+    to overwrite meanwhile is skipped too. Frames are numbered as the studio
+    numbers them, and ``arrived`` is when the studio published each, on the
+    same clock as ``time.monotonic``."""
+
+    def __init__(self, fd: int = 3, notices: int = 0):
+        self.memory = mmap.mmap(fd, os.fstat(fd).st_size, prot=mmap.PROT_READ)
+        header = SHARED_HEADER.unpack_from(self.memory)
+        magic, version, slots, width, height, frame_bytes, slot_bytes, offset = header
+        if magic != SHARED_MAGIC or version != SHARED_VERSION:
+            raise ValueError(f"fd {fd} holds no shared frames of version 1")
+        if (height, width) != (HEIGHT, WIDTH) or frame_bytes != HEIGHT * WIDTH * 3:
+            raise ValueError(
+                f"shared frames are {width}x{height}; the policy takes {WIDTH}x{HEIGHT} RGB"
+            )
+        self.slots, self.slot_bytes, self.offset = slots, slot_bytes, offset
+        self.frame_bytes = frame_bytes
+        self.notices = notices
+        self.pending = b""
+        self.read = 0
+        self.skipped = 0
+
+    def _newest(self) -> tuple[int, int, int, int] | None:
+        """Wait for a notice, then take every other one that came meanwhile:
+        the newest, or None once the studio closed the notices."""
+        while True:
+            data = os.read(self.notices, NOTICE.size * 64)
+            if not data:
+                return None
+            while select.select([self.notices], [], [], 0)[0]:
+                more = os.read(self.notices, NOTICE.size * 64)
+                if not more:
+                    break
+                data += more
+            data = self.pending + data
+            count = len(data) // NOTICE.size
+            self.pending = data[count * NOTICE.size :]
+            if count:
+                self.read += count
+                self.skipped += count - 1
+                return NOTICE.unpack_from(data, (count - 1) * NOTICE.size)
+
+    def _slot_number(self, slot: int) -> int:
+        return struct.unpack_from("<Q", self.memory, SLOT_SEQ_AT + 8 * slot)[0]
+
+    def take(self, number: int, slot: int) -> torch.Tensor | None:
+        """Frame ``number`` out of ``slot`` as uint8 ``[3, H, W]``, or None
+        when the slot holds another frame by the end of the copy."""
+        if slot >= self.slots or self._slot_number(slot) != number:
+            return None
+        start = self.offset + slot * self.slot_bytes
+        pixels = np.frombuffer(self.memory, np.uint8, self.frame_bytes, start).copy()
+        if self._slot_number(slot) != number:
+            return None
+        return torch.from_numpy(pixels).view(HEIGHT, WIDTH, 3).permute(2, 0, 1)
+
+    def __iter__(self) -> Iterator[tuple[torch.Tensor, float, int]]:
+        while (notice := self._newest()) is not None:
+            number, slot, _, published_ns = notice
+            frame = self.take(number, slot)
+            if frame is None:
+                self.skipped += 1
+                continue
+            yield frame, published_ns / 1e9, number
+
+    def close(self) -> None:
+        self.memory.close()
+
+
 def ffmpeg_decoder(input_args: list[str], stdin=None) -> subprocess.Popen:
     """An ffmpeg process turning ``input_args`` into raw 640 x 360 RGB
-    frames on its stdout, with as little buffering as it allows."""
+    frames on its stdout, with as little buffering as it allows (``-threads
+    1``: ffmpeg's rawvideo encoder is frame threaded, which holds a frame or
+    two back)."""
     command = (
         ["ffmpeg", "-v", "error", "-fflags", "nobuffer", "-flags", "low_delay"]
         + ["-probesize", "32768", "-analyzeduration", "0"]
         + input_args
         + ["-vf", f"scale={WIDTH}:{HEIGHT}", "-fps_mode", "passthrough"]
-        + ["-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"]
+        + ["-threads", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"]
     )
     return subprocess.Popen(command, stdin=stdin, stdout=subprocess.PIPE, bufsize=0)
 
@@ -531,8 +642,10 @@ def run(
     last_report = began
     for count, (frame, arrived, index) in enumerate(frames):
         tick = time.monotonic()
+        frame = frame.to(device, non_blocking=True)
+        placed = time.monotonic()
         with torch.autocast(device.type, torch.bfloat16):
-            outputs = stream.step(frame.to(device, non_blocking=True))
+            outputs = stream.step(frame)
         probs = {k: v[0, 0] for k, v in probabilities(outputs).items()}
         decoded = decode_probabilities(probs, thresholds, bias)
         decoded["buttons"] = buttons.step(probs["buttons"])
@@ -552,6 +665,9 @@ def run(
                 "model_ms": round(model_ms[-1], 2),
                 "arrived_ms": round((arrived + unix) * 1000, 2),
                 "ready_ms": round((ready + unix) * 1000, 2),
+                "taken_ns": round(tick * 1e9),
+                "placed_ns": round(placed * 1e9),
+                "ready_ns": round(ready * 1e9),
                 "skipped": getattr(frames, "skipped", 0),
             }
             events.write(json.dumps(row, separators=(",", ":")) + "\n")
@@ -590,6 +706,11 @@ def main() -> None:
     source.add_argument("--video", type=Path, help="a video file")
     source.add_argument("--capture", help='ffmpeg input, e.g. "-f v4l2 -i /dev/video0"')
     source.add_argument("--preview", help="the studio's ws://HOST:PORT/ws")
+    source.add_argument(
+        "--shared-frames",
+        action="store_true",
+        help="the studio's frames: shared memory at fd 3, notices on stdin",
+    )
     parser.add_argument("--start-s", type=float, default=0.0, help="video file")
     parser.add_argument("--end-s", type=float, help="video file")
     parser.add_argument("--realtime", action="store_true", help="pace a file at 30 fps")
@@ -641,8 +762,11 @@ def main() -> None:
         flush=True,
     )
     process = None
+    live = args.video is None
     if args.video is not None:
         frames = VideoFrames(args.video, args.start_s, args.end_s, args.realtime)
+    elif args.shared_frames:
+        frames = SharedFrames()
     else:
         if args.capture is not None:
             process = ffmpeg_decoder(shlex.split(args.capture))
@@ -671,7 +795,7 @@ def main() -> None:
             "context": model.config.context,
             "fps": FPS,
             "camera": args.camera,
-            "live": process is not None,
+            "live": live,
             "target_ms": round(model.config.lead * FRAME_MS - VIDEO_DELAY_MS, 2),
         }
         events.write(json.dumps(start) + "\n")
@@ -685,9 +809,9 @@ def main() -> None:
             timings,
             args.print,
             max_seconds,
-            live=process is not None,
+            live=live,
             camera=args.camera,
-            paced=process is not None or args.realtime,
+            paced=live or args.realtime,
             events=events,
             log=log,
         )
@@ -696,7 +820,7 @@ def main() -> None:
     finally:
         if sender is not None:
             sender.close()
-        if process is not None:
+        if live:
             frames.close()
         for file in (record, timings):
             if file is not None:
