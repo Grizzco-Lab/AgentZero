@@ -50,6 +50,7 @@ from agentzero.policy.model import (
     PolicyConfig,
     Stream,
     init_from_idm,
+    rotate,
 )
 from agentzero.policy.scene import EVERY, SCENE_DIM, scene_file
 from agentzero.policy.tokens import (
@@ -225,6 +226,38 @@ def test_scene_windows_hold_each_sample(tmp_path):
     assert scene_file(Path("s"), "2026-09-27_13-20-24/video-01.mkv") == Path(
         "s/sessions/2026-09-27_13-20-24/video-01.npz"
     )
+
+
+@torch.no_grad()
+def test_rotary_policy_streams_with_kept_keys_and_values():
+    torch.manual_seed(0)
+    model = Policy(replace(TINY, rope=True), pretrained=False).eval()
+    assert model.position is None
+    frames = random_frames(1, 12, seed=2)
+    stream = Stream(model)
+    steps = [stream.step(frame) for frame in frames[0]]
+    # While the stream fits in the context: the whole stream at once
+    whole = model(frames[:, :8])
+    for i in range(8):
+        for key in whole:
+            torch.testing.assert_close(
+                steps[i][key][:, 0], whole[key][:, i], atol=1e-4, rtol=1e-4
+            )
+    # Causal over a window
+    changed = frames.clone()
+    changed[:, 5:] = 255 - changed[:, 5:]
+    a, b = model(frames[:, :8]), model(changed[:, :8])
+    for key in a:
+        torch.testing.assert_close(a[key][:, :5], b[key][:, :5])
+    # Rotated queries and keys meet by their positions' difference only
+    g = torch.Generator().manual_seed(3)
+    q, k = torch.randn(2, 1, 2, 3, 8, generator=g)
+    near = rotate(q, torch.tensor([4, 9, 11])) @ rotate(k, torch.tensor([1, 2, 3])).mT
+    far = (
+        rotate(q, torch.tensor([104, 109, 111]))
+        @ rotate(k, torch.tensor([101, 102, 103])).mT
+    )
+    torch.testing.assert_close(near, far, atol=1e-4, rtol=1e-4)
 
 
 def test_policy_starts_from_an_idm():

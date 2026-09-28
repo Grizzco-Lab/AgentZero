@@ -458,6 +458,11 @@ def main() -> None:
         "validate on (and for agentzero-future-eval --azu)",
     )
     parser.add_argument(
+        "--rope",
+        action="store_true",
+        help="rotary positions (live play keeps keys and values)",
+    )
+    parser.add_argument(
         "--scene",
         type=Path,
         help="scene features' cache (agentzero-scene): the policy reads them too",
@@ -495,6 +500,7 @@ def main() -> None:
             lead=args.lead,
             hidden=args.hidden,
             scene=SCENE_DIM if args.scene else 0,
+            rope=args.rope,
             **{k: v for k, v in idm["config"].items() if k in sizes}
             | {k: v for k, v in chosen.items() if v},
         )

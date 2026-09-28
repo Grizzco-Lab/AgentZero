@@ -43,6 +43,7 @@ from dataclasses import asdict, dataclass
 import numpy as np
 import torch
 from torch import nn
+from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
 from agentzero.data.controller import BUTTON_NAMES, STICK_NAMES
@@ -112,9 +113,142 @@ class PolicyConfig:
     scene: int = 0
     """Numbers a frame of scene features (:mod:`agentzero.policy.scene`)
     added to each token through ``scene_proj``, 0 for none."""
+    rope: bool = False
+    """Rotary (relative) positions in attention instead of learned absolute
+    ones (:class:`RotaryTransformer`): live, each layer keeps the keys and
+    values of the frames seen (:class:`KeyValues`) instead of running over
+    the whole window every frame."""
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+def encoder_layers(
+    width: int, heads: int, mlp_ratio: int, dropout: float, layers: int
+) -> nn.TransformerEncoder:
+    """Pre-norm transformer layers as the IDM's (the same names, so its
+    weights load)."""
+    layer = nn.TransformerEncoderLayer(
+        width,
+        heads,
+        mlp_ratio * width,
+        dropout,
+        activation="gelu",
+        batch_first=True,
+        norm_first=True,
+    )
+    return nn.TransformerEncoder(
+        layer, layers, norm=nn.LayerNorm(width), enable_nested_tensor=False
+    )
+
+
+ROPE_BASE = 10000.0
+"""The rotary positions' longest wavelength scale (the usual 10,000)."""
+
+
+def rotate(x: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
+    """Rotary positions: ``x`` ``[B, H, T, d]`` with each pair of dimensions
+    (``i`` and ``i + d / 2``) turned by its frame's position ``positions``
+    ``[T]`` times the pair's frequency, so that a query and a key meet by
+    the difference of their positions only."""
+    half = x.shape[-1] // 2
+    freq = ROPE_BASE ** -(torch.arange(half, device=x.device) / half)
+    angle = positions.float()[:, None] * freq  # [T, half]
+    cos, sin = angle.cos(), angle.sin()
+    x1, x2 = x[..., :half].float(), x[..., half:].float()
+    return torch.cat([x1 * cos - x2 * sin, x1 * sin + x2 * cos], -1).to(x.dtype)
+
+
+class KeyValues:
+    """One layer's keys and values of the last ``size`` frames, for live
+    play (:class:`Stream`): a ring, since attention does not care about
+    their order once their positions are rotated in."""
+
+    def __init__(self, size: int):
+        self.size = size
+        self.keys: torch.Tensor | None = None
+        self.values: torch.Tensor | None = None
+        self.count = 0
+
+    def add(self, k: torch.Tensor, v: torch.Tensor):
+        """Keep the newest frame's ``[B, H, 1, d]`` key and value; returns
+        every kept one's."""
+        if self.keys is None:
+            shape = (*k.shape[:2], self.size, k.shape[-1])
+            self.keys, self.values = k.new_zeros(shape), v.new_zeros(shape)
+        slot = self.count % self.size
+        self.keys[:, :, slot] = k[:, :, 0]
+        self.values[:, :, slot] = v[:, :, 0]
+        self.count += 1
+        kept = min(self.count, self.size)
+        return self.keys[:, :, :kept], self.values[:, :, :kept]
+
+
+class RotaryLayer(nn.Module):
+    """A pre-norm transformer layer as the IDM's (GELU, the same dropout)
+    whose causal attention takes rotary positions (:func:`rotate`)."""
+
+    def __init__(self, width: int, heads: int, mlp_ratio: int, dropout: float):
+        super().__init__()
+        self.heads = heads
+        self.dropout_p = dropout
+        self.norm1 = nn.LayerNorm(width)
+        self.qkv = nn.Linear(width, 3 * width)
+        self.out = nn.Linear(width, width)
+        self.norm2 = nn.LayerNorm(width)
+        self.mlp = nn.Sequential(
+            nn.Linear(width, mlp_ratio * width),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(mlp_ratio * width, width),
+        )
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        positions: torch.Tensor,
+        cache: KeyValues | None = None,
+    ) -> torch.Tensor:
+        b, t, width = x.shape
+        qkv = self.qkv(self.norm1(x)).view(b, t, 3, self.heads, width // self.heads)
+        q, k, v = qkv.permute(2, 0, 3, 1, 4)
+        q, k = rotate(q, positions), rotate(k, positions)
+        if cache is None:
+            p = self.dropout_p if self.training else 0.0
+            a = F.scaled_dot_product_attention(q, k, v, dropout_p=p, is_causal=True)
+        else:  # one new frame after the ones kept
+            k, v = cache.add(k, v)
+            a = F.scaled_dot_product_attention(q, k, v)
+        x = x + self.dropout(self.out(a.transpose(1, 2).reshape(b, t, width)))
+        return x + self.dropout(self.mlp(self.norm2(x)))
+
+
+class RotaryTransformer(nn.Module):
+    """Causal pre-norm layers with rotary positions (``PolicyConfig.rope``):
+    over a window at positions ``0 .. T - 1``, or, with each layer's
+    :class:`KeyValues`, one frame at its position in the stream."""
+
+    def __init__(
+        self, width: int, heads: int, mlp_ratio: int, dropout: float, layers: int
+    ):
+        super().__init__()
+        self.layers = nn.ModuleList(
+            RotaryLayer(width, heads, mlp_ratio, dropout) for _ in range(layers)
+        )
+        self.norm = nn.LayerNorm(width)
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        positions: torch.Tensor | None = None,
+        caches: list[KeyValues] | None = None,
+    ) -> torch.Tensor:
+        if positions is None:
+            positions = torch.arange(x.shape[1], device=x.device)
+        for i, layer in enumerate(self.layers):
+            x = layer(x, positions, None if caches is None else caches[i])
+        return self.norm(x)
 
 
 class CausalFrameEncoder(FrameEncoder):
@@ -195,21 +329,18 @@ class Policy(nn.Module):
             )
             nn.init.zeros_(self.scene_proj[1].weight)
             nn.init.zeros_(self.scene_proj[1].bias)
-        # Learned positions within the window: live, the newest frame always
-        # sits at the last position once the window is full
-        self.position = nn.Parameter(torch.randn(1, c.context, width) * 0.02)
-        layer = nn.TransformerEncoderLayer(
-            width,
-            c.heads,
-            c.mlp_ratio * width,
-            c.dropout,
-            activation="gelu",
-            batch_first=True,
-            norm_first=True,
-        )
-        self.transformer = nn.TransformerEncoder(
-            layer, c.layers, norm=nn.LayerNorm(width), enable_nested_tensor=False
-        )
+        self.position = None
+        if c.rope:
+            self.transformer = RotaryTransformer(
+                width, c.heads, c.mlp_ratio, c.dropout, c.layers
+            )
+        else:
+            # Learned positions within the window: live, the newest frame
+            # always sits at the last position once the window is full
+            self.position = nn.Parameter(torch.randn(1, c.context, width) * 0.02)
+            self.transformer = encoder_layers(
+                width, c.heads, c.mlp_ratio, c.dropout, c.layers
+            )
         self.heads = nn.ModuleDict(
             {"buttons": nn.Linear(width, len(BUTTON_NAMES))}
             | {name: nn.Linear(width, STICK_BINS) for name in STICK_NAMES}
@@ -266,12 +397,14 @@ class Policy(nn.Module):
             if scene is None:
                 raise ValueError("this policy reads scene features")
             tokens = tokens + self.scene_proj(scene.to(tokens.dtype))
-        mask = nn.Transformer.generate_square_subsequent_mask(
-            t, device=tokens.device, dtype=tokens.dtype
-        )
         x = self.token_dropout(tokens)
         if self.in_proj is not None:
             x = self.in_proj(x)
+        if self.position is None:  # rotary positions
+            return self.transformer(x)
+        mask = nn.Transformer.generate_square_subsequent_mask(
+            t, device=tokens.device, dtype=tokens.dtype
+        )
         x = x + self.position[:, :t]
         return self.transformer(x, mask=mask, is_causal=True)
 
@@ -322,13 +455,21 @@ class Stream:
     motion) and the last ``context`` tokens; :meth:`step` gives the newest
     frame's logits, the same as :meth:`Policy.forward` on the whole stream
     gives for that frame while the stream is shorter than the context, and
-    the same as on the last ``context`` frames after that.
+    the same as on the last ``context`` frames after that. A rotary policy
+    (``PolicyConfig.rope``) keeps each layer's keys and values instead and
+    runs one frame a step: the same as the whole stream while it is shorter
+    than the context; after that each frame's deeper layers still carry
+    what their own last ``context`` frames held, as in sliding-window
+    attention.
     """
 
     def __init__(self, model: Policy):
         self.model = model
         self.frames: deque[torch.Tensor] = deque(maxlen=HISTORY)
         self.tokens: deque[torch.Tensor] = deque(maxlen=model.config.context)
+        c = model.config
+        self.caches = [KeyValues(c.context) for _ in range(c.layers)]
+        self.position = 0
 
     @torch.no_grad()
     def step(self, frame: torch.Tensor) -> dict[str, torch.Tensor]:
@@ -341,9 +482,21 @@ class Stream:
         clip = torch.stack([*self.frames, frame])[None]
         token = self.model.tokens(clip, history)
         self.frames.append(frame)
+        if self.model.config.rope:  # one frame through the kept keys and values
+            return self.model.read(self.cached(token))
         self.tokens.append(token[:, 0])
         outputs = self.model.temporal(torch.stack(list(self.tokens), 1))
         return {key: value[:, -1:] for key, value in outputs.items()}
+
+    def cached(self, token: torch.Tensor) -> torch.Tensor:
+        """A rotary policy's state for the newest frame's ``[1, 1, d_model]``
+        token, from each layer's kept keys and values."""
+        x = token
+        if self.model.in_proj is not None:
+            x = self.model.in_proj(x)
+        position = torch.tensor([self.position], device=x.device)
+        self.position += 1
+        return self.model.transformer(x, position, self.caches)
 
 
 def init_from_idm(model: Policy, idm: dict) -> dict[str, int]:
