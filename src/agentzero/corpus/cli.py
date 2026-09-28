@@ -272,7 +272,7 @@ def clip(corpus: Corpus, job: dict, out: Path, before_s: float = 16.0) -> None:
         f"{job['id']} job {job['job']} at {clock(end)}: {verdict} "
         f"(score {job['dive_score']:.2f})\n{job['dive_reason']}"
     )
-    text = f"textfile={note}:x=10:y=10:fontsize=18:fontcolor=white:box=1:boxcolor=black@0.6"
+    text = f"textfile={note}:x=10:y=h-th-10:fontsize=18:fontcolor=white:box=1:boxcolor=black@0.6"
     subprocess.run(
         ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
         + ["-ss", f"{start:.2f}", "-i", str(corpus.root / job["video"])]
@@ -287,11 +287,16 @@ def clip(corpus: Corpus, job: dict, out: Path, before_s: float = 16.0) -> None:
 def borderline(lost: list[dict]) -> list[dict]:
     """The lost jobs the timing alone does not settle (lost more than
     :data:`agentzero.corpus.dives.FAST_S` into a countdown), nearest the
-    line first, dives before kept jobs as far from it."""
+    line first; as far from it, dives before kept jobs, the later lost
+    first."""
     doubtful = [j for j in lost if j["ending"]["after_s"] > dives.FAST_S]
     return sorted(
         doubtful,
-        key=lambda j: (abs(j["dive_score"] - dives.DIVE_SCORE), -j["dive_score"]),
+        key=lambda j: (
+            abs(j["dive_score"] - dives.DIVE_SCORE),
+            -j["dive_score"],
+            -j["ending"]["after_s"],
+        ),
     )
 
 

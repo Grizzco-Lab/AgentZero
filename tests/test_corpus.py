@@ -505,7 +505,7 @@ def test_dives():
     rows = countdown(100, 150, egg_every=2)
     job = job_of((1, 100.0, 150.0, False))
     (marked,) = dives.mark([job], [], rows, 1000)
-    assert marked["ending"]["kind"] == "wipe" and marked["ending"]["eggs"] == 24
+    assert marked["ending"]["kind"] == "wipe" and marked["ending"]["eggs"] == 25
     assert not marked["dive"] and marked["dive_score"] == 0.0
     # Wave 2 thrown 20 s in after a strong wave 1: the throw starts after it
     rows = countdown(0, 100, egg_every=1) + countdown(120, 140)
@@ -541,6 +541,15 @@ def test_dives():
         {"wave": 4, "start_s": 360.0, "end_s": 365.0, "extra": True, "to_zero": False}
     )
     assert dives.ending(job, [], [], 1000)["kind"] == "clear"
+
+
+def test_egg_misreads():
+    # The count rises to 90; a stray stroke reads 183, the clear's sparkles 9
+    rows = [reading(float(t), 20 - t, 2, [70 + t, 32]) for t in range(21)]
+    rows[5]["eggs"] = [183, 32]
+    rows[20]["eggs"] = [9, 32]
+    rows[19]["eggs"] = [89, 23]  # a misread quota is left out
+    assert dives._eggs(rows, 0, 20) == (88, 32)
 
 
 def test_dives_between_waves():
@@ -590,7 +599,8 @@ def test_borderline_first():
     def lost(score, after):
         return {"dive_score": score, "ending": {"after_s": after}}
 
-    jobs = [lost(1.0, 6), lost(0.0, 50), lost(0.44, 100), lost(1.0, 62), lost(0.19, 35)]
+    jobs = [lost(1.0, 6), lost(0.0, 50), lost(1.0, 24), lost(0.44, 100), lost(1.0, 62)]
+    jobs.append(lost(0.19, 35))
     # A loss within seconds is settled; the others nearest the line first
     order = [(j["dive_score"], j["ending"]["after_s"]) for j in borderline(jobs)]
-    assert order == [(0.44, 100), (0.19, 35), (1.0, 62), (0.0, 50)]
+    assert order == [(0.44, 100), (0.19, 35), (1.0, 62), (1.0, 24), (0.0, 50)]

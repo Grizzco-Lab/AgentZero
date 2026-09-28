@@ -30,10 +30,10 @@ reading):
   (next to nothing delivered, however late: standing still until the time
   runs out), whichever is larger. A job is a dive from :data:`DIVE_SCORE`.
 
-On the first videos (Azu's streams), dives came 0 to 22 s into a
+On the first videos (Azu's streams), dives came 0 to 24 s into a
 countdown with 0 eggs, most often right after a strong wave (76/30 in a
 fog wave 1, then wave 2 thrown in its waiting count), and genuine wipes
-35 to 88 s in, nearly all above the pace (25/30 at 50 s, 49/30 at 82 s);
+35 to 94 s in, nearly all above the pace (25/30 at 50 s, 49/30 at 82 s);
 one wave lost at 62 s with 0/30 while Boss Salmonids fell and their eggs
 lay about is a dive by its eggs alone. Screen motion (the mean change of
 the picture between frames) did not tell them apart: a thrown wave shows
@@ -75,6 +75,10 @@ RAN_OUT_S = 5.0
 """A countdown followed to within this of 0 ran out (its last seconds are
 often not read: the timer then shows 0 for a while)."""
 
+EGGS_NEAR = 3
+"""Two counter readings at most this many seconds and eggs apart confirm
+each other (:func:`_eggs`)."""
+
 NO_EGGS_S = 10.0
 """The first seconds of a wave, which bring no golden eggs."""
 
@@ -86,15 +90,27 @@ WAVE_SECONDS = 100.0
 
 
 def _eggs(readings: list[dict], start: float, end: float) -> tuple[int, int] | None:
-    """Golden eggs delivered and the quota at the end of ``[start, end]``:
-    the median of the last three counter readings that show the wave's most
-    read quota (a misread digit does not stay)."""
-    counters = [r["eggs"] for r in readings if start <= r["t"] <= end and r["eggs"]]
+    """Golden eggs delivered and the quota by the end of ``[start, end]``:
+    the highest count that a reading within :data:`EGGS_NEAR` (seconds and
+    eggs) confirms, among those showing the wave's most read quota. A
+    misread digit does not stay: the clear's sparkles turn 90 into a lone 9,
+    a stray stroke 103 into 183."""
+    counters = [
+        (r["t"], *r["eggs"]) for r in readings if start <= r["t"] <= end and r["eggs"]
+    ]
     if not counters:
         return None
-    quota = statistics.mode(q for _, q in counters)
-    delivered = [d for d, q in counters if q == quota][-3:]
-    return int(statistics.median(delivered)), quota
+    quota = statistics.mode(q for _, _, q in counters)
+    shown = [(t, d) for t, d, q in counters if q == quota]
+    confirmed = [
+        d
+        for t, d in shown
+        if any(
+            u != t and abs(u - t) <= EGGS_NEAR and abs(e - d) <= EGGS_NEAR
+            for u, e in shown
+        )
+    ]
+    return max(confirmed or [d for _, d in shown]), quota
 
 
 def _quiet(readings: list[dict], t: float) -> bool:

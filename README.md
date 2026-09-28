@@ -573,12 +573,18 @@ cut). Each line also says how the job ended and whether it was a dive:
   played)` or `1 − 2 × played`, whichever is larger. A job is a `dive`
   from 0.5, with a `dive_reason` (`wave 2 lost before its countdown began
   (0/32 eggs)`) and `dive_at_s`, the end of the last wave played for real.
-  On the first videos, dives fell 0 to 22 s into a countdown with 0
-  eggs, and genuine wipes 35 to 88 s in, most above the pace (25/30 at
-  50 s); screen motion (a thrown wave shows swimming and fighting too) did
-  not separate them. `agentzero-corpus dives --clips DIR` writes clips of
-  the cases the timing does not settle. `store.read_segments` leaves dives
-  out unless asked. Every step is resumable and stops cleanly: `check`, `download` and
+  On the first eleven videos (253 jobs: 182 cleared, 56 dives, 9 genuine
+  wipes, 2 out of time, 4 cut in the stream), dives fell 0 to 24 s into a
+  countdown with 0 eggs (one more at 62 s with 0/30, Boss Salmonids
+  felled and their eggs left lying), and genuine wipes 35 to 94 s in,
+  most above the pace (25/30 at 50 s); screen motion (a thrown wave shows
+  swimming and fighting too) did not separate them. Most dives follow
+  waves played well (a stream farming waves 1 and 2 throws wave 2 or 3),
+  so 2.4 of their 2.9 h come before `dive_at_s`. `agentzero-corpus dives
+  --clips DIR` writes clips of the cases the timing does not settle.
+  `store.read_segments` leaves dives out unless asked.
+
+Every step is resumable and stops cleanly: `check`, `download` and
 `run` write their process id into `check.lock` / `download.lock` in the
 staging folder, `kill <pid>` stops them (a partial download continues next
 time) and running the command again carries on.
