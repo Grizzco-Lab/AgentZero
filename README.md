@@ -433,6 +433,26 @@ reports (`--all-frames` counts the others too; `--json` saves them). Keep each r
 predictions in `out/<run>/` next to a short `README.txt` (checkpoint, steps,
 held-out frames, scores).
 
+**Effect-aware scores.** `agentzero-eval --effect` (and the eval table of
+`agentzero-refresh`) also scores what the game shows rather than every
+frame of the controller: frames within ±2 frames of the other side's
+presses count as right; onsets within ±4; presses of a button closer than
+its `MERGE_GAPS` (tuned on the training split: 3 or 4 frames for B, Y, A,
+R, ZR and down) count as one on both sides, a burst lasting at most 0.5 s,
+and a merged press is found when a predicted one starts within ±2 frames
+of one of its presses (B mashed in the air jumps once); ZR and ZL by
+interval IoU of their holds; and the camera turn gyro and stick make
+together, summed over 0.25, 0.5 and 1 s, leaving out the frames where Y
+resets the camera (it ignores gyro and stick then). The tolerance hides
+lag: the player's own actions 4 frames late score far above any policy on
+onsets ±4, holds and turns over 1 s, so policies are read next to
+`repeat_last`. `agentzero-train --button-sigma 1 --burst-gaps
+--turn-window 15 --camera-reset-frames 5` trains towards these scores
+(each off by default).
+[`doc/idm-whiteboard.html`](doc/idm-whiteboard.html) section 8 checks the
+turn against the picture's measured shift and re-scores v2 to v4 and the
+policies.
+
 ## Salmon Run detector
 
 `src/agentzero/detect/` trains an object detector on the frames labeled in

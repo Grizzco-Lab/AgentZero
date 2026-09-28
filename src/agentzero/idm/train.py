@@ -54,7 +54,14 @@ Usage::
         [--no-augment] [--freeze 2] [--dropout 0.2] [--token-dropout 0.1]
         [--component-weight 0.5] [--effect-weight 1] [--patience 4]
         [--accumulate 2] [--checkpointing auto|on|off] [--no-compile]
-        [--resume runs/NAME/last.pt]
+        [--button-sigma 1] [--burst-gaps] [--turn-window 15]
+        [--camera-reset-frames 5] [--resume runs/NAME/last.pt]
+
+The last four are the effect-aware loss options of
+:func:`agentzero.idm.model.idm_loss` (off by default): button targets
+blurred in time, releases inside a burst of presses left out, the camera
+turn also scored averaged over a window, and the frames where Y resets the
+camera left out of the aim losses.
 """
 
 import argparse
@@ -80,7 +87,7 @@ from agentzero.data.session import load_session, read_sessions
 from agentzero.idm.actions import BUTTON_THRESHOLD, decode, gyro_bias, targets
 from agentzero.idm.audio import COLUMNS_PER_FRAME, MEL_BANDS, frame_log_mel
 from agentzero.idm.augment import augment
-from agentzero.idm.evaluate import evaluate
+from agentzero.idm.evaluate import DEFAULT_MERGE_GAP, MERGE_GAPS, evaluate
 from agentzero.idm.model import (
     AUDIO_DROPOUT,
     CLIP_LEN,
@@ -298,6 +305,7 @@ def tune_checkpoint(
     log,
     component_weight: float = COMPONENT_WEIGHT,
     effect_weight: float = 1.0,
+    loss_options: dict | None = None,
 ) -> None:
     """Tune a checkpoint's button thresholds on ``loader``'s windows
     (:func:`tune_thresholds`), save them in it and log the metrics before
@@ -305,16 +313,13 @@ def tune_checkpoint(
     checkpoint = torch.load(path, map_location="cpu", weights_only=False)
     model.load_state_dict(checkpoint["model"])
     model.button_thresholds.fill_(BUTTON_THRESHOLD)
-    val, frames = validate(
-        model, loader, device, pos_weight, component_weight, effect_weight
-    )
+    setup = (model, loader, device, pos_weight, component_weight, effect_weight)
+    val, frames = validate(*setup, loss_options)
     thresholds = tune_thresholds(
         frames["button_probs"], frames["buttons"], frames["mask"]
     )
     model.button_thresholds.copy_(torch.from_numpy(thresholds))
-    tuned, _ = validate(
-        model, loader, device, pos_weight, component_weight, effect_weight
-    )
+    tuned, _ = validate(*setup, loss_options)
     checkpoint["model"] = model.state_dict()
     torch.save(checkpoint, path)
     chosen = {
@@ -438,10 +443,13 @@ def validate(
     pos_weight: torch.Tensor | None = None,
     component_weight: float = COMPONENT_WEIGHT,
     effect_weight: float = 1.0,
+    loss_options: dict | None = None,
 ) -> tuple[dict, dict[str, np.ndarray]]:
     """Validation loss and headline metrics over every window of ``loader``,
     both per counted frame (v1 averaged the loss over windows, including
     those without a counted frame, which made it look about half as large).
+    ``loss_options`` are :func:`~agentzero.idm.model.idm_loss`'s
+    effect-aware options, as in training.
 
     Returns:
         The metrics, and every frame's ``button_probs`` ``[F, 22]``,
@@ -467,6 +475,7 @@ def validate(
             component_weight,
             roll,
             effect_weight,
+            **(loss_options or {}),
         )
         # The losses are means over the batch's counted frames
         n = int(batch["mask"].sum())
@@ -598,6 +607,30 @@ def main() -> None:
         help="multiplies the camera turn and consistency losses (0: off)",
     )
     parser.add_argument(
+        "--button-sigma",
+        type=float,
+        default=0.0,
+        help="blur the button targets in time by a Gaussian of this many frames",
+    )
+    parser.add_argument(
+        "--burst-gaps",
+        action="store_true",
+        help="releases inside a burst of presses (evaluate.MERGE_GAPS) cost nothing",
+    )
+    parser.add_argument(
+        "--turn-window",
+        type=int,
+        default=0,
+        help="also a loss on the camera turn averaged over this many frames",
+    )
+    parser.add_argument(
+        "--camera-reset-frames",
+        type=int,
+        default=0,
+        help="leave the aim of frames while Y resets the camera and this many "
+        "after out of the loss (5 measured)",
+    )
+    parser.add_argument(
         "--patience",
         type=int,
         default=PATIENCE,
@@ -700,6 +733,17 @@ def main() -> None:
     model.gyro_bias.copy_(bias)
     if pos_weight is not None:
         pos_weight = pos_weight.to(device)
+    loss_options = {
+        "button_sigma": args.button_sigma,
+        "merge_gaps": torch.tensor(
+            [MERGE_GAPS.get(name, DEFAULT_MERGE_GAP) for name in BUTTON_NAMES],
+            device=device,
+        )
+        if args.burst_gaps
+        else None,
+        "turn_window": args.turn_window,
+        "reset_frames": args.camera_reset_frames,
+    }
     optimizer = make_optimizer(model, args.lr, args.encoder_lr)
     step, best = 0, math.inf
     if args.resume:
@@ -768,6 +812,7 @@ def main() -> None:
                 pos_weight,
                 args.component_weight,
                 effect_weight=args.effect_weight,
+                **loss_options,
             )
             (part_losses["total"] / len(parts)).backward()
             for key, value in part_losses.items():
@@ -837,6 +882,7 @@ def main() -> None:
                 pos_weight,
                 args.component_weight,
                 args.effect_weight,
+                loss_options,
             )
             improved = val["loss_total"] < best
             best = min(best, val["loss_total"])
@@ -882,6 +928,7 @@ def main() -> None:
             log,
             args.component_weight,
             args.effect_weight,
+            loss_options,
         )
     log.close()
     print(f"done; best validation loss {best:.3f}; checkpoints in {args.out}")

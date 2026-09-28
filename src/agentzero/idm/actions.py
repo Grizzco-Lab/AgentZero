@@ -149,6 +149,26 @@ GYRO_STILL_DEG = 0.3
 """Frames turning less than this on every axis (degrees per frame) count as
 "held still" when measuring a controller's gyro bias."""
 
+CAMERA_RESET_BUTTON = BUTTON_NAMES.index("y")
+"""Y turns the camera to face forward, whatever the gyro and stick do."""
+
+CAMERA_RESET_FRAMES = 5
+"""Frames after Y is released during which the camera still ignores the
+gyro and the right stick. On the 15 job sessions, while Y is held and for
+the next 5 frames (about 2% of the frames), the picture's measured shift is
+0 times what the turn fit predicts (median), against about 1 elsewhere; so
+the turn of those frames is not what the screen shows."""
+
+
+def camera_reset(buttons: np.ndarray, frames: int = CAMERA_RESET_FRAMES) -> np.ndarray:
+    """bool ``[F]``: frames where Y is pressed or was released at most
+    ``frames`` frames before, given bool ``[F, 22]`` buttons."""
+    pressed = buttons[:, CAMERA_RESET_BUTTON]
+    reset = pressed.copy()
+    for shift in range(1, frames + 1):
+        reset[shift:] |= pressed[:-shift]
+    return reset
+
 
 def gyro_bias(gyro: np.ndarray, mask: np.ndarray) -> np.ndarray:
     """A controller's gyro reading at rest, float32 ``[3]``.

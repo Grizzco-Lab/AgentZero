@@ -34,12 +34,14 @@ from agentzero.data.controller import BUTTON_NAMES, STICK_NAMES
 from agentzero.data.dataset import HEIGHT, WIDTH
 from agentzero.idm.actions import (
     BUTTON_THRESHOLD,
+    CAMERA_RESET_BUTTON,
     GYRO,
     GYRO_BINS,
     GYRO_NAMES,
     STICK,
     STICK_BINS,
     TRAINED_GYRO,
+    TURN,
     TURN_BINS,
     TURN_NAMES,
     turn,
@@ -146,6 +148,10 @@ POS_WEIGHT_CAP = 10.0
 weight is ``not pressed / pressed`` frames on the training split, so rare
 buttons count as much as frequent ones, capped so that a handful of presses
 cannot dominate; at least 1."""
+
+TURN_WINDOW_WEIGHT = 3.0
+"""Weight of the windowed turn loss (``turn_window`` in :func:`idm_loss`),
+as the per-frame consistency loss's."""
 
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
@@ -588,6 +594,9 @@ GYRO_CENTERS = torch.from_numpy(GYRO.centers())
 STICK_CENTERS = torch.from_numpy(STICK.centers())
 """Value at the centre of each stick bin."""
 
+TURN_CENTERS = torch.from_numpy(TURN.centers())
+"""Value at the centre of each turn bin."""
+
 
 def implied_turn(outputs: dict[str, torch.Tensor], coef: torch.Tensor) -> torch.Tensor:
     """The camera turn ``[B, T, 2]`` that the predicted gyro and stick
@@ -600,6 +609,55 @@ def implied_turn(outputs: dict[str, torch.Tensor], coef: torch.Tensor) -> torch.
     return turn(gyro, sticks, coef[:, None])
 
 
+def smooth_in_time(targets: torch.Tensor, sigma: float) -> torch.Tensor:
+    """``[B, T, n]`` targets blurred along time by a Gaussian of ``sigma``
+    frames (cut at 3 sigma, edges repeated): a press's first and last frames
+    become about a half, its neighbours a little above 0, so a prediction a
+    frame early or late costs less than one far off."""
+    radius = max(1, round(3 * sigma))
+    steps = torch.arange(-radius, radius + 1, device=targets.device)
+    kernel = torch.exp(-0.5 * (steps / sigma) ** 2)
+    kernel = (kernel / kernel.sum()).to(targets.dtype)
+    b, t, n = targets.shape
+    x = targets.permute(0, 2, 1).reshape(b * n, 1, t)
+    x = F.conv1d(F.pad(x, (radius, radius), mode="replicate"), kernel[None, None])
+    return x.reshape(b, n, t).permute(0, 2, 1)
+
+
+def burst_gaps(pressed: torch.Tensor, gaps: torch.Tensor) -> torch.Tensor:
+    """bool ``[B, T, n]``: released frames between two presses of the same
+    button that lie fewer than ``gaps`` ``[n]`` frames apart (a burst:
+    see :data:`agentzero.idm.evaluate.MERGE_GAPS`), given bool ``[B, T,
+    n]`` presses."""
+    t = pressed.shape[1]
+    index = torch.arange(t, device=pressed.device)[None, :, None].expand_as(pressed)
+    before = torch.where(pressed, index, -1).cummax(1).values
+    after = torch.where(pressed, index, t).flip(1).cummin(1).values.flip(1)
+    inside = (before >= 0) & (after < t) & (after - before - 1 < gaps.to(index))
+    return ~pressed & inside
+
+
+def camera_resets(pressed: torch.Tensor, frames: int) -> torch.Tensor:
+    """bool ``[B, T]``: frames where the camera reset button (Y) is pressed
+    or was released at most ``frames`` frames before (see
+    :data:`~agentzero.idm.actions.CAMERA_RESET_FRAMES`), given bool ``[B,
+    T, 22]`` presses."""
+    y = pressed[..., CAMERA_RESET_BUTTON]
+    index = torch.arange(y.shape[1], device=y.device).expand_as(y)
+    last = torch.where(y, index, -frames - 1).cummax(1).values
+    return index - last <= frames
+
+
+def window_means(values: torch.Tensor, known: torch.Tensor, frames: int):
+    """Means of ``values`` ``[B, T, k]`` over every run of ``frames``
+    frames, ``[B, T - frames + 1, k]``, and bool ``[B, T - frames + 1]``:
+    whether all frames of the run are ``known`` (``[B, T]``)."""
+    x = (values * known[..., None]).permute(0, 2, 1)
+    means = F.avg_pool1d(x, frames, 1).permute(0, 2, 1)
+    whole = F.avg_pool1d(known[:, None].float(), frames, 1)[:, 0] > 1 - 1e-4
+    return means, whole
+
+
 def idm_loss(
     outputs: dict[str, torch.Tensor],
     targets: dict[str, torch.Tensor],
@@ -608,6 +666,10 @@ def idm_loss(
     component_weight: float = COMPONENT_WEIGHT,
     roll: bool = False,
     effect_weight: float = 1.0,
+    button_sigma: float = 0.0,
+    merge_gaps: torch.Tensor | None = None,
+    turn_window: int = 0,
+    reset_frames: int = 0,
 ) -> dict[str, torch.Tensor]:
     """The training loss, averaged over frames with controller reports.
 
@@ -623,6 +685,21 @@ def idm_loss(
     whatever the batch size and number of frames; the total is their sum
     weighted by :data:`LOSS_WEIGHTS`.
 
+    The effect-aware options (all off by default, which gives the loss
+    above; see :mod:`agentzero.idm.evaluate` for the scores they follow):
+    ``button_sigma`` blurs the button targets in time
+    (:func:`smooth_in_time`); ``merge_gaps`` leaves the releases inside a
+    burst of presses out of their button's loss (:func:`burst_gaps`: B
+    mashed in the air, a burst of Y), so holding through them costs
+    nothing; ``turn_window`` adds ``turn_window``, a smooth L1 between the
+    true turn and both the implied turn and the turn head's expected value,
+    each averaged over every run of that many frames (weighted
+    :data:`TURN_WINDOW_WEIGHT`), which rewards the right total turn however
+    it is spread over the frames; ``reset_frames`` leaves the frames where Y
+    resets the camera (:func:`camera_resets`), whose gyro and right stick
+    do not move it, out of the gyro, right stick x, turn and consistency
+    losses.
+
     Args:
         outputs: :meth:`IDM.forward`'s logits.
         targets: :func:`~agentzero.idm.actions.targets` of the same clips.
@@ -631,25 +708,44 @@ def idm_loss(
             (:func:`button_pos_weight`); None weighs them as 1.
         component_weight: weight of the yaw and right stick x axes.
         roll: also train gyro roll (v1).
-        effect_weight: multiplies the ``turn`` and ``consistency`` weights
-            (0 leaves the turn out of the total).
+        effect_weight: multiplies the ``turn``, ``consistency`` and
+            ``turn_window`` weights (0 leaves the turn out of the total).
+        button_sigma: frames of the Gaussian the button targets are
+            blurred with (0: not blurred).
+        merge_gaps: long ``[22]``, each button's burst gap in frames (None:
+            every release counts).
+        turn_window: frames of the windowed turn loss (0 or 1: none).
+        reset_frames: frames after Y whose aim is left out (0: none).
 
     Returns:
         ``total`` and each group's loss (scalars).
     """
     weight = mask.float()
     frames = weight.sum().clamp(min=1.0)
+    pressed = targets["buttons"]
+    button_weight = weight[..., None].expand_as(pressed)
+    if merge_gaps is not None:
+        button_weight = button_weight * ~burst_gaps(pressed > 0.5, merge_gaps)
+    if button_sigma > 0:
+        pressed = smooth_in_time(pressed, button_sigma)
     bce = F.binary_cross_entropy_with_logits(
         outputs["buttons"].float(),
-        targets["buttons"],
+        pressed,
         reduction="none",
         pos_weight=pos_weight,
-    ).mean(-1)
-    losses = {"buttons": (bce * weight).sum() / frames}
+    )
+    losses = {"buttons": (bce * button_weight).mean(-1).sum() / frames}
+    aim = weight
+    if reset_frames > 0:
+        aim = weight * ~camera_resets(targets["buttons"] > 0.5, reset_frames)
     gyro_axes = [0, *TRAINED_GYRO] if roll else list(TRAINED_GYRO)
     axis_weights = {
         "sticks": [1.0, 1.0, component_weight, 1.0],
         "gyro": [component_weight if i == 2 else 1.0 for i in gyro_axes],
+    }
+    frame_weights = {
+        "sticks": torch.stack([weight, weight, aim, weight], -1),
+        "gyro": aim[..., None],
     }
     for group in ("sticks", "gyro"):
         logits, target = outputs[group].float(), targets[group]
@@ -659,9 +755,9 @@ def idm_loss(
             logits.flatten(0, -2), target.flatten(), reduction="none"
         ).view(target.shape)
         w = ce.new_tensor(axis_weights[group])
-        losses[group] = ((ce * w).mean(-1) * weight).sum() / frames
+        losses[group] = (ce * w * frame_weights[group]).mean(-1).sum() / frames
     if "turn" in outputs and "turn" in targets:
-        known = weight * targets["turn_known"][:, None].float()
+        known = aim * targets["turn_known"][:, None].float()
         count = known.sum().clamp(min=1.0)
         ce = F.cross_entropy(
             outputs["turn"].float().flatten(0, -2),
@@ -675,12 +771,31 @@ def idm_loss(
             implied / norm, targets["turn_value"] / norm, reduction="none"
         )
         losses["consistency"] = (gap.mean(-1) * known).sum() / count
+        if turn_window > 1:
+            centers = TURN_CENTERS.to(implied)
+            head = torch.softmax(outputs["turn"].float(), -1) @ centers
+            true, whole = window_means(targets["turn_value"], known, turn_window)
+            gaps = [
+                F.smooth_l1_loss(
+                    window_means(x, known, turn_window)[0] / norm,
+                    true / norm,
+                    reduction="none",
+                ).mean(-1)
+                for x in (implied, head)
+            ]
+            windows = whole.float()
+            losses["turn_window"] = ((gaps[0] + gaps[1]) / 2 * windows).sum() / (
+                windows.sum().clamp(min=1.0)
+            )
     scale = {"turn": effect_weight, "consistency": effect_weight}
     losses["total"] = sum(
         LOSS_WEIGHTS[k] * scale.get(k, 1.0) * losses[k]
         for k in LOSS_WEIGHTS
         if k in losses
     )
+    if "turn_window" in losses:
+        extra = TURN_WINDOW_WEIGHT * effect_weight * losses["turn_window"]
+        losses["total"] = losses["total"] + extra
     return losses
 
 

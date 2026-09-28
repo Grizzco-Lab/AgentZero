@@ -829,6 +829,34 @@ def table_rows(columns: dict[str, dict]) -> list[tuple[str, list[str]]]:
             )
     rows.append(("button F1 (mean over pressed)", summary("button_f1")))
     rows.append(("onset F1 (mean over pressed)", summary("onset_f1")))
+    # Effect-aware scores (agentzero.idm.evaluate.effect_metrics)
+    for name in buttons:
+        rows.append(
+            (
+                f"press F1 {name.upper()} (merged bursts)",
+                [
+                    fmt(
+                        m.get("effect", {})
+                        .get("buttons", {})
+                        .get(name, {})
+                        .get("presses", {})
+                        .get("f1", 0.0)
+                    )
+                    for m in columns.values()
+                ],
+            )
+        )
+    rows += [
+        ("frame F1 ±2 frames (mean over pressed)", summary("frame_f1_tolerant")),
+        ("onset F1 ±4 frames (mean over pressed)", summary("onset_f1_wide")),
+        ("press F1, merged bursts (mean over pressed)", summary("press_f1")),
+        ("hold IoU (ZR, ZL)", summary("hold_iou")),
+        ("turn x r over 0.5 s (head)", summary("turn_corr_x_500ms")),
+        ("turn x r over 0.5 s (gyro+stick)", summary("turn_corr_x_500ms_components")),
+        ("turn x error over 0.5 s (head)", summary("turn_error_x_500ms")),
+        ("turn y r over 0.5 s (head)", summary("turn_corr_y_500ms")),
+        ("turn y error over 0.5 s (head)", summary("turn_error_y_500ms")),
+    ]
     return rows
 
 
@@ -856,14 +884,15 @@ def eval_step(
         columns[name] = collect(
             sessions, ranges, lambda s, seg, n=name: prediction_file(out_dir, n, s, seg)
         )
-    metrics = {name: evaluate(*parts) for name, parts in columns.items()}
+    metrics = {name: evaluate(*parts, effect=True) for name, parts in columns.items()}
     per_session = {}
     for session_name in sorted({r.session for r in ranges}):
         own = [r for r in ranges if r.session == session_name]
         per_session[session_name] = evaluate(
             *collect(
                 sessions, own, lambda s, seg: prediction_file(out_dir, run, s, seg)
-            )
+            ),
+            effect=True,
         )
     step = None
     args_file = runs_dir / run / "args.json"
