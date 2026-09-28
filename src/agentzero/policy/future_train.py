@@ -46,6 +46,7 @@ import math
 import random
 import time
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -232,14 +233,24 @@ def feature_stats(store: FeatureStore, model, samples: int = 200_000, seed: int 
     return x.mean(0), x.std(0).clamp(min=1e-3)
 
 
-def predictor_batch(store: FeatureStore, model, starts: torch.Tensor, context: int):
+def predictor_batch(
+    store: FeatureStore,
+    model,
+    starts: torch.Tensor,
+    context: int,
+    readout: bool = False,
+):
     """Windows of ``context`` positions starting at ``starts`` (global
     indices of their first frames seen): the predictor's inputs and
-    targets, see :func:`predictor_loss`."""
-    k = model.config.horizon
-    seen = starts[:, None] + torch.arange(context, device=starts.device)  # [B, T]
-    ahead = seen[..., None] + torch.arange(-1, k + 1, device=starts.device)
-    return {
+    targets, see :func:`predictor_loss`. With ``readout``, also, for each
+    window's last position, the measured tokens of the readout's window
+    (``measured``) and the teacher's window of measured tokens centred on
+    the action (``teacher``)."""
+    c = model.config
+    arange = partial(torch.arange, device=starts.device)
+    seen = starts[:, None] + arange(context)  # [B, T]
+    ahead = seen[..., None] + arange(-1, c.horizon + 1)
+    batch = {
         "tokens": store.policy_tokens(model, seen),
         "last_token": store.tokens(model, seen - LAG),
         "last_frame": store.frame[seen - LAG].float(),
@@ -248,13 +259,32 @@ def predictor_batch(store: FeatureStore, model, starts: torch.Tensor, context: i
         "motion": store.motion[ahead].float(),  # [B, T, LAG + K, M]
         "count": store.count[seen],
     }
+    if readout:
+        last = seen[:, -1:]
+        measured = (
+            last + c.ahead - READ_WINDOW + 1 + arange(READ_WINDOW - LAG - c.ahead)
+        )
+        teacher = last + c.lead - TEACHER_HALF + arange(READ_WINDOW)
+        batch["measured"] = store.tokens(model, measured)
+        batch["teacher"] = store.tokens(model, teacher)
+    return batch
 
 
-def predictor_loss(model, batch: dict, min_context: int = MIN_CONTEXT):
+def predictor_loss(
+    model, batch: dict, min_context: int = MIN_CONTEXT, readout_weight: float = 0.0
+):
     """The predictor's loss (see the module docs), its parts (``tokens``
     ``[LAG + K]``, the squared error per dimension in units of
     ``feature_std`` per frame ahead, and ``motion``), the predicted and the
-    measured IDM tokens ``[B, T, LAG + K, d]`` and the counted positions."""
+    measured IDM tokens ``[B, T, LAG + K, d]`` and the counted positions.
+
+    With the batch's ``measured`` and ``teacher`` windows
+    (:func:`predictor_batch`), ``readout_weight`` times ``readout`` joins
+    the loss: the readout (the IDM's time model, frozen) over the measured
+    tokens and the last position's predicted ones, distilled
+    (:func:`distill_loss`) towards what it reads from measured tokens
+    around the action, so that the predictor learns the part of the future
+    the IDM reads actions from."""
     predictor = model.predictor
     frames, motion = predictor(
         batch["tokens"], batch["last_frame"], batch["last_motion"]
@@ -274,6 +304,20 @@ def predictor_loss(model, batch: dict, min_context: int = MIN_CONTEXT):
     motion_loss = (shift.mean(-1) * weight).sum() / frames_counted
     total = per_ahead.mean() + MOTION_WEIGHT * motion_loss
     parts = {"tokens": per_ahead.detach(), "motion": motion_loss.detach()}
+    if "measured" in batch:
+        # What the (frozen) readout reads off the last position's predicted
+        # future, against what it reads off the measured one
+        c = model.config
+        future = x_hat[:, -1, : LAG + c.ahead]
+        read = read_position(c.ahead, c.lead)
+        student = model.readout.temporal(torch.cat([batch["measured"], future], 1))
+        student = {key: v[:, read : read + 1] for key, v in student.items()}
+        with torch.no_grad():
+            taught = model.readout.temporal(batch["teacher"])
+        taught = {k: v[:, TEACHER_HALF : TEACHER_HALF + 1] for k, v in taught.items()}
+        parts["readout"] = distill_loss(student, taught, COMPONENT_WEIGHT)
+        total = total + readout_weight * parts["readout"]
+        parts["readout"] = parts["readout"].detach()
     return total, parts, x_hat, x, count
 
 
@@ -371,6 +415,10 @@ def train_predictor(args, model: PredictThenAct, store: FeatureStore, device) ->
     val = [t for t in store.tracks if t.labelled is not None and t.name in args.val]
     corpus = [t for t in store.tracks if t.labelled is None]
     reach = context - 1 + k  # frames after a window's first one it uses
+    readout = args.readout_weight > 0
+    if readout:  # the teacher's window around the last position's action
+        reach = context - 1 + max(k, model.config.lead + READ_WINDOW - TEACHER_HALF)
+        model.readout.requires_grad_(False)
     starts = {
         "corpus": store.positions(LAG, reach, corpus),
         "own": store.positions(LAG, reach, own),
@@ -391,6 +439,7 @@ def train_predictor(args, model: PredictThenAct, store: FeatureStore, device) ->
     if not len(starts["corpus"]):
         own_count = args.batch
     model.train()
+    model.readout.eval()
     for step in range(1, args.steps + 1):
         chosen = torch.cat(
             [
@@ -402,16 +451,20 @@ def train_predictor(args, model: PredictThenAct, store: FeatureStore, device) ->
             group["lr"] = group["base_lr"] * lr_factor(
                 step - 1, args.steps, args.warmup
             )
-        batch = predictor_batch(store, model, chosen, context)
+        batch = predictor_batch(store, model, chosen, context, readout)
         with torch.autocast(device.type, torch.bfloat16):
-            loss, parts, *_ = predictor_loss(model, batch)
+            loss, parts, *_ = predictor_loss(
+                model, batch, readout_weight=args.readout_weight
+            )
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.predictor.parameters(), 1.0)
         optimizer.step()
         timed += 1
         sums["loss"] = sums.get("loss", 0.0) + loss.item()
-        sums["motion"] = sums.get("motion", 0.0) + parts["motion"].item()
+        for key in ("motion", "readout"):
+            if key in parts:
+                sums[key] = sums.get(key, 0.0) + parts[key].item()
         if step % 100 == 0:
             record = {
                 "step": step,
@@ -427,7 +480,9 @@ def train_predictor(args, model: PredictThenAct, store: FeatureStore, device) ->
             if step % 500 == 0:
                 print(
                     f"step {step:6}/{args.steps}  loss {record['loss']:.4f} (motion "
-                    f"{record['motion']:.3f})  {record['s_per_step'] * 1000:.0f} ms/step",
+                    f"{record['motion']:.3f}"
+                    + (f", readout {record['readout']:.3f}" if readout else "")
+                    + f")  {record['s_per_step'] * 1000:.0f} ms/step",
                     flush=True,
                 )
             started, sums, timed = time.time(), {}, 0
@@ -709,6 +764,12 @@ def main() -> None:
     parser.add_argument("--horizon", type=int, default=FutureConfig.horizon)
     parser.add_argument("--ahead", type=int, default=FutureConfig.ahead)
     parser.add_argument("--own-share", type=float, default=0.1)
+    parser.add_argument(
+        "--readout-weight",
+        type=float,
+        default=0.0,
+        help="predictor: also distil what the IDM reads off the predicted future",
+    )
     parser.add_argument("--targets", choices=("labels", "distill"), default="distill")
     parser.add_argument("--future", choices=("predicted", "noise"), default="predicted")
     parser.add_argument("--pos-weight-cap", type=float, default=10.0)
