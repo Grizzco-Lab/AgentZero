@@ -517,7 +517,7 @@
   <body>
     <main class="page">
       <header style="display: grid; gap: 12px">
-        <span class="eyebrow">AgentZero · policy · v0</span>
+        <span class="eyebrow">AgentZero · policy · v0, v0.1 and v1</span>
         <h1>AgentZero Policy Whiteboard</h1>
         <p class="lede">
           The policy is the bot itself: it watches the game as it happens and
@@ -526,8 +526,9 @@
           actions to the proxy's replay port. This page says what it should
           learn from and in which order, what the controller does in a job and
           why weapons and specials need their own coverage, how the network and
-          the real-time loop work, what v0 learned from your own jobs and what
-          it costs on this machine, how to tell whether it plays, and which
+          the real-time loop work, what v0, v0.1 and v1 learned (from your own
+          jobs, and from a top player's streams through the IDM) and what it
+          costs on this machine, how to tell whether it plays, and which
           questions only you can answer.
         </p>
       </header>
@@ -580,8 +581,9 @@
               Practice: 18 clips, 0.16 h, for the IDM only. #vod-review videos
               on disk: 128 files, 44.5 h, but most of those players are weaker
               than you, so they are not what the policy learns from.
-              <b>World-top players' videos: 0 so far</b>; their sources come
-              from you.
+              <b>Top players:</b> Azu's streams, the first channel you named:
+              31.3 h of jobs downloaded by 2026-09-28 4 a.m., 12.0 h labelled by
+              IDM v4 (9.6 h inside waves).
             </li>
             <li>
               <b>Route (VPT-style):</b> ① behaviour cloning on your own data
@@ -593,13 +595,14 @@
             <li>
               <b>Model:</b> the IDM's frame encoder (ResNet-18 + grid pooling +
               cell motion) reused, its temporal convolution made past-only, the
-              transformer with a causal mask, initialised from IDM v3 (all 205
-              tensors reused). Same output space as the IDM (22 keys, sticks,
-              gyro, camera turn), in "our controller at our sensitivities 4.5 /
-              5", so other players' settings don't matter. Camera sent as gyro
-              alone by default. It predicts the action 6 frames (200 ms) ahead,
-              covering the video delay and the bot's own latency, about a human
-              reaction time.
+              transformer with a causal mask, initialised from the IDM (all 205
+              tensors reused; v4 since v0.1). Same output space as the IDM (22
+              keys, sticks, gyro, camera turn), in "our controller at our
+              sensitivities 4.5 / 5", so other players' settings don't matter.
+              Camera sent as gyro alone by default. It predicts the action 4
+              frames (133 ms) ahead (v0: 6), covering the video delay and the
+              bot's own latency as measured, and presses buttons through a latch
+              (press and release thresholds, a minimum hold).
             </li>
             <li>
               <b>Buttons:</b> 10 keys matter in Salmon Run. Over the 15 jobs: ZR
@@ -642,7 +645,30 @@
               buttons it still loses to repeat-last-action, it chops presses
               (ZR, ZL, B, A, R pressed 3–8× as often per minute as you), moves
               and turns cautiously, and never uses the special. As expected for
-              "get the pipeline working first".
+              "get the pipeline working first". (Its dry run's press counts were
+              inflated by a picture that stuttered; section 9.)
+            </li>
+            <li>
+              <b>The night of 2026-09-28 (measured):</b> <b>IDM v4</b> (v4's
+              faster defaults, 2 h 6 min) scores as v3 within noise. IDM
+              labelling is 2.6× faster (each frame decoded and encoded once:
+              9.5× real time on a 360p session, 11× on 720p streams). IDM v4
+              labelled 12.0 h of Azu's jobs; its camera labels follow his
+              picture as closely as yours (r 0.64 against 0.65), its button
+              labels are noisier. Two policies, both 4 frames ahead with a tuned
+              latch: <b>v0.1</b> (v0's recipe on your jobs, from IDM v4) and
+              <b>v1</b> (Azu's labelled waves, then your jobs, frame encoder
+              frozen and trained on cached tokens in 2 minutes). On the 3
+              held-out jobs, as live: button F1 0.32 and 0.31 (v0 0.30;
+              repeat-last 0.49), camera turn r 0.41 / 0.30 and 0.44 / 0.35 (v0
+              0.32 / 0.28), left stick r 0.43 and 0.47. The latch brings presses
+              a minute from 1.5–2.5× yours to at most 1.5×; over a held-out job
+              v1 holds ZR, B and A for as large a share of the frames as you.
+              v1-azu, trained on Azu alone, nearly matches them: a top player's
+              IDM labels carry over. Try <b>v1</b> first
+              (<code>runs/policy/v1/best.pt</code>), then v0.1. Still missing:
+              the special, and a camera that turns as fast as yours (pitch at
+              40% of yours, yaw at 75%).
             </li>
             <li>
               <b>Real-time performance (4070 SUPER):</b> median 4.2 ms of model
@@ -651,12 +677,16 @@
               resolution is a question of training cost and seeing small things.
             </li>
             <li>
-              <b>For you to decide:</b> the top players' video sources; where
-              the special can be used over and over (practice area? private job?
-              battle test range?); whether the practice plan works and what to
-              record first; the policy's input resolution; the first thing the
-              bot should learn; whether the bot may use the GPU while the studio
-              records. See section 12.
+              <b>For you to decide:</b> which of v1 and v0.1 to test first, and
+              whether presses up to 1.5× as often as yours are acceptable or the
+              latch should hold them nearer 1× (<code>PRESS_BAND</code>);
+              whether v1's frozen frame encoder should be fine-tuned too
+              (<code>--init-policy</code>, an hour); more top players' streams
+              (12 channels are queued); where the special can be used over and
+              over (practice area? private job? battle test range?); whether the
+              practice plan works and what to record first; the policy's input
+              resolution; the first thing the bot should learn; whether the bot
+              may use the GPU while the studio records. See section 12.
             </li>
           </ul>
         </div>
@@ -674,9 +704,9 @@
               1.70 小时（可操作 1.51 小时，波次内 1.27 小时）；按整局划分：训练
               12 局、验证 3 局。练习场 18 段共 0.16 小时，只给 IDM
               用。#vod-review 的视频在盘上有 128 个文件、44.5
-              小时，但这些玩家大多不如你，不作为策略的学习对象。<b
-                >世界顶级玩家的视频目前为 0</b
-              >，需要你指定来源。
+              小时，但这些玩家大多不如你，不作为策略的学习对象。<b>顶级玩家：</b>你指定的第一个频道
+              Azu 的直播录像，到 9 月 28 日凌晨 4 点已下载 31.3 小时的打工，其中
+              12.0 小时已由 IDM v4 打好标签（波次内 9.6 小时）。
             </li>
             <li>
               <b>路线（VPT 式）：</b>① 用你自己的数据做行为克隆（v0，已跑通）；②
@@ -686,13 +716,14 @@
             </li>
             <li>
               <b>模型：</b>复用 IDM 的帧编码器（ResNet-18 + 网格池化 +
-              光流），时间卷积改成只看过去，Transformer 加因果掩码，从 IDM v3
-              的权重初始化（205 个张量全部复用）。输出空间与 IDM 相同（22
+              光流），时间卷积改成只看过去，Transformer 加因果掩码，从 IDM
+              的权重初始化（205 个张量全部复用；v0.1 起用 v4）。输出空间与 IDM
+              相同（22
               个键、摇杆、陀螺仪、镜头转动），数值是“我们的手柄在我们的灵敏度
               4.5 / 5
               下”的读数，所以其他玩家的设置无关紧要。镜头默认只用陀螺仪发送。预测的是
-              6 帧（200 ms）之后的动作：抵消画面延迟和 bot
-              自身延迟，也约等于人的反应时间。
+              4 帧（133 ms）之后的动作（v0 为 6 帧），抵消实测的画面延迟和 bot
+              自身延迟；按键经过一个锁存（按下阈值、松开阈值和最短按住时间）。
             </li>
             <li>
               <b>按键：</b>打工里真正起作用的是 10 个键。15 局里：ZR 按下 3,110
@@ -725,7 +756,30 @@
               200 ms
               后镜头转动的预测甚至好于“重复上一动作”；但按键仍不如“重复上一动作”，按键断断续续（ZR、ZL、B、A、R
               每分钟按下的次数是你的 3–8
-              倍），移动和转镜头偏保守，也从不放大招。符合“先把整条流程跑通”的预期。
+              倍），移动和转镜头偏保守，也从不放大招。符合“先把整条流程跑通”的预期。（它空跑时的按键次数被卡顿的画面放大了，见第
+              9 节。）
+            </li>
+            <li>
+              <b>2026-09-28 夜间（实测）：</b><b>IDM v4</b>（v4
+              更快的默认设置，训练 2 小时 6 分钟）与 v3
+              的成绩在误差之内相同。IDM 打标签快了 2.6
+              倍（每帧只解码、编码一次：360p 录像 9.5 倍实时，720p 直播 11
+              倍）。IDM v4 给 Azu 的 12.0
+              小时打工打了标签；镜头标签跟随他画面的程度与跟随你的一样（r 0.64
+              对 0.65），按键标签噪声更大。两个策略都预测 4
+              帧之后的动作、都带调好的锁存：<b>v0.1</b>（v0
+              的做法，用你的打工，从 IDM v4 开始）和 <b>v1</b>（先学 Azu
+              打了标签的波次，再学你的打工；帧编码器冻结，在缓存的 token
+              上训练，只要 2 分钟）。在 3 局留出的打工上按实时方式评估：按键 F1
+              分别为 0.32 和 0.31（v0 0.30；重复上一动作
+              0.49），镜头转动相关系数 0.41 / 0.30 和 0.44 / 0.35（v0 0.32 /
+              0.28），左摇杆相关系数 0.43 和 0.47。锁存把每分钟按下次数从你的
+              1.5–2.5 倍降到最多 1.5 倍；在一局留出的打工上，v1 按住 ZR、B、A
+              的时间比例与你相当。只用 Azu 训练的 v1-azu 几乎一样好：顶级玩家的
+              IDM 标签可以迁移。先试
+              <b>v1</b>（<code>runs/policy/v1/best.pt</code>），再试
+              v0.1。仍然缺少：大招，以及和你一样快的转镜头（俯仰约为你的
+              40%，偏航约 75%）。
             </li>
             <li>
               <b>实时性能（4070 SUPER）：</b>每帧模型耗时中位数 4.2 ms（p95 6.2
@@ -733,8 +787,12 @@
               也要 3.4 ms），所以分辨率只是训练成本和小目标可见度的问题。
             </li>
             <li>
-              <b>需要你决定：</b
-              >顶级玩家视频的来源；大招能在哪里反复使用（练习场？私人打工？对战试射场？）；练习录制计划是否可行、先录哪些；策略的输入分辨率；bot
+              <b>需要你决定：</b>先测试 v1 还是 v0.1；每分钟按下次数最多是你的
+              1.5 倍是否可以接受，还是让锁存更接近 1
+              倍（<code>PRESS_BAND</code>）；v1
+              冻结的帧编码器要不要也微调（<code>--init-policy</code>，约一小时）；更多顶级玩家的直播（还有
+              12
+              个频道在排队）；大招能在哪里反复使用（练习场？私人打工？对战试射场？）；练习录制计划是否可行、先录哪些；策略的输入分辨率；bot
               第一件要学会的事；bot 运行时能否和录制同时使用 GPU。详见第 12 节。
             </li>
           </ul>
@@ -859,11 +917,17 @@
                 <td>test bed for IDM labels</td>
               </tr>
               <tr>
-                <td><b>Top players' videos</b></td>
-                <td class="num">0</td>
-                <td class="num">0</td>
+                <td>
+                  <b>Top players' videos</b>: Azu's streams
+                  (<code>agentzero-corpus</code>, 2026-09-28 04:00)
+                </td>
+                <td class="num">13 streams, 375 jobs</td>
+                <td class="num">31.3 of jobs · 25.1 in waves</td>
                 <td>IDM labels</td>
-                <td><b>missing: the main source</b></td>
+                <td>
+                  policy pretraining (v1); 12.0 h of jobs (9.6 in waves, 148
+                  jobs of 5 streams) labelled by IDM v4
+                </td>
               </tr>
             </tbody>
           </table>
@@ -893,13 +957,17 @@
             </p>
           </article>
           <article class="card" style="--c: var(--head)">
-            <span class="tag">Missing</span>
+            <span class="tag">Started 2026-09-28</span>
             <h3>The corpus to imitate</h3>
             <p>
               VPT's foundation policy saw 70,000 hours of IDM-labelled video.
-              Salmon Run by top players could be hundreds of hours if a few
-              streamers keep full VODs. The sources are yours to name (section
-              12); section 5 has the pipeline that turns them into labels.
+              <code>agentzero-corpus</code> downloads the channels you named
+              (Azu's first; twelve more queued in <code>channels.toml</code>) at
+              720p and cuts them into jobs by the HUD: by 4 a.m. 13 of Azu's
+              streams, 31.3 h of jobs (25.1 h inside waves), including Team
+              Contest runs. <code>agentzero-label-corpus</code> labelled 12.0 h
+              of them with IDM v4 in 65 minutes (section 9 has what the labels
+              say and how far they can be trusted).
             </p>
           </article>
         </div>
@@ -1139,14 +1207,17 @@
             </p>
           </article>
           <article class="card" style="--c: var(--audio)">
-            <span class="tag">Stage 2 · needs the corpus</span>
+            <span class="tag">Stage 2 · started (v1)</span>
             <h3>Pretraining on labelled top play</h3>
             <p>
               The IDM labels top players' jobs (probabilities, not just
               decisions; unsure stretches dropped; section 5), and the same
               training runs on hundreds of hours with your sessions mixed in.
               The IDM must first cover every weapon class and special (section
-              4), or its labels are guesses exactly where top players differ.
+              4), or its labels are guesses exactly where top players differ. v1
+              is the first try: 9.6 h of Azu's waves as IDM v4 labels them, the
+              button probabilities as soft targets, the frame encoder frozen so
+              each frame's token is computed once (section 9).
             </p>
           </article>
           <article class="card" style="--c: var(--video)">
@@ -2124,7 +2195,7 @@
 
       <section aria-labelledby="h-timing">
         <span class="eyebrow">7 · timing</span>
-        <h2 id="h-timing">Why the target is 6 frames ahead</h2>
+        <h2 id="h-timing">Why the target is 4 frames ahead (v0: 6)</h2>
         <p>
           In a session, <code>actions[n]</code> are the reports sent
           <code>video_delay_ms</code> before frame <i>n</i> was captured, the
@@ -2138,10 +2209,10 @@
           <figure class="code" style="--c: var(--head)">
             <figcaption>The lead <span>policy/actions.py</span></figcaption>
             <pre><code>lead = <span class="tk-f">round</span>((video_delay_ms + loop_latency_ms) / frame_ms)
-     = <span class="tk-f">round</span>((<span class="tk-n">120</span>            + <span class="tk-n">80</span>)              / <span class="tk-n">33.3</span>) = <span class="tk-n">6</span>   <span class="tk-c"># 200 ms</span>
+     = <span class="tk-f">round</span>((<span class="tk-n">120</span>            + <span class="tk-n">20</span>)              / <span class="tk-n">33.3</span>) = <span class="tk-n">4</span>   <span class="tk-c"># 133 ms</span>
 <span class="tk-c"># video_delay_ms: the bot's setup (median of the 2026-09-27 calibrations, 104-159 ms)</span>
-<span class="tk-c"># loop_latency_ms: capture -&gt; model -&gt; network -&gt; proxy; v0 assumed 80,</span>
-<span class="tk-c"># section 8 measures about 20: 4 frames with direct capture</span></code></pre>
+<span class="tk-c"># loop_latency_ms: capture -&gt; model -&gt; network -&gt; proxy, about 20 ms measured</span>
+<span class="tk-c"># in section 8 with direct capture; v0 assumed 80, hence its 6 (200 ms)</span></code></pre>
           </figure>
         </div>
         <div class="cards">
@@ -2151,9 +2222,9 @@
             <p>
               Each session's delay only aligns its actions to its frames (410 ms
               in the first session with the old frame queue, 104 to 159 ms
-              since); the bot's own delay is what sets the lead. And 200 ms is
-              about a human reaction time: the target is what you did while you
-              could only have seen frames up to <i>n</i>.
+              since); the bot's own delay is what sets the lead. The target is
+              what you did while you could only have seen frames up to
+              <i>n</i>: 133 ms ahead, a little under a human reaction time.
             </p>
           </article>
           <article class="card" style="--c: var(--head)">
@@ -2174,9 +2245,12 @@
               trained for 80 ms of loop; the parts measured in section 8 add up
               to about 20 ms, which makes the lead 4 frames with direct capture
               (5 through the studio's preview), so v0 would act about 60 ms
-              early. Next: <code>--lead 4</code>, or several leads trained at
-              once and one picked at run time; the round-trip test (press, count
-              frames until the game shows it) settles it.
+              early. v0.1 and v1 are trained with lead 4 (the default of
+              <code>policy/actions.py</code> since 2026-09-28). Through the
+              preview, or once the round-trip test (press, count frames until
+              the game shows it) measures more, a model trained for 5 is the
+              fix; several leads trained at once and one picked at run time is
+              the lasting one.
             </p>
           </article>
         </div>
@@ -2477,7 +2551,7 @@
 
       <section aria-labelledby="h-eval">
         <span class="eyebrow">9 · does it play?</span>
-        <h2 id="h-eval">Evaluation, and what v0 learned</h2>
+        <h2 id="h-eval">Evaluation, and what v0, v0.1 and v1 learned</h2>
         <div class="cards">
           <article class="card" style="--c: var(--time)">
             <span class="tag">Offline</span>
@@ -2931,6 +3005,388 @@
           can still drift into situations you never were in and not recover
           (compounding errors). Only the online tests decide.
         </p>
+
+        <h3>What the IDM says Azu does</h3>
+        <p>
+          IDM v4 labelled 12.0 h of Azu's jobs (148 jobs from 5 streams of
+          2025-05 to 2026-05, 720p, 30 and 60 fps; frames sampled at 30 fps by
+          timestamp and scaled to 640×360 as <code>agentzero-predict</code>
+          does), 9.6 h of them inside waves. Labels land next to the videos
+          (<code>TopPlayers/labels/v4/&lt;stream&gt;/job-NN.pred.jsonl</code>, a
+          record per stream); the tokens and label arrays a policy trains on
+          stay local (<code>.cache/corpus/v4/</code>, 1.7 GB). There is no truth
+          for Azu's controller, so two checks:
+        </p>
+        <div class="cards">
+          <article class="card" style="--c: var(--video)">
+            <span class="tag">Camera: trustworthy</span>
+            <h3>The turn labels follow the picture as on your jobs</h3>
+            <p>
+              The four cells above the centre move with the camera (the turn fit
+              measures it there). On your held-out jobs the IDM's turn
+              correlates with their shift at r 0.65 sideways and 0.51 vertically
+              (the true turn: 0.53 and 0.32; the IDM against the truth: 0.84 and
+              0.71); on Azu's 1.03 million frames inside waves, 0.64 and 0.45.
+              The camera labels hold about as well on his footage as on yours.
+              His camera turns 93 / 27 px/s by the labels, yours 96 / 31 by the
+              same IDM (109 / 42 true).
+            </p>
+          </article>
+          <article class="card" style="--c: var(--audio)">
+            <span class="tag">Buttons: noisier</span>
+            <h3>Presses a minute, by the IDM's thresholds</h3>
+            <p>
+              Inside waves the labels press ZR 43.9 times a minute (you 34.4),
+              ZL 52.2 (23.1), B 48.2 (22.9), A 15.5 (9.1), R 38.5 (7.8), Y 1.0
+              (6.4) and the special 4.3 (0.3); ZR is held 23% of the frames (you
+              34%), ZL 48% (37%), and the left stick is pushed 80.5% (78.6%). A
+              top player may press more, but 38 bombs a minute is more than the
+              ink tank allows, and a special is lent twice a shift: R and the
+              special are where the IDM is weakest (onset F1 0.26 and 0.06 on
+              your jobs), so their labels are mostly noise, and the other
+              buttons flicker as v0's did. v1 learns from the probabilities, not
+              these decisions.
+            </p>
+          </article>
+        </div>
+
+        <h3>v0.1 and v1: two policies to try</h3>
+        <p>
+          Trained the night of 2026-09-28, both predict the action 4 frames (133
+          ms) ahead (section 7), start from IDM v4, and press their buttons
+          through a latch tuned on the held-out jobs. Two side runs tell the
+          effects apart: <b>v1-azu</b> (Azu's labels only) and
+          <b>v0.1-frozen</b> (your jobs only, the frame encoder frozen as in
+          v1).
+        </p>
+        <div class="cards">
+          <article class="card" style="--c: var(--time)">
+            <span class="tag">v0.1 · your jobs</span>
+            <h3>v0's recipe, lead 4, IDM v4</h3>
+            <p>
+              <code>runs/policy/v0.1</code>: IDM v4's weights, your 12 training
+              jobs, the whole network fine-tuned (ResNet stages 1 and 2 frozen)
+              with augmentation, 3,000 steps in 52 minutes (0.84 s a step), its
+              validation loss lowest at step 2,250.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--head)">
+            <span class="tag">v1 · Azu, then your jobs</span>
+            <h3>A top player's streams through the IDM</h3>
+            <p>
+              <code>runs/policy/v1</code>: the frame encoder and cell motion
+              frozen at IDM v4's weights, so every frame's token is the one the
+              IDM's labelling pass computed (the IDM's frame vector two frames
+              earlier plus the cell motion; a test checks they match), and only
+              the causal transformer and heads learn (12.7M parameters), from
+              cached tokens. Stage 2: 8,000 steps of 32 windows (16 ms a step, 2
+              minutes) on 9.2 h of Azu's waves (139 jobs; 7 dives left out), the
+              IDM's button probabilities as soft targets, calibrated for the
+              weights its loss gave pressed frames. Stage 3: your 12 training
+              jobs at a lower rate (1e-4), best after 300 steps (20 seconds).
+              While it learned Azu, its loss on your held-out jobs rose (5.15 to
+              5.37: his play is not yours), yet after the fine-tuning it ended
+              lower than without him: 4.474 against 4.549 for v0.1-frozen, and
+              4.512 with only 250 steps of Azu.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--audio)">
+            <span class="tag">The fix for chopped presses</span>
+            <h3>A latch per button</h3>
+            <p>
+              v0 decided each frame alone, and a probability hovering near its
+              threshold flickered into many short presses. Now a button is
+              pressed when its probability rises above a press threshold and
+              held until it falls below a release threshold, for at least a
+              minimum number of frames. <code>--tune-latch</code> picks the
+              three per button on the held-out jobs: the best mean of frame and
+              onset F1 among the settings that press 0.5 to 1.5 times as often
+              as you did. Tuned on the jobs it is scored on, so optimistic;
+              <code>latch_cv</code> tunes it on two jobs and scores the third,
+              in turn.
+            </p>
+          </article>
+        </div>
+
+        <h3>On your three held-out jobs, as live</h3>
+        <p>
+          <code>agentzero-policy-eval --live --tune-latch</code>: every frame
+          predicted from the 64 frames before it at the window's newest
+          position, as <code>agentzero-play</code>'s Stream does live (35,455
+          targets). v0's evaluation above slid windows by half a window instead,
+          which scores neighbouring frames from one pass: their probabilities
+          flicker less than live, so a latch tuned there presses more often
+          live. Buttons through each policy's latch, tuned on these jobs
+          (optimistic; in brackets the latch tuned on the other two jobs of the
+          three, in turn). The references use each policy's lead: 4 frames, and
+          6 for v0 (its repeat-last scores 0.39 / 0.22 on buttons, 0.09 / 0.27
+          on gyro pitch / yaw).
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Score</th>
+                <th>Majority</th>
+                <th>Prior (random)</th>
+                <th>Repeat last (oracle)</th>
+                <th>v0 + latch</th>
+                <th>v0.1</th>
+                <th>v0.1-frozen</th>
+                <th>v1-azu</th>
+                <th>v1</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Button F1 (frames)</td>
+                <td class="num">0.00</td>
+                <td class="num">0.09</td>
+                <td class="num">0.49</td>
+                <td class="num">0.30 (0.30)</td>
+                <td class="num">0.32 (0.32)</td>
+                <td class="num">0.32 (0.30)</td>
+                <td class="num">0.30 (0.29)</td>
+                <td class="num">0.31 (0.30)</td>
+              </tr>
+              <tr>
+                <td>Button F1 (onsets ±2)</td>
+                <td class="num">0.00</td>
+                <td class="num">0.04</td>
+                <td class="num">0.22</td>
+                <td class="num">0.11 (0.10)</td>
+                <td class="num">0.12 (0.11)</td>
+                <td class="num">0.15 (0.13)</td>
+                <td class="num">0.09 (0.08)</td>
+                <td class="num">0.11 (0.10)</td>
+              </tr>
+              <tr>
+                <td>A (egg throw) F1, frames / onsets</td>
+                <td class="num">0 / 0</td>
+                <td class="num">—</td>
+                <td class="num">0.30 / 0.23</td>
+                <td class="num">0.25 / 0.24</td>
+                <td class="num">0.32 / 0.32</td>
+                <td class="num">0.25 / 0.25</td>
+                <td class="num">0.32 / 0.27</td>
+                <td class="num">0.34 / 0.32</td>
+              </tr>
+              <tr>
+                <td>Left stick r, x / y</td>
+                <td class="num">0 / 0</td>
+                <td class="num">0 / 0</td>
+                <td class="num">0.80 / 0.86</td>
+                <td class="num">0.36 / 0.37</td>
+                <td class="num">0.43 / 0.41</td>
+                <td class="num">0.44 / 0.44</td>
+                <td class="num">0.45 / 0.46</td>
+                <td class="num">0.47 / 0.48</td>
+              </tr>
+              <tr>
+                <td>Gyro pitch r / yaw r</td>
+                <td class="num">0 / 0</td>
+                <td class="num">0 / 0</td>
+                <td class="num">0.31 / 0.48</td>
+                <td class="num">0.27 / 0.32</td>
+                <td class="num">0.30 / 0.42</td>
+                <td class="num">0.30 / 0.41</td>
+                <td class="num">0.26 / 0.41</td>
+                <td class="num">0.35 / 0.45</td>
+              </tr>
+              <tr>
+                <td>Gyro error (degrees a frame)</td>
+                <td class="num">0.36</td>
+                <td class="num">0.36</td>
+                <td class="num">0.36</td>
+                <td class="num">0.34</td>
+                <td class="num">0.33</td>
+                <td class="num">0.33</td>
+                <td class="num">0.34</td>
+                <td class="num">0.33</td>
+              </tr>
+              <tr>
+                <td>Camera turn r x / y (turn head)</td>
+                <td class="num">—</td>
+                <td class="num">—</td>
+                <td class="num">—</td>
+                <td class="num">0.32 / 0.28</td>
+                <td class="num">0.41 / 0.30</td>
+                <td class="num">0.41 / 0.30</td>
+                <td class="num">0.40 / 0.27</td>
+                <td class="num">0.44 / 0.35</td>
+              </tr>
+              <tr>
+                <td>Camera turn r x / y (from gyro + stick)</td>
+                <td class="num">0 / 0</td>
+                <td class="num">0 / 0</td>
+                <td class="num">0.42 / 0.31</td>
+                <td class="num">0.31 / 0.27</td>
+                <td class="num">0.41 / 0.30</td>
+                <td class="num">0.40 / 0.30</td>
+                <td class="num">0.39 / 0.26</td>
+                <td class="num">0.43 / 0.35</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>What they would press, over a held-out job</h3>
+        <p>
+          <code>agentzero-play --dry-run --truth</code> over 2026-09-27_14-04-14
+          (7.7 minutes where the game follows the controller), frame by frame as
+          live, presses a minute (and the share of frames held). v0's figures in
+          the dry-run table above came from a picture that stuttered: sampling a
+          Matroska file by time gave every third frame as the one before it and
+          skipped the next (its timestamps are whole milliseconds, a fraction
+          after the frame's time), which <code>sample_times</code> now avoids.
+          The same v0 over the same job, the picture fixed:
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Button</th>
+                <th>You</th>
+                <th>v0 as reviewed (stuttering picture)</th>
+                <th>v0, per frame</th>
+                <th>v0 + latch</th>
+                <th>v0.1</th>
+                <th>v1</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>zr</td>
+                <td class="num">29.5 (34%)</td>
+                <td class="num">88.2 (38%)</td>
+                <td class="num">54.7 (47%)</td>
+                <td class="num">47.7 (38%)</td>
+                <td class="num">36.0 (40%)</td>
+                <td class="num">45.1 (34%)</td>
+              </tr>
+              <tr>
+                <td>zl</td>
+                <td class="num">22.2 (34%)</td>
+                <td class="num">82.9 (39%)</td>
+                <td class="num">47.0 (39%)</td>
+                <td class="num">33.3 (41%)</td>
+                <td class="num">35.1 (41%)</td>
+                <td class="num">35.0 (41%)</td>
+              </tr>
+              <tr>
+                <td>b</td>
+                <td class="num">19.8 (9.9%)</td>
+                <td class="num">160.5 (22%)</td>
+                <td class="num">98.2 (31%)</td>
+                <td class="num">30.0 (19%)</td>
+                <td class="num">26.9 (16%)</td>
+                <td class="num">23.6 (11%)</td>
+              </tr>
+              <tr>
+                <td>a</td>
+                <td class="num">9.4 (2.1%)</td>
+                <td class="num">36.9 (7.7%)</td>
+                <td class="num">27.4 (8.6%)</td>
+                <td class="num">15.2 (3.5%)</td>
+                <td class="num">14.7 (3.8%)</td>
+                <td class="num">6.6 (2.2%)</td>
+              </tr>
+              <tr>
+                <td>r</td>
+                <td class="num">8.7 (6.3%)</td>
+                <td class="num">35.7 (7.3%)</td>
+                <td class="num">20.5 (6.7%)</td>
+                <td class="num">13.1 (11%)</td>
+                <td class="num">13.8 (9.8%)</td>
+                <td class="num">11.7 (13%)</td>
+              </tr>
+              <tr>
+                <td>y</td>
+                <td class="num">6.8 (1.3%)</td>
+                <td class="num">4.4 (1.8%)</td>
+                <td class="num">3.0 (2.1%)</td>
+                <td class="num">3.6 (3.6%)</td>
+                <td class="num">4.7 (4.2%)</td>
+                <td class="num">4.4 (4.4%)</td>
+              </tr>
+              <tr>
+                <td>Special (r_stick)</td>
+                <td class="num">0.4</td>
+                <td class="num">0</td>
+                <td class="num">0</td>
+                <td class="num">0</td>
+                <td class="num">0</td>
+                <td class="num">0</td>
+              </tr>
+              <tr>
+                <td>Left stick pushed</td>
+                <td class="num">80.5%</td>
+                <td class="num">50.2%</td>
+                <td class="num">75.8%</td>
+                <td class="num">75.8%</td>
+                <td class="num">79.5%</td>
+                <td class="num">73.9%</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="cards">
+          <article class="card" style="--c: var(--time)">
+            <span class="tag">What they learned</span>
+            <h3>The camera and the stick from Azu, the rest from you</h3>
+            <p>
+              All beat the references that ignore the picture and match or pass
+              v0; none reaches repeat-last on buttons (0.49: most buttons
+              persist for 4 frames). v1 predicts the camera best, 133 ms ahead
+              (turn r 0.44 / 0.35, gyro pitch 0.35 against repeat-last's 0.31),
+              and the left stick best (r 0.47 / 0.48): what Azu's labelled waves
+              added. v1-azu, which never saw your play, comes close to the
+              policies trained on it (buttons 0.30, turn 0.40 / 0.27): the IDM's
+              labels of a top player carry over. Egg throws (A) are where v0.1
+              and v1 anticipate you better than copying does (onsets 0.32
+              against 0.23). Freezing the frame encoder costs nothing at this
+              data size (v0.1-frozen against v0.1) and trains in seconds.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--audio)">
+            <span class="tag">The latch</span>
+            <h3>Holds instead of flicker, F1 unchanged</h3>
+            <p>
+              Deciding each frame alone, the policies press 1.5 to 2.5 times as
+              often as you; through the latch, at most 1.5 times over the
+              held-out jobs (ZR 1.15 times for v0.1; A 0.7 times for v1), and
+              hold ZR, B and A for about as large a share of the frames as you
+              (v1: 34%, 11% and 2.2% against your 34%, 9.9% and 2.1%), with
+              button F1 unchanged (0.31 to 0.32) and 0.01 to 0.02 lower when
+              tuned on the other jobs. ZL is still pressed 1.5 times as often:
+              swimming is chopped into shorter swims.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--head)">
+            <span class="tag">Not yet</span>
+            <h3>No special, a timid camera</h3>
+            <p>
+              None presses the special (0.4 a minute for you; its labels on Azu
+              are mostly noise). The camera still turns slower than yours (4 and
+              9 degrees a second of pitch and yaw on average, against your 10
+              and 12): uncertain futures pull the turn towards the mean.
+            </p>
+          </article>
+        </div>
+        <h3>Which to try</h3>
+        <p>
+          <b>v1</b> (<code>runs/policy/v1/best.pt</code>) first: the best camera
+          and movement, presses closest to yours in how long they hold.
+          <b>v0.1</b> (<code>runs/policy/v0.1/best.pt</code>) is the one that
+          learned from your play alone. Both carry their latch and lead (4) in
+          the checkpoint; <code>agentzero-play</code> uses them as they are
+          (section 8 for the order: shadow on the preview, then 10 to 30 s in
+          the practice area with <code>--mix</code>). The side runs are in
+          <code>runs/policy/v1-azu</code>, <code>v0.1-frozen</code> and
+          <code>v0-latch</code> (v0 with its latch), each with
+          <code>eval-val-live.json</code> and, for v0.1 and v1,
+          <code>dry-run-live-latch.txt</code>.
+        </p>
       </section>
 
       <section aria-labelledby="h-compute">
@@ -2964,7 +3420,26 @@
                 <td class="num">0.00 s</td>
               </tr>
               <tr>
-                <td>Smoke test: the same, 4 loader workers, 100 steps</td>
+                <td>
+                  v0.1: as v0, from IDM v4, lead 4, 3,000 steps (52 minutes)
+                </td>
+                <td class="num">24.1M</td>
+                <td class="num">0.84 s</td>
+                <td class="num">6.1 / 4.1 GiB</td>
+                <td class="num">0.00 s</td>
+              </tr>
+              <tr>
+                <td>
+                  v1's stages 2 and 3: cached tokens, frame encoder frozen, 32
+                  windows a step (8,000 steps in 2 minutes)
+                </td>
+                <td class="num">12.7M</td>
+                <td class="num">14 ms</td>
+                <td class="num">0.5 GiB reserved</td>
+                <td class="num">0.00 s</td>
+              </tr>
+              <tr>
+                <td>Smoke test: v0's run with 4 loader workers, 100 steps</td>
                 <td class="num">24.1M</td>
                 <td class="num">0.81 s</td>
                 <td class="num">6.1 / 4.1 GiB</td>
@@ -2988,11 +3463,24 @@
                 </td>
               </tr>
               <tr>
-                <td>Forward only (evaluation, IDM-style labelling)</td>
+                <td>Forward only (evaluation, IDM-style labelling), v0</td>
                 <td class="num">—</td>
                 <td colspan="3">
                   113 frames/s of video end to end (loading, decoding and each
-                  frame twice included): a lower bound for labelling
+                  frame twice included)
+                </td>
+              </tr>
+              <tr>
+                <td>
+                  IDM labelling since 2026-09-28: each frame decoded and encoded
+                  once (<code>agentzero-label-corpus</code>)
+                </td>
+                <td class="num">—</td>
+                <td colspan="3">
+                  the model alone 390 frames/s; Azu's 720p streams end to end
+                  330 frames/s with FFmpeg decoding on the CPU (11× real time at
+                  30 fps); NVDEC decodes 726 frames/s but the whole ran at 257,
+                  its resize sharing the GPU with the model
                 </td>
               </tr>
             </tbody>
@@ -3009,7 +3497,8 @@
           The calculator scales from those numbers; other GPUs and resolutions
           are <b>estimates</b> (throughput ratios from their bf16 tensor
           throughput; the encoder's cost taken as proportional to pixels). Hours
-          of labelled play are a slider because the corpus does not exist yet.
+          of labelled play are a slider because the corpus is growing (31 h of
+          jobs downloaded, 12 h labelled on 2026-09-28).
         </p>
         <div class="calc" id="calc">
           <div class="controls">
@@ -3063,6 +3552,9 @@
                 </button>
                 <button type="button" data-mode="frozen" aria-pressed="false">
                   frozen
+                </button>
+                <button type="button" data-mode="cached" aria-pressed="false">
+                  cached tokens
                 </button>
               </div>
             </div>
@@ -3205,14 +3697,15 @@
             </thead>
             <tbody>
               <tr>
-                <td>No top-player corpus</td>
+                <td>A corpus of one player</td>
                 <td>
                   Stage 2 is the whole point; an hour and a half of your play
-                  cannot teach a job
+                  cannot teach a job, and 31 h of Azu teach Azu's habits (his
+                  labels raised v1's loss on your jobs until it was fine-tuned)
                 </td>
                 <td>
-                  Name sources (section 12); meanwhile test labelling on the
-                  44.5 h on disk
+                  Download the twelve queued channels; label every job; mix
+                  players, and fine-tune on your own jobs (stage 3)
                 </td>
               </tr>
               <tr>
@@ -3312,11 +3805,9 @@
         <h2 id="h-questions">Open questions</h2>
         <ul class="plain">
           <li>
-            <b>Top-player sources.</b> Which players or channels? Ideal: their
-            own point of view, Splatoon 3, full jobs (not highlights), 720p or
-            more, few overlays. Streamers who keep VODs give the most hours; how
-            many, and is downloading them fine with you (yt-dlp, 480p like the
-            corpus, or 720p)?
+            <b>Top-player sources.</b> Answered: thirteen channels in
+            <code>channels.toml</code>, Azu's first (720p). Which next, and
+            should the policy weigh players alike or favour some?
           </li>
           <li>
             <b>Where can a special be used again and again?</b> The practice
@@ -3382,25 +3873,54 @@
             era).
           </li>
           <li>
-            <code>agentzero-policy-train --init-idm runs/v3/best.pt</code>:
-            stage 1, smoke-test sized by default (300 steps); v0 used
+            <code>agentzero-policy-train --init-idm runs/v4/best.pt</code>:
+            stage 1, smoke-test sized by default (300 steps); v0 and v0.1 used
             <code
               >--steps 3000 --warmup 100 --val-every 250 --val-windows 160
               --patience 4 --workers 2</code
-            >. <code>--freeze-encoder</code>
-            trains the transformer and heads only; output under
+            >. <code>--freeze-encoder</code> trains the transformer and heads
+            only; <code>--init-policy</code>
+            starts from a policy (e.g. one trained on cached tokens, to
+            fine-tune its frame encoder too); output under
             <code>runs/policy/</code>.
           </li>
           <li>
+            <code>agentzero-label-corpus --checkpoint runs/v4/best.pt</code>:
+            IDM labels for every job of every video
+            <code>agentzero-corpus</code> has finished downloading (<code
+              >TopPlayers/labels/v4/&lt;video&gt;/job-NN.pred.jsonl</code
+            >
+            and a record per video), and, locally, the tokens and labels a
+            policy with a frozen frame encoder trains on
+            (<code>.cache/corpus/v4/</code>); <code>--sessions</code> adds the
+            tokens of your own job sessions, <code>--decode cuda</code> decodes
+            with NVDEC, <code>--hours</code> caps a run. Jobs already labelled
+            are skipped.
+          </li>
+          <li>
             <code
-              >agentzero-policy-eval --checkpoint runs/policy/v0/best.pt</code
-            >: the offline scores and the three references.
+              >agentzero-policy-tokens --init-idm runs/v4/best.pt --corpus</code
+            >: the causal transformer and heads trained on those cached tokens
+            (stage 2, minutes a pass);
+            <code>--init runs/policy/…/best.pt</code> without
+            <code>--corpus</code> fine-tunes on your own jobs (stage 3).
+            Validates on your held-out jobs either way.
+          </li>
+          <li>
+            <code
+              >agentzero-policy-eval --checkpoint runs/policy/v1/best.pt</code
+            >: the offline scores, the three references and presses a minute
+            next to yours; <code>--tune-latch</code> tunes the button latch on
+            the held-out jobs, saves it in the checkpoint and adds the
+            cross-validated row <code>latch_cv</code>.
           </li>
           <li>
             <code>agentzero-play --checkpoint … --video FILE --dry-run</code>
             (or <code>--capture</code>, <code>--preview</code>): what it would
             send and a summary of what it would have pressed, with
-            <code>--record</code> and <code>--timings</code>. Sending needs
+            <code>--record</code> and <code>--timings</code>;
+            <code>--truth SESSION</code> (with a session's video) prints your
+            presses next to its. Sending needs
             <code>--send HOST:7332 --yes-control-the-switch</code>.
           </li>
         </ul>
@@ -3417,11 +3937,12 @@
     <script>
       (() => {
         // Measured on the RTX 4070 SUPER (v0's run; the frozen encoder in the
-        // smoke test, eager); the rest are estimates
-        const STEP_S = { tune: 0.823, frozen: 0.57 }; // 4 windows of 64 frames
-        const FWD_FPS = 112.9; // forward only, with decoding: IDM-style labelling
+        // smoke test, eager; cached tokens: v1's stage 2, 32 windows in 16 ms);
+        // the rest are estimates
+        const STEP_S = { tune: 0.823, frozen: 0.57, cached: 0.002 }; // 4 windows of 64 frames
+        const FWD_FPS = 330; // IDM labelling of 720p streams, decoding included (2026-09-28)
         const FRAMES_PER_STEP = 4 * 64;
-        const ENCODER_SHARE = { tune: 0.9, frozen: 0.8 }; // of a step, scales with pixels (estimate)
+        const ENCODER_SHARE = { tune: 0.9, frozen: 0.8, cached: 0 }; // of a step, scales with pixels (estimate)
         const PROXY_GB_PER_H = 2.1; // 360p H.264 CRF 18 proxies, measured on the sessions
         const TOKEN_KB_PER_FRAME = 1; // 512 bf16 numbers
         const H100_PER_H = 3; // USD, middle of 2-4
@@ -3471,7 +3992,7 @@
             [
               "IDM labelling",
               dur(label),
-              "360p, forward only, decoding included",
+              "shared tokens, decoding included (the tokens come with it)",
               "",
             ],
             [

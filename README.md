@@ -374,7 +374,13 @@ with `--workers 4` that was 10.3 GB (5.6 in the main process, 4.2 in the
 eight workers, 0.5 in inductor's pool of a compile process per core, which
 it now does without), with 2 (`agentzero-refresh`'s recipe since v4) 6.2
 GB (4.0 in the main process): no step waited for data, but each
-validation takes about a minute. Every `--val-every` steps it
+validation takes about a minute. v4 (2026-09-28: these defaults, v3's
+split and recipe, 13-27-42's delay set by hand to 120 ms) trained 7555
+steps in 2 h 6 min and scores as v3 within noise over the 35,455 counted
+validation frames (`out/v4/eval.md`): pitch r 0.71 (v3 0.69), yaw 0.74
+(0.74), turn r x/y 0.84/0.71 (0.84/0.69), gyro MAE 0.234 (0.236), button
+F1 0.41 (0.42), onset F1 0.25 (0.27; Y's onsets 0.13 against 0.26, the
+rest within 0.04). Every `--val-every` steps it
 logs the validation loss (per counted frame; v1 averaged it over windows, empty ones
 included, which made it look about half as large) and headline metrics
 and saves `last.pt` (and `best.pt` on a new best); `--resume
