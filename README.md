@@ -552,7 +552,7 @@ on the local disk holds one video at a time.
   is a line of `segments.jsonl`:
 
 ```json
-{"video": "AzuJETMAN/RqqRtI53lJc.mp4", "id": "RqqRtI53lJc", "channel": "Azu", "date": "2025-04-10", "job": 0, "start_s": 14.0, "end_s": 382.0, "waves": [{"wave": 1, "start_s": 28.5, "end_s": 128.5, "extra": false, "to_zero": true}, ...], "width": 1280, "height": 720, "fps": 30.0, "ending": {"kind": "clear", "wave": 3, "after_s": 100.0, "at_s": 368.5, "eggs": 41, "quota": 35}, "dive": false, "dive_score": 0.0, "dive_reason": "cleared"}
+{"video": "AzuJETMAN/RqqRtI53lJc.mp4", "id": "RqqRtI53lJc", "channel": "Azu", "date": "2025-04-10", "job": 0, "start_s": 14.0, "end_s": 382.0, "waves": [{"wave": 1, "start_s": 28.5, "end_s": 128.5, "extra": false, "to_zero": true}, ...], "width": 1280, "height": 720, "fps": 30.0, "ending": {"kind": "clear", "wave": 3, "after_s": 100.0, "at_s": 368.5, "eggs": 41, "quota": 35, "quota_was": null}, "dive": false, "dive_score": 0.0, "dive_reason": "cleared"}
 ```
 
 `video` is relative to the corpus folder; decode `[start_s, end_s)` of it
@@ -572,17 +572,18 @@ cut). Each line also says how the job ended and whether it was a dive:
   countdown scores 1 (`dive_score`); later, `fast` falls from 1 to 0 at
   45 s, `played` is the eggs delivered against the pace that meets the
   quota (none asked in the first 10 s), and the score is `fast × (1 −
-  played)` or `1 − 2 × played`, whichever is larger. A job is a `dive`
+  played)` or `1 − 2 × played`, whichever is larger (only the first when
+  a player left mid-wave: the quota falls, `quota_was`). A job is a `dive`
   from 0.5, with a `dive_reason` (`wave 2 lost before its countdown began
   (0/32 eggs)`) and `dive_at_s`, the end of the last wave played for real.
-  On the first eleven videos (253 jobs: 182 cleared, 56 dives, 9 genuine
-  wipes, 2 out of time, 4 cut in the stream), dives fell 0 to 24 s into a
-  countdown with 0 eggs (one more at 62 s with 0/30, Boss Salmonids
-  felled and their eggs left lying), and genuine wipes 35 to 94 s in,
-  most above the pace (25/30 at 50 s); screen motion (a thrown wave shows
-  swimming and fighting too) did not separate them. Most dives follow
-  waves played well (a stream farming waves 1 and 2 throws wave 2 or 3),
-  so 2.4 of their 2.9 h come before `dive_at_s`. `agentzero-corpus dives
+  On the first twelve videos (351 jobs: 249 cleared, 60 dives, 34 genuine
+  wipes, 3 out of time, 5 cut), dives fell 0 to 24 s into a countdown
+  with 0 eggs (one more at 62 s with 0/30, Boss Salmonids felled and their
+  eggs left lying), and genuine wipes 34 to 94 s in, above the pace
+  (25/30 at 50 s) or after a player left; screen motion (a thrown wave
+  shows swimming and fighting too) did not separate them. Most dives
+  follow waves played well (a stream farming waves 1 and 2 throws wave 2
+  or 3), so 2.6 of their 3.1 h come before `dive_at_s`. `agentzero-corpus dives
   --clips DIR` writes clips of the cases the timing does not settle.
   `store.read_segments` leaves dives out unless asked.
 

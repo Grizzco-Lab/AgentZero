@@ -496,7 +496,8 @@ def test_dives():
     job = job_of((1, 100.0, 106.5, False))
     end = dives.ending(job, [], rows, 1000)
     assert end == {
-        "kind": "wipe", "wave": 1, "after_s": 6.5, "at_s": 106.5, "eggs": 0, "quota": 30
+        "kind": "wipe", "wave": 1, "after_s": 6.5, "at_s": 106.5,
+        "eggs": 0, "quota": 30, "quota_was": None,
     }  # fmt: skip
     (marked,) = dives.mark([job], [], rows, 1000)
     assert marked["dive"] and marked["dive_score"] == 1.0
@@ -550,7 +551,20 @@ def test_egg_misreads():
     rows[5]["eggs"] = [183, 32]
     rows[20]["eggs"] = [9, 32]
     rows[19]["eggs"] = [89, 23]  # a misread quota is left out
-    assert dives._eggs(rows, 0, 20) == (88, 32)
+    assert dives._eggs(rows, 0, 20) == {"eggs": 88, "quota": 32, "quota_was": None}
+
+
+def test_player_left():
+    # A teammate left 28 s in (the quota falls from 30 to 22) and the three
+    # were wiped at 34 s with 2 eggs: no dive, though no egg came for long
+    rows = countdown(100, 128) + [
+        reading(129.0 + k, 71 - k, 4, [2 * (k // 3), 22]) for k in range(6)
+    ]
+    job = job_of((4, 100.0, 134.5, False))
+    (marked,) = dives.mark([job], [], rows, 1000)
+    assert marked["ending"]["quota_was"] == 30 and marked["ending"]["eggs"] == 2
+    assert not marked["dive"] and 0 < marked["dive_score"] < dives.DIVE_SCORE
+    assert marked["dive_reason"].endswith("after a player left (quota 30 to 22)")
 
 
 def test_dives_between_waves():
@@ -562,7 +576,8 @@ def test_dives_between_waves():
     job = job_of((1, 0.0, 100.0, False))
     (marked,) = dives.mark([job], [], cleared + waiting + results, 1000)
     assert marked["ending"] == {
-        "kind": "wipe", "wave": 2, "after_s": 0.0, "at_s": 120.0, "eggs": 0, "quota": 32
+        "kind": "wipe", "wave": 2, "after_s": 0.0, "at_s": 120.0,
+        "eggs": 0, "quota": 32, "quota_was": None,
     }  # fmt: skip
     assert marked["dive"] and marked["dive_at_s"] == 100.0
     assert marked["dive_reason"] == "wave 2 lost before its countdown began (0/32 eggs)"

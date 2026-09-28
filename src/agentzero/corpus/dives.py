@@ -28,12 +28,15 @@ reading):
   the first :data:`NO_EGGS_S`, at most 1); the score is ``fast * (1 -
   played)`` (lost early with little delivered) or ``1 - 2 * played``
   (next to nothing delivered, however late: standing still until the time
-  runs out), whichever is larger. A job is a dive from :data:`DIVE_SCORE`.
+  runs out), whichever is larger. When a player left during the wave (the
+  quota falls with the team), eggs that did not come are theirs, and only
+  the first counts. A job is a dive from :data:`DIVE_SCORE`.
 
 On the first videos (Azu's streams), dives came 0 to 24 s into a
 countdown with 0 eggs, most often right after a strong wave (76/30 in a
 fog wave 1, then wave 2 thrown in its waiting count), and genuine wipes
-35 to 94 s in, nearly all above the pace (25/30 at 50 s, 49/30 at 82 s);
+34 to 94 s in, above the pace (25/30 at 50 s, 49/30 at 82 s) or after a
+player left (3/22 at 34 s, the quota down from 30);
 one wave lost at 62 s with 0/30 while Boss Salmonids fell and their eggs
 lay about is a dive by its eggs alone. Screen motion (the mean change of
 the picture between frames) did not tell them apart: a thrown wave shows
@@ -42,7 +45,7 @@ real: ``dive_at_s`` marks where the throw begins (the end of the last
 wave played, or the job's start when wave 1 is thrown).
 """
 
-import statistics
+from collections import Counter
 
 WIPE_QUIET_S = 10.0
 """Seconds without a timer on the HUD after a countdown breaks off that make
@@ -86,18 +89,21 @@ WAVE_SECONDS = 100.0
 """A wave's countdown."""
 
 
-def _eggs(readings: list[dict], start: float, end: float) -> tuple[int, int] | None:
-    """Golden eggs delivered and the quota by the end of ``[start, end]``:
-    the highest count that a reading within :data:`EGGS_NEAR` (seconds and
-    eggs) confirms, among those showing the wave's most read quota. A
-    misread digit does not stay: the clear's sparkles turn 90 into a lone 9,
-    a stray stroke 103 into 183."""
+def _eggs(readings: list[dict], start: float, end: float) -> dict | None:
+    """The egg counter by the end of ``[start, end]``: ``eggs`` delivered,
+    the ``quota`` then, and ``quota_was``, the quota before it fell (a
+    player left the job) or None. A quota counts once read three times; the
+    count is the highest one that a reading within :data:`EGGS_NEAR`
+    (seconds and eggs) confirms. A misread digit does not stay: the clear's
+    sparkles turn 90 into a lone 9, a stray stroke 103 into 183."""
     counters = [
         (r["t"], *r["eggs"]) for r in readings if start <= r["t"] <= end and r["eggs"]
     ]
     if not counters:
         return None
-    quota = statistics.mode(q for _, _, q in counters)
+    seen = Counter(q for _, _, q in counters)
+    steady = [q for q, n in seen.items() if n >= 3] or [seen.most_common(1)[0][0]]
+    quota = next(q for _, _, q in reversed(counters) if q in steady)
     shown = [(t, d) for t, d, q in counters if q == quota]
     confirmed = [
         d
@@ -107,7 +113,11 @@ def _eggs(readings: list[dict], start: float, end: float) -> tuple[int, int] | N
             for u, e in shown
         )
     ]
-    return max(confirmed or [d for _, d in shown]), quota
+    return {
+        "eggs": max(confirmed or [d for _, d in shown]),
+        "quota": quota,
+        "quota_was": max(steady) if max(steady) > quota else None,
+    }
 
 
 def _quiet(readings: list[dict], t: float) -> bool:
@@ -159,12 +169,7 @@ def _next_wave_lost(
         last_t, after_s = countdown[-1]["t"], WAVE_SECONDS - countdown[-1]["timer"]
     if not _quiet(readings, last_t):
         return None
-    return {
-        "after_s": float(after_s),
-        "at_s": last_t,
-        "eggs": counter[0],
-        "quota": counter[1],
-    }
+    return {"after_s": float(after_s), "at_s": last_t, **counter}
 
 
 def ending(
@@ -185,14 +190,13 @@ def ending(
         "wave": last["wave"],
         "after_s": round(begun + last["end_s"] - last["start_s"], 1),
         "at_s": last["end_s"],
-        "eggs": None if counter is None else counter[0],
-        "quota": None if counter is None else counter[1],
+        **(counter or {"eggs": None, "quota": None, "quota_was": None}),
     }
     end = last["end_s"]
     if last["extra"]:
         return {"kind": "clear", **out}
     if last["to_zero"] or out["after_s"] >= WAVE_SECONDS - RAN_OUT_S:
-        if counter is not None and counter[0] < counter[1]:
+        if counter is not None and counter["eggs"] < counter["quota"]:
             return {"kind": "quota", **out}
         lost = _next_wave_lost(readings, end, duration_s)
         if lost is not None:
@@ -221,6 +225,8 @@ def judge(end: dict) -> tuple[float, str]:
         what = f"wave {wave} lost before its countdown began ({counter})"
     else:
         what = f"wave {wave} lost {after:.0f} s into its countdown with {counter}"
+    if end.get("quota_was"):
+        what += f", after a player left (quota {end['quota_was']} to {quota})"
     if kind == "wipe" and after <= FAST_S:
         return 1.0, what
     fast = 0.0
@@ -230,7 +236,8 @@ def judge(end: dict) -> tuple[float, str]:
         return round(fast, 2), what
     pace = quota * max(0.0, after - NO_EGGS_S) / (WAVE_SECONDS - NO_EGGS_S)
     played = min(1.0, eggs / max(pace, 1.0))
-    return round(max(fast * (1.0 - played), 1.0 - 2.0 * played, 0.0), 2), what
+    idle = 0.0 if end.get("quota_was") else 1.0 - 2.0 * played
+    return round(max(fast * (1.0 - played), idle, 0.0), 2), what
 
 
 def mark(
