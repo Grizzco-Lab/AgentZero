@@ -2230,6 +2230,686 @@ prediction = <span class="tk-f">decode_probabilities</span>(acc / weight_sum[:, 
           scores, which were measured.
         </p>
       </section>
+      <section aria-labelledby="h-effect">
+        <span class="eyebrow">8 · scoring what the game shows</span>
+        <h2 id="h-effect">Is the IDM better than its numbers?</h2>
+        <p>
+          Watching v4's labels frame by frame shows three kinds of error that
+          change nothing in the game: a big turn made with a flick of the right
+          stick, predicted as a larger gyro turn (the same camera motion); B
+          mashed to jump, where the presses in the air do nothing and the IDM
+          predicts the one press that jumps; and presses a frame or two early or
+          late. The scores above count all three as wrong. This section checks
+          the one truth that is computed rather than recorded, the camera turn,
+          then scores what the game shows next to the old scores, on predictions
+          that already existed: IDM v2 to v4 over the three validation sessions,
+          and the policies' dry runs over 2026-09-27_14-04-14. Nothing was
+          predicted again.
+        </p>
+
+        <h3>Is the camera-turn truth right?</h3>
+        <p>
+          The true turn is the turn fit (section 4) applied to the recorded gyro
+          and right stick. The picture's own shift is the check: phase
+          correlation in the four cells above the centre, per frame (the IDM's
+          cell motion, kept from v4's labelling pass), on the 15 job sessions,
+          which share one settings group. Aiming frames are the ones the fit
+          uses (clear gyro or stick input, no running); still frames are those
+          where the player neither walks (left stick within 400 units of rest)
+          nor jumped in the last 20 frames.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Truth vs measured shift, x / y</th>
+                <th>Frames</th>
+                <th>r</th>
+                <th>Slope</th>
+                <th>R²</th>
+                <th>Measured / true</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>15 sessions, aiming</td>
+                <td class="num">88,100</td>
+                <td class="num">0.58 / 0.42</td>
+                <td class="num">0.82 / 0.94</td>
+                <td class="num">0.23 / 0.17</td>
+                <td class="num">1.17 / 1.20</td>
+              </tr>
+              <tr>
+                <td>15 sessions, still</td>
+                <td class="num">28,090</td>
+                <td class="num">0.47 / 0.28</td>
+                <td class="num">0.62 / 0.39</td>
+                <td class="num">−0.02 / −0.03</td>
+                <td class="num">0.89 / 0.44</td>
+              </tr>
+              <tr>
+                <td>13-20-24 (validation), aiming</td>
+                <td class="num">6,002</td>
+                <td class="num">0.58 / 0.37</td>
+                <td class="num">0.83 / 0.75</td>
+                <td class="num">0.23 / 0.08</td>
+                <td class="num">1.14 / 1.16</td>
+              </tr>
+              <tr>
+                <td>14-04-14 (validation), aiming</td>
+                <td class="num">7,549</td>
+                <td class="num">0.52 / 0.40</td>
+                <td class="num">0.70 / 0.84</td>
+                <td class="num">0.08 / 0.14</td>
+                <td class="num">1.02 / 0.97</td>
+              </tr>
+              <tr>
+                <td>14-54-32 (validation), aiming</td>
+                <td class="num">5,634</td>
+                <td class="num">0.59 / 0.47</td>
+                <td class="num">0.80 / 1.18</td>
+                <td class="num">0.26 / 0.22</td>
+                <td class="num">1.09 / 1.46</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note">
+          Slope: Huber regression of the measured shift on the true turn. R²: 1
+          − mean squared residual (median removed) over the shift's variance,
+          with the map as it is; the fit's own R² in sessions.json, over the
+          aiming frames of all 33 sessions, is 0.35 sideways and 0.18
+          vertically. Measured / true: the median ratio over frames turning 3 to
+          12 px sideways (1.5 to 6 px vertically), where phase correlation is
+          reliable. Session by session (aiming): sideways r 0.52 to 0.61, slope
+          0.70 to 0.93, R² 0.07 to 0.32, measured / true 0.90 to 1.33; vertical
+          r 0.35 to 0.48, slope 0.69 to 1.18, R² 0.05 to 0.23, measured / true
+          0.87 to 1.48.
+        </p>
+        <div class="cards">
+          <article class="card" style="--c: var(--time)">
+            <span class="tag">Confirmed</span>
+            <h3>Sideways: sign, timing and scale</h3>
+            <p>
+              The correlation peaks at the aligned frame in 14 sessions and one
+              frame later in one (14-04-14). Where the measurement works, the
+              screen moves 0.9 to 1.3 times what the truth says (1.17 on aiming
+              frames, 0.89 on still ones): the sideways scale is right to about
+              20%.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--audio)">
+            <span class="tag">Weak side</span>
+            <h3>The measurement, not the truth</h3>
+            <p>
+              Phase correlation reads 0 on a quarter or more of the frames that
+              turn, under-reads turns below 2 px by 35 to 60% and clips at 20
+              px; the whole screen does worse (r 0.35 to 0.43), since the HUD
+              and the character stay put. IDM v4 predicts the truth from the
+              same video at r 0.84, above the 0.58 the measured shift reaches,
+              so per frame the screen cannot confirm the truth to the precision
+              the models are scored at.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--head)">
+            <span class="tag">Wrong</span>
+            <h3>While Y resets the camera</h3>
+            <p>
+              Y turns the camera to face forward. While it is held and for 5
+              frames after (2.2% of the validation frames) the measured shift is
+              0 times the truth (median; 1.04 sideways from 2 s after a Y), and
+              the IDM predicts half the true turn there (0.86 against 1.84 px).
+              Leaving those frames out raises v4's turn r by 0.002 sideways and
+              0.006 vertically: real, but small. The effect-aware turn scores
+              leave them out.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--video)">
+            <span class="tag">Less certain</span>
+            <h3>The vertical turn</h3>
+            <p>
+              The vertical slope is 0.94 on aiming frames but 0.39 on still
+              ones, and vertical turns beyond 2.5 px a frame in one of the two
+              directions read as 0. The screen follows the vertical truth poorly
+              (r 0.28 to 0.42), so the vertical scores are the less trustworthy,
+              and v4's vertical gain (0.48 per frame) may be partly the truth's
+              excess rather than the model's timidity.
+            </p>
+          </article>
+        </div>
+        <p>
+          Verdict: the sideways truth can be trusted in sign, timing (within a
+          frame) and scale (within about 20%), the vertical one less; per frame
+          neither the truth nor the screen is exact, and sums over windows are
+          the camera scores to lean on.
+        </p>
+        <p>
+          <b>The screen is no referee for an IDM.</b> Judging a predicted turn
+          by the measured shift sounds physical, but the IDM sees that shift as
+          an input (its cell motion) and echoes it. On the still frames of the
+          validation sessions the turn head correlates with the measured shift
+          at 0.66 (v2), 0.59 (v3) and 0.58 (v4), all above the truth's 0.42
+          (over 0.5 s: 0.87, 0.80, 0.80 against 0.64): the weakest IDM matches
+          the screen best, the reverse of every truth-based score. The policies,
+          which do not see the frames they predict for, keep their order (v0
+          0.37, v0.1 0.47, v1 0.48; over 0.5 s 0.65, 0.82, 0.85 against the
+          truth's 0.60), though they can extrapolate the motion they saw. A
+          replay in the practice area, the true and the predicted input sent
+          from the same state and the camera compared on screen, would be the
+          referee for the IDM.
+        </p>
+
+        <h3>The effect-aware scores</h3>
+        <ul class="plain">
+          <li>
+            <b>Frames within ±2.</b> A pressed frame counts as right when the
+            other side presses within 2 frames (67 ms) of it; the calibrated
+            delay itself is known to about a frame.
+          </li>
+          <li><b>Onsets within ±4.</b> The old onset score (±2), widened.</li>
+          <li>
+            <b>Merged presses.</b> Presses of a button separated by fewer
+            released frames than its merge gap count as one, on both sides: B,
+            Y, R and ZR 4 frames, A and down 3, the rest 2. The gaps come from
+            the training split's job sessions (<code>tune_merge_gaps</code>):
+            the releases between presses of these buttons pile up at 1 to 3
+            frames and then thin out; B is mashed at 5 to 7 presses a second,
+            while two jumps are 20 frames or more apart. A burst lasts at most
+            15 frames from its first press, since B mashed on jumps again. A
+            merged press is found when a predicted one starts within ±2 frames
+            of one of its presses: the one press the IDM predicts where the jump
+            happens finds the whole mash.
+          </li>
+          <li>
+            <b>Holds.</b> ZR and ZL by the IoU of each merged hold with the
+            predicted presses over it (found from IoU 0.5).
+          </li>
+          <li>
+            <b>The turn over a window.</b> The turn gyro and stick make
+            together, per frame and summed over 0.25, 0.5 and 1 s: correlation,
+            error (summed absolute error over summed absolute turn: 1 is no
+            better than predicting no turn) and gain (slope of the prediction on
+            the truth). Frames where Y resets the camera are left out.
+          </li>
+        </ul>
+        <p class="note">
+          Tolerance hides lag. The player's own actions 4 frames late, which is
+          what a policy copying the current action does with its lead of 4,
+          score 1.00 in onsets ±4, 0.78 in frames ±2, 0.57 in hold IoU and 0.94
+          in turn r over 1 s, above every policy; only merged presses, which ask
+          for a start within ±2 frames, score that copy (0.16) like a policy.
+          Policies are read next to it (<code>repeat_last</code>).
+        </p>
+
+        <h3>Old and new, side by side</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Validation sessions, 35,455 frames</th>
+                <th>Constant</th>
+                <th>IDM v2</th>
+                <th>v3</th>
+                <th>v4</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Frame F1, mean over pressed (old)</td>
+                <td class="num">0</td>
+                <td class="num">0.29</td>
+                <td class="num">0.42</td>
+                <td class="num">0.41</td>
+              </tr>
+              <tr>
+                <td>Onset F1 ±2 (old)</td>
+                <td class="num">0</td>
+                <td class="num">0.15</td>
+                <td class="num">0.27</td>
+                <td class="num">0.25</td>
+              </tr>
+              <tr>
+                <td>Yaw r / right stick x r (old)</td>
+                <td class="num">0 / 0</td>
+                <td class="num">0.65 / 0.42</td>
+                <td class="num">0.74 / 0.61</td>
+                <td class="num">0.74 / 0.61</td>
+              </tr>
+              <tr>
+                <td>Turn x r per frame, head / gyro+stick (old)</td>
+                <td class="num">— / 0</td>
+                <td class="num">0.76 / 0.71</td>
+                <td class="num">0.84 / 0.81</td>
+                <td class="num">0.84 / 0.81</td>
+              </tr>
+              <tr>
+                <td>Turn y r per frame, head (old)</td>
+                <td class="num">—</td>
+                <td class="num">0.54</td>
+                <td class="num">0.69</td>
+                <td class="num">0.71</td>
+              </tr>
+              <tr>
+                <td>Frame F1 ±2</td>
+                <td class="num">0</td>
+                <td class="num">0.37</td>
+                <td class="num">0.50</td>
+                <td class="num">0.49</td>
+              </tr>
+              <tr>
+                <td>Onset F1 ±4</td>
+                <td class="num">0</td>
+                <td class="num">0.19</td>
+                <td class="num">0.32</td>
+                <td class="num">0.30</td>
+              </tr>
+              <tr>
+                <td>Merged press F1</td>
+                <td class="num">0</td>
+                <td class="num">0.20</td>
+                <td class="num">0.35</td>
+                <td class="num">0.32</td>
+              </tr>
+              <tr>
+                <td>Six main buttons: frame F1 → ±2</td>
+                <td class="num">0</td>
+                <td class="num">0.48 → 0.61</td>
+                <td class="num">0.67 → 0.79</td>
+                <td class="num">0.66 → 0.78</td>
+              </tr>
+              <tr>
+                <td>Six main buttons: onset F1 → merged press F1</td>
+                <td class="num">0</td>
+                <td class="num">0.25 → 0.34</td>
+                <td class="num">0.41 → 0.53</td>
+                <td class="num">0.39 → 0.50</td>
+              </tr>
+              <tr>
+                <td>B: onset F1 → merged press F1</td>
+                <td class="num">0</td>
+                <td class="num">0.34 → 0.45</td>
+                <td class="num">0.55 → 0.66</td>
+                <td class="num">0.55 → 0.66</td>
+              </tr>
+              <tr>
+                <td>ZR: onset F1 → merged press F1</td>
+                <td class="num">0</td>
+                <td class="num">0.20 → 0.34</td>
+                <td class="num">0.26 → 0.46</td>
+                <td class="num">0.26 → 0.49</td>
+              </tr>
+              <tr>
+                <td>ZL: onset F1 → merged press F1</td>
+                <td class="num">0</td>
+                <td class="num">0.30 → 0.35</td>
+                <td class="num">0.55 → 0.60</td>
+                <td class="num">0.54 → 0.60</td>
+              </tr>
+              <tr>
+                <td>Hold IoU ZR / ZL</td>
+                <td class="num">0 / 0</td>
+                <td class="num">0.35 / 0.58</td>
+                <td class="num">0.47 / 0.69</td>
+                <td class="num">0.48 / 0.67</td>
+              </tr>
+              <tr>
+                <td>Turn x r over 0.25 / 0.5 / 1 s, head</td>
+                <td class="num">—</td>
+                <td class="num">0.85 / 0.87 / 0.88</td>
+                <td class="num">0.91 / 0.92 / 0.93</td>
+                <td class="num">0.91 / 0.92 / 0.93</td>
+              </tr>
+              <tr>
+                <td>Turn x error per frame → 0.5 s → 1 s, head</td>
+                <td class="num">1</td>
+                <td class="num">0.65 → 0.48 → 0.46</td>
+                <td class="num">0.54 → 0.38 → 0.36</td>
+                <td class="num">0.54 → 0.38 → 0.36</td>
+              </tr>
+              <tr>
+                <td>Turn x r over 0.5 s, gyro+stick</td>
+                <td class="num">0</td>
+                <td class="num">0.85</td>
+                <td class="num">0.91</td>
+                <td class="num">0.91</td>
+              </tr>
+              <tr>
+                <td>Turn y r per frame → 0.5 s, head</td>
+                <td class="num">—</td>
+                <td class="num">0.55 → 0.65</td>
+                <td class="num">0.70 → 0.81</td>
+                <td class="num">0.71 → 0.82</td>
+              </tr>
+              <tr>
+                <td>Gain x per frame → 1 s, head</td>
+                <td class="num">—</td>
+                <td class="num">0.58 → 0.82</td>
+                <td class="num">0.72 → 0.92</td>
+                <td class="num">0.72 → 0.92</td>
+              </tr>
+              <tr>
+                <td>Gain y per frame → 1 s, head</td>
+                <td class="num">—</td>
+                <td class="num">0.29 → 0.40</td>
+                <td class="num">0.47 → 0.62</td>
+                <td class="num">0.48 → 0.62</td>
+              </tr>
+              <tr>
+                <td>Turn x error over 0.5 s, degrees of gyro</td>
+                <td class="num">—</td>
+                <td class="num">3.0</td>
+                <td class="num">2.4</td>
+                <td class="num">2.4</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>14-04-14, 13,853 frames</th>
+                <th>IDM v4</th>
+                <th>Policy v0</th>
+                <th>v0.1</th>
+                <th>v1</th>
+                <th>Player, 4 frames late</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Frame F1 (old)</td>
+                <td class="num">0.49</td>
+                <td class="num">0.36</td>
+                <td class="num">0.38</td>
+                <td class="num">0.38</td>
+                <td class="num">0.53</td>
+              </tr>
+              <tr>
+                <td>Onset F1 ±2 (old)</td>
+                <td class="num">0.26</td>
+                <td class="num">0.09</td>
+                <td class="num">0.10</td>
+                <td class="num">0.11</td>
+                <td class="num">0.17</td>
+              </tr>
+              <tr>
+                <td>Yaw r / right stick x r (old)</td>
+                <td class="num">0.74 / 0.61</td>
+                <td class="num">0.25 / 0</td>
+                <td class="num">0.35 / 0</td>
+                <td class="num">0.41 / 0</td>
+                <td class="num">0.47 / 0.20</td>
+              </tr>
+              <tr>
+                <td>Turn x r per frame, gyro+stick (old)</td>
+                <td class="num">0.81</td>
+                <td class="num">0.26</td>
+                <td class="num">0.36</td>
+                <td class="num">0.40</td>
+                <td class="num">0.39</td>
+              </tr>
+              <tr>
+                <td>Frame F1 ±2</td>
+                <td class="num">0.58</td>
+                <td class="num">0.44</td>
+                <td class="num">0.47</td>
+                <td class="num">0.47</td>
+                <td class="num">0.78</td>
+              </tr>
+              <tr>
+                <td>Onset F1 ±4</td>
+                <td class="num">0.32</td>
+                <td class="num">0.14</td>
+                <td class="num">0.16</td>
+                <td class="num">0.16</td>
+                <td class="num">1.00</td>
+              </tr>
+              <tr>
+                <td>Merged press F1</td>
+                <td class="num">0.34</td>
+                <td class="num">0.15</td>
+                <td class="num">0.14</td>
+                <td class="num">0.16</td>
+                <td class="num">0.16</td>
+              </tr>
+              <tr>
+                <td>Hold IoU (ZR, ZL)</td>
+                <td class="num">0.59</td>
+                <td class="num">0.34</td>
+                <td class="num">0.37</td>
+                <td class="num">0.35</td>
+                <td class="num">0.57</td>
+              </tr>
+              <tr>
+                <td>B merged presses (player: 133)</td>
+                <td class="num">199</td>
+                <td class="num">484</td>
+                <td class="num">194</td>
+                <td class="num">167</td>
+                <td class="num">132</td>
+              </tr>
+              <tr>
+                <td>Turn x r over 0.5 s</td>
+                <td class="num">0.90</td>
+                <td class="num">0.50</td>
+                <td class="num">0.65</td>
+                <td class="num">0.67</td>
+                <td class="num">0.86</td>
+              </tr>
+              <tr>
+                <td>Turn x r over 1 s</td>
+                <td class="num">0.90</td>
+                <td class="num">0.59</td>
+                <td class="num">0.72</td>
+                <td class="num">0.71</td>
+                <td class="num">0.94</td>
+              </tr>
+              <tr>
+                <td>Turn x error per frame → 0.5 s</td>
+                <td class="num">0.58 → 0.44</td>
+                <td class="num">1.00 → 0.84</td>
+                <td class="num">0.97 → 0.73</td>
+                <td class="num">0.93 → 0.72</td>
+                <td class="num">1.05 → 0.47</td>
+              </tr>
+              <tr>
+                <td>Turn y r over 0.5 s</td>
+                <td class="num">0.82</td>
+                <td class="num">0.40</td>
+                <td class="num">0.48</td>
+                <td class="num">0.51</td>
+                <td class="num">0.80</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note">
+          IDM columns: <code>agentzero-eval --effect</code> scores (as
+          <code>agentzero-refresh</code>'s table now has them) of
+          <code>out/v2</code> to <code>out/v4</code>; the turn windows leave out
+          the 2.2% of frames where Y resets the camera. Policies: the actions
+          their dry runs recorded (<code>runs/policy/*/dry-run*.jsonl</code>, v0
+          without a latch at lead 6, v0.1 and v1 with their latches at lead 4),
+          each line the action for the frame seen plus the lead; they send the
+          camera as gyro alone, so their right stick r is 0 by design and the
+          turn is what to score. The IDM sees the future and is a ceiling, not a
+          rival.
+        </p>
+
+        <h3>Does the new yardstick keep the known order?</h3>
+        <ul class="plain">
+          <li>
+            <b>IDM v2 &lt; v3 ≈ v4:</b> every new score agrees (merged press F1
+            0.20 &lt; 0.35 ≈ 0.32, hold IoU 0.47 &lt; 0.58 ≈ 0.58, turn x r over
+            0.5 s 0.87 &lt; 0.92 ≈ 0.92, vertical 0.65 &lt; 0.81 ≈ 0.82), by
+            gaps like the old scores'.
+          </li>
+          <li>
+            <b>Policies v0 &lt; v0.1 &lt; v1:</b> the camera keeps it (turn x r
+            over 0.5 s 0.50 &lt; 0.65 &lt; 0.67, error 0.84 &gt; 0.73 &gt; 0.72,
+            vertical 0.40 &lt; 0.48 &lt; 0.51), as do frames ±2 and onsets ±4.
+            Merged press F1 (0.15, 0.14, 0.16) and hold IoU (0.34, 0.37, 0.35)
+            swap neighbours by 0.01 to 0.02, the size of the gaps between the
+            old button scores on this 7.7-minute session (frame F1 0.36, 0.38,
+            0.38; onset F1 0.09, 0.10, 0.11); v0 presses B 484 times against the
+            player's 133 and so finds more of the player's jumps (its B onset F1
+            beats v0.1's under the old score too, 0.13 against 0.10).
+          </li>
+          <li>
+            <b>Two early versions of the press score failed it.</b> Matching a
+            merged press by overlap alone gave the player's actions 4 frames
+            late 0.99; merging bursts without the 0.5 s limit ranked v0 first,
+            folding its continuous mashing into a few presses.
+          </li>
+        </ul>
+
+        <h3>What changed most</h3>
+        <ul class="plain">
+          <li>
+            <b>Presses, for the IDM.</b> Onset F1 ±2 to merged press F1: 0.25 →
+            0.32 over all pressed buttons, 0.39 → 0.50 over the six that matter;
+            ZR 0.26 → 0.49 (its releases of a frame or two while firing, which
+            the video hardly shows), Y 0.13 → 0.25 (bursts of taps), B 0.55 →
+            0.66 (mashing). Frames within ±2 add 0.08 to frame F1 (0.41 → 0.49);
+            timing alone, onsets ±4 against ±2, adds 0.05.
+          </li>
+          <li>
+            <b>The camera, for the IDM.</b> Per frame the sideways error is 0.54
+            of predicting no turn; summed over 0.5 s it is 0.38, and r rises
+            from 0.84 to 0.92 (vertical 0.71 → 0.82). Most of the rest is
+            shrinkage: the predicted turn is 0.72 of the true one per frame
+            (0.48 vertically) and 0.92 over 1 s, as a conditional mean under
+            uncertainty must be (its slope on the truth is its R², 0.70 here).
+          </li>
+          <li>
+            <b>The split, for the IDM.</b> Yaw r 0.74 and right stick x r 0.61,
+            but the turn they make together r 0.81 per frame and 0.91 over 0.5
+            s: much of what the component scores call wrong is the mix, which
+            the video cannot tell. Case one happens, but less than it seems: of
+            465 bursts where the player pushed the stick, the IDM gave the stick
+            under a quarter of the turn in 202 and made more than half of it up
+            with the gyro in 45; more often a fast stick turn is predicted too
+            small.
+          </li>
+          <li>
+            <b>Not the policies.</b> The old scores undersold their camera by
+            design (right stick r 0 since they turn with the gyro alone; v1's
+            turn r 0.40 per frame, 0.67 over 0.5 s), but the player's own
+            actions 4 frames late beat every policy on every new score except
+            merged presses (turn r over 0.5 s 0.86 against 0.67). The new
+            yardstick shows the IDM was underrated; it does not rescue the
+            policies.
+          </li>
+        </ul>
+
+        <h3>Loss proposal</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>What the scores show</th>
+                <th>Change (off by default)</th>
+                <th>Expected</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>
+                  The sideways turn is right over 0.5 s (r 0.92) far more than
+                  per frame (0.84); the split between yaw and stick, which the
+                  video cannot tell, costs the components most
+                </td>
+                <td>
+                  <code>--turn-window 15</code>: the implied and the head's
+                  turn, averaged over every 15 frames, against the true turn
+                  (smooth L1, weight 3); <code>--component-weight 0.25</code>
+                  (exists): the split's weight halved again
+                </td>
+                <td>
+                  Turn r over windows up, per-frame turn r not down, yaw and
+                  stick r may fall
+                </td>
+              </tr>
+              <tr>
+                <td>
+                  While Y resets the camera (2% of frames) the truth is wrong
+                </td>
+                <td>
+                  <code>--camera-reset-frames 5</code>: those frames out of the
+                  gyro, right stick x, turn and consistency losses
+                </td>
+                <td>
+                  Small (+0.002 / +0.006 turn r when left out of the score)
+                </td>
+              </tr>
+              <tr>
+                <td>
+                  74% of B's found onsets are within a frame of the truth, and
+                  the calibrated delay itself is known to about a frame
+                </td>
+                <td>
+                  <code>--button-sigma 1</code>: button targets blurred by a
+                  Gaussian of one frame
+                </td>
+                <td>
+                  Onset F1 ±2 and frames ±2 up; exact frame F1 perhaps a little
+                  down
+                </td>
+              </tr>
+              <tr>
+                <td>
+                  Releases inside a burst (B in the air, a burst of Y) are
+                  invisible
+                </td>
+                <td>
+                  <code>--burst-gaps</code>: those frames cost their button
+                  nothing
+                </td>
+                <td>Fewer invented releases; merged press F1 up</td>
+              </tr>
+              <tr>
+                <td>
+                  The IDM invents presses (B 533 merged against 352, R 366
+                  against 184) and flickers
+                </td>
+                <td>
+                  Decoding, no training: the policy's latch (press and release
+                  thresholds, minimum hold) on the IDM's buttons, tuned on
+                  held-out sessions
+                </td>
+                <td>
+                  Tried on v4, each session with a latch tuned on the other two:
+                  onset F1 0.252 → 0.280 (B 0.55 → 0.66), frame F1 0.408 →
+                  0.402; on v3 0.269 → 0.263, Y (48 presses) collapsing: a win
+                  for B, not yet for all
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          Per-button weights are not proposed: the scores show over-pressing,
+          which decoding fixes, and invisible presses, which the burst gaps fix,
+          not a button the loss neglects. The options are in
+          <code>idm_loss</code> and <code>agentzero-train</code>, tested on
+          synthetic clips; a 6-step CPU run with all four on trains and logs the
+          windowed loss. None has been trained for real.
+        </p>
+        <p>
+          <b>How to tell a better model from a changed yardstick.</b> Each
+          change is judged by referees that do not depend on the new
+          definitions: the old scores, unchanged (frame F1, onset F1 ±2, turn r
+          per frame), so that a change which only raises the new scores has only
+          moved the yardstick; downstream, a policy trained on the new IDM's
+          labels of the corpus and scored against the controller with the old
+          scores, next to the player 4 frames late; the screen, only where the
+          model cannot echo it (policies' turns against the measured shift, or a
+          replay in the practice area for the IDM); and, for any new score, the
+          ordering test above. The first run to schedule: v4's recipe with each
+          option alone for 1500 steps, as the v2 ablations were, then together.
+        </p>
+      </section>
     </main>
 
     <script>
