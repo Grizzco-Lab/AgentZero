@@ -36,6 +36,7 @@ agentzero-inventory = "agentzero.policy.inventory:main"
 agentzero-policy-train = "agentzero.policy.train:main"
 agentzero-policy-eval = "agentzero.policy.evaluate:main"
 agentzero-play = "agentzero.policy.play:main"
+agentzero-corpus = "agentzero.corpus.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.12.10,<0.13.0"]

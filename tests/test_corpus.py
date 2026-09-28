@@ -1,0 +1,383 @@
+"""The corpus tool's decisions, without network, videos or HUD reader."""
+
+import json
+
+import pytest
+
+from agentzero.corpus import hud, pipeline, rules, youtube
+from agentzero.corpus.cli import list_urls
+from agentzero.corpus.store import Corpus, rclone_remote
+
+
+def entry(title, **fields):
+    return {"id": "x", "title": title, "duration_s": 3 * 3600, **fields}
+
+
+def test_normalize_and_terms():
+    assert rules.normalize("ＸマッチＡ") == "xマッチa"
+    assert rules.normalize("すじこ") == "スジコ"
+    assert rules.find_terms("スジコ乱獲", ("すじこ", "乱獲")) == ["すじこ", "乱獲"]
+    # Short Latin terms start a word, longer ones match anywhere
+    assert rules.find_terms("damuyaruo-", ("damu",)) == ["damu"]
+    assert rules.find_terms("adamu", ("damu",)) == []
+    assert rules.find_terms("yurukuadofai", ("adofai",)) == ["adofai"]
+
+
+def verdict(title, **fields):
+    v = rules.classify(entry(title, **fields))
+    return v["status"], v["kind"]
+
+
+def test_titles():
+    assert verdict("ドンブラコ乱獲！【サーモンランNW】") == ("candidate", "salmon")
+    assert verdict("バイトチームコンテストフル配信　＃2") == ("candidate", "salmon")
+    assert verdict("深夜乱！") == ("candidate", "salmon")
+    assert verdict("Big Run grind, 999 Eggsecutive") == ("candidate", "salmon")
+    assert verdict("打工 传说999") == ("candidate", "salmon")
+    # A channel's Salmon Run tag on a battle stream keeps it for the check
+    v = rules.classify(entry("エリアxマッチ　5位から　【サーモンランNW】"))
+    assert v["kind"] == "salmon" and "also battle" in v["reason"]
+    assert verdict("Xマッチ修行") == ("excluded", "battle")
+    assert verdict("ごはん派フェス！　2600～") == ("excluded", "battle")
+    assert verdict("ゆるadofai") == ("excluded", "other")
+    assert verdict("スプラ2の大会【スプラトゥーン2】") == ("excluded", "splatoon2")
+    assert verdict("バチコン振り返り") == ("excluded", "watching")
+    assert verdict("開幕で遊ぶ【スプラトゥーン3】") == ("candidate", "ambiguous")
+    assert verdict("33333333dream") == ("candidate", "ambiguous")
+
+
+def test_metadata_rules():
+    assert verdict("乱獲", duration_s=94) == ("excluded", "short")
+    assert verdict("乱獲", live_status="is_upcoming") == ("excluded", "live")
+    # Dates before Splatoon 3 exclude only when exact
+    assert verdict("乱獲", date="2021-05-01") == ("excluded", "splatoon2")
+    assert verdict("乱獲", date="2021-05-01", date_approx=True)[0] == "candidate"
+    # The description counts only when the title names nothing, and weaker
+    v = rules.classify(entry("a", description="#サーモンラン", tags=["splatoon3"]))
+    assert (v["status"], v["kind"]) == ("candidate", "ambiguous")
+    assert v["reason"].startswith("description")
+    assert verdict("a", description="Xマッチ配信") == ("excluded", "battle")
+    assert verdict("乱獲", description="Xマッチ配信") == ("candidate", "salmon")
+
+
+def test_channel_tabs_and_failures():
+    assert youtube.channel_tabs("https://www.youtube.com/@AzuJETMAN/") == [
+        "https://www.youtube.com/@AzuJETMAN/streams",
+        "https://www.youtube.com/@AzuJETMAN/videos",
+    ]
+    tab = "https://www.youtube.com/@AzuJETMAN/streams"
+    assert youtube.channel_tabs(tab) == [tab]
+    playlist = "https://www.youtube.com/playlist?list=PL123"
+    assert youtube.channel_tabs(playlist) == [playlist]
+    members = (
+        "ERROR: [youtube] x: Join this channel to get access to members-only content"
+    )
+    assert isinstance(youtube.failure(members), youtube.Unavailable)
+    private = "WARNING: a\nERROR: [youtube] x: Private video. Sign in if you've been granted access"
+    assert youtube.unavailable_reason(private).startswith("[youtube] x: Private video")
+    bot = "ERROR: [youtube] x: Sign in to confirm you're not a bot"
+    assert isinstance(youtube.failure(bot), youtube.Transient)
+
+
+def test_metadata_fields():
+    info = {
+        "title": "t", "duration": 100, "upload_date": "20251010",
+        "live_status": "was_live", "description": "d" * 10_000, "tags": ["a"],
+        "channel": "Azu", "channel_id": "UC1", "height": 1080, "fps": 60,
+    }  # fmt: skip
+    fields = youtube.metadata(info)
+    assert fields["date"] == "2025-10-10" and fields["date_approx"] is False
+    assert len(fields["description"]) == youtube.DESCRIPTION_CHARS
+    assert fields["channel_id"] == "UC1" and fields["source_fps"] == 60
+
+
+def test_m3u8_and_formats():
+    text = """#EXTM3U
+#EXT-X-MAP:URI="init.mp4"
+#EXTINF:3.0,
+https://a/seg0
+#EXTINF:7.0,
+seg1
+#EXTINF:5.0,
+seg2
+#EXT-X-ENDLIST
+"""
+    segments, init = youtube.parse_m3u8(text, "https://host/path/list.m3u8")
+    assert init == "https://host/path/init.mp4"
+    assert [(s.start_s, s.duration_s) for s in segments] == [(0, 3), (3, 7), (10, 5)]
+    assert segments[1].url == "https://host/path/seg1"
+    assert youtube.segment_at(segments, 2.9).url == "https://a/seg0"
+    assert youtube.segment_at(segments, 3.0).url.endswith("seg1")
+    assert youtube.segment_at(segments, 99).url.endswith("seg2")
+    formats = [
+        {"format_id": "134", "height": 360, "vcodec": "avc1", "protocol": "https"},
+        {
+            "format_id": "605",
+            "height": 360,
+            "vcodec": "vp09",
+            "protocol": "m3u8_native",
+        },
+        {
+            "format_id": "230",
+            "height": 360,
+            "vcodec": "avc1",
+            "protocol": "m3u8_native",
+        },
+        {
+            "format_id": "231",
+            "height": 480,
+            "vcodec": "avc1",
+            "protocol": "m3u8_native",
+        },
+        {"format_id": "140", "height": None, "vcodec": "none", "protocol": "https"},
+    ]
+    assert youtube.check_format({"formats": formats})["format_id"] == "230"
+    assert youtube.check_format({"formats": formats[:1]})["format_id"] == "134"
+    assert youtube.check_format({"formats": formats[3:]}) is None
+
+
+def reading(t, timer, wave=None, eggs=None):
+    return {"t": t, "timer": timer, "wave": wave, "eggs": eggs}
+
+
+def test_salmon_points():
+    running = [reading(0, 81, 3, [3, 35]), reading(1, 80), reading(2, None)]
+    assert hud.salmon_point(running)
+    about_to_start = [reading(0, 100, 2), reading(1, 100, 2)]
+    assert hud.salmon_point(about_to_start)
+    just_ended = [reading(0, 0, 2, [102, 31]), reading(1, 0, None, [102, 31])]
+    assert hud.salmon_point(just_ended)
+    # A misread digit that stays, and a battle count: no wave, no eggs
+    assert not hud.salmon_point([reading(0, 9), reading(1, 9), reading(2, 8)])
+    assert not hud.salmon_point([reading(0, 100), reading(1, 100)])
+    # The wave number alone is not a countdown; nor are values that climb
+    assert not hud.salmon_point([reading(0, 50, 1)])
+    assert not hud.salmon_point([reading(0, 50, 1), reading(1, 51, 1)])
+    assert not hud.salmon_point([reading(0, 50, 1), reading(5, 30, 1)])
+
+
+def wave(number, start, end, extra=False, timer=100.0):
+    return {
+        "wave": number,
+        "start_video_s": start,
+        "end_video_s": end,
+        "timer_at_start": timer,
+        "extra": extra,
+    }
+
+
+def test_misread_waves_are_left_out():
+    # The results screen's countdown to the next job, counted on as wave 4
+    waves = [wave(1, 30, 130), wave(2, 150, 250), wave(3, 270, 370)]
+    misread = {**wave(4, 430, 435, extra=True, timer=19.5), "wave_read": False}
+    jobs = hud.jobs([*waves, misread])
+    assert [w["wave"] for w in jobs[0]["waves"]] == [1, 2, 3]
+    assert jobs[0]["end_s"] == 370 + hud.JOB_AFTER_S
+    # A read wave first seen mid-countdown (the video starts there) stays
+    late = {**wave(2, 0, 60, timer=60.0), "wave_read": True}
+    assert hud.jobs([late])[0]["waves"][0]["wave"] == 2
+
+
+def test_jobs():
+    waves = [
+        wave(1, 30, 130), wave(2, 150, 250), wave(3, 270, 370),
+        wave(4, 420, 480, extra=True, timer=100.0),
+        wave(1, 600, 700), wave(2, 720, 760),  # wiped in wave 2
+        wave(2, 1000, 1100), wave(3, 1250, 1350),  # a wave 1 unseen; too far apart
+    ]  # fmt: skip
+    jobs = hud.jobs(waves, duration_s=1352)
+    assert [[w["wave"] for w in j["waves"]] for j in jobs] == [
+        [1, 2, 3, 4],
+        [1, 2],
+        [2],
+        [3],
+    ]
+    assert jobs[0]["start_s"] == 30 - hud.JOB_BEFORE_S
+    assert jobs[0]["end_s"] == 480 + hud.JOB_AFTER_S
+    assert jobs[0]["waves"][3]["extra"] and not jobs[0]["waves"][3]["to_zero"]
+    assert jobs[1]["waves"][0]["to_zero"] and not jobs[1]["waves"][1]["to_zero"]
+    assert jobs[-1]["end_s"] == 1352
+
+
+def test_sightings_grow_jobs(tmp_path):
+    track = tmp_path / "t.jsonl"
+    rows = []
+    for t in range(400):
+        seen = 20 <= t <= 240 or 300 <= t <= 330  # a job, then another's pre-wave
+        hud_ = {"wave": 1, "eggs": None, "timer_s": 50} if seen else None
+        rows.append(json.dumps({"t": float(t), "hud": hud_}))
+    rows[100] = json.dumps(
+        {"t": 100.0, "hud": {"wave": None, "eggs": None, "timer_s": 9}}
+    )
+    track.write_text("\n".join(rows))
+    seen = hud.sightings(track, 1.0)
+    assert seen == [[20.0, 99.0], [101.0, 240.0], [300.0, 330.0]]
+    # Wave 2 was lost to a wipe right after its pre-countdown: the job grows
+    # over its sightings (the pause and the start of wave 3), not into the
+    # next job, whose pre-wave sightings start it earlier
+    waves = [wave(1, 30, 130), wave(2, 150, 210), wave(1, 335, 400)]
+    jobs = hud.jobs(waves, duration_s=450, seen=seen)
+    assert (jobs[0]["start_s"], jobs[0]["end_s"]) == (15.0, 248.0)
+    assert jobs[1]["start_s"] == 295.0
+    # Without sightings, the waves alone
+    assert hud.jobs(waves, duration_s=450)[0]["end_s"] == 218.0
+
+
+def test_sample_points_and_codes():
+    points = pipeline.sample_points(4 * 3600)
+    assert len(points) == 12 and points[0] == 600 and points[-1] == 13800
+    assert len(pipeline.sample_points(400)) == pipeline.CHECK_MIN_POINTS
+    assert len(pipeline.sample_points(12 * 3600)) == pipeline.CHECK_MAX_POINTS
+    readings = [
+        reading(0, 81, 3), reading(1, 80, 3), reading(2, 79),  # point 0
+        reading(3, None), reading(4, None),  # point 1
+        reading(5, 9), reading(6, 9),  # point 3 (point 2 was not fetched)
+    ]  # fmt: skip
+    codes, waves = pipeline.point_codes(readings, [3, 2, -1, 2])
+    assert (codes, waves) == ("S.xh", [3])
+    result = pipeline.check_result(codes, [1, 2, 3, 4], 3 * 3600)
+    assert result["status"] == "kept" and result["salmon_points"] == 1
+    assert result["share"] == 0.333 and result["salmon_h"] == 1.0
+    assert pipeline.check_result("..h", [1, 2, 3], 3600)["status"] == "dropped"
+    assert pipeline.check_result("xx", [1, 2], 3600)["status"] == "failed"
+
+
+def test_orders():
+    def e(vid, kind="salmon", check=None, download=None, date="2025-01-01"):
+        out = {"id": vid, "date": date, "filter": {"status": "candidate", "kind": kind}}
+        if check:
+            out["check"] = check
+        if download:
+            out["download"] = download
+        return out
+
+    kept = {"status": "kept", "share": 0.9, "method": pipeline.CHECK_METHOD}
+    entries = [
+        e("old", check={**kept}, date="2024-01-01"),
+        e("new", check={**kept}, date="2026-01-01"),
+        e("less", check={**kept, "share": 0.5}, date="2026-06-01"),
+        e("done", check=kept, download={"status": "done"}),
+        e("tired", check=kept, download={"status": "failed", "attempts": 3}),
+        e("again", check={**kept, "share": 0.2}, download={"status": "downloading", "attempts": 1}),
+        e("retry", check={**kept, "share": 0.3}, download={"status": "failed", "attempts": 2}),
+        e("dropped", check={"status": "dropped", "method": pipeline.CHECK_METHOD}),
+    ]  # fmt: skip
+    order = [x["id"] for x in pipeline.download_order(entries)]
+    assert order == ["retry", "again", "new", "old", "less"]
+    unchecked = [
+        e("a", "ambiguous", date="2026-01-01"),
+        e("b"),
+        e("c", date="2026-02-01"),
+    ]
+    stale = e("d", check={"status": "kept", "method": 0})
+    order = [x["id"] for x in pipeline.check_order([*unchecked, stale, *entries])]
+    assert order == ["c", "b", "d", "a"]
+
+
+def test_manifest_and_segments(tmp_path):
+    corpus = Corpus(tmp_path / "corpus", tmp_path / "staging")
+    corpus.make_dirs()
+    corpus.update(new=[{"id": "a", "title": "one"}, {"id": "b", "title": "two"}])
+    corpus.update({"a": {"title": "uno"}}, new=[{"id": "b", "x": 1}, {"id": "c"}])
+    assert [(e["id"], e.get("title")) for e in corpus.entries()] == [
+        ("a", "uno"),
+        ("b", "two"),
+        ("c", None),
+    ]
+    job = {"start_s": 10.0, "end_s": 400.0, "waves": [{"wave": 1}]}
+    corpus.update(
+        {
+            "a": {
+                "download": {"status": "done", "file": "ch/a.mp4", "fps": 60.0},
+                "cut": {"jobs": [job, job], "salmon_s": 780.0},
+            },
+            "b": {"cut": {"jobs": [job]}},  # not in the corpus: no lines
+        }
+    )
+    assert corpus.write_segments() == 2
+    lines = [json.loads(line) for line in corpus.segments_path.read_text().splitlines()]
+    assert [(line["video"], line["job"], line["fps"]) for line in lines] == [
+        ("ch/a.mp4", 0, 60.0),
+        ("ch/a.mp4", 1, 60.0),
+    ]
+    assert pipeline.salmon_hours(corpus.by_id()["a"]) == 780 / 3600
+    source = tmp_path / "source.bin"
+    source.write_bytes(b"12345")
+    target = corpus.root / "ch" / "a.bin"
+    corpus.publish(source, target)
+    assert target.read_bytes() == b"12345"
+    assert not list(target.parent.glob(".*"))
+
+
+def test_channels_and_list_urls(tmp_path):
+    corpus = Corpus(tmp_path / "corpus", tmp_path / "staging")
+    corpus.make_dirs()
+    corpus.update(new=[{"id": "a", "source": "https://www.youtube.com/@A/streams"}])
+    # Without channels.toml: the sources listed before
+    assert list_urls(corpus, []) == ["https://www.youtube.com/@A/streams"]
+    corpus.channels_path.write_text(
+        '[[channel]]\nname = "A"\nurl = "https://www.youtube.com/@A"\n\n'
+        '[[channel]]\nname = "B"\nurl = "https://www.youtube.com/@B/videos"\n'
+        'state = "queued"\n'
+    )
+    assert [c["state"] for c in corpus.channels()] == ["active", "queued"]
+    assert list_urls(corpus, []) == ["https://www.youtube.com/@A"]
+    assert list_urls(corpus, ["B", "https://x"]) == [
+        "https://www.youtube.com/@B/videos",
+        "https://x",
+    ]
+    with pytest.raises(SystemExit):
+        list_urls(corpus, ["C"])
+
+
+def fake_ytdlp(tmp_path, body: str) -> str:
+    script = tmp_path / "yt-dlp"
+    script.write_text("#!/bin/sh\n" + body)
+    script.chmod(0o755)
+    return str(script)
+
+
+def test_download_output(tmp_path, monkeypatch):
+    # Progress and --print both on stdout, errors after a carriage return
+    ok = r"""printf '[download]  10.0%% of 1.00GiB at 5.00MiB/s ETA 03:00\n'
+printf '[download] Got error: 19378 bytes read, 10084871 more expected. Retrying (1/300)...\n'
+printf '{"filepath": "%s/v.mp4", "format_id": "298+140", "height": 720}\n' "$PWD"
+"""
+    monkeypatch.setattr(youtube, "YT_DLP", fake_ytdlp(tmp_path, ok))
+    lines = []
+    out = youtube.download("u", tmp_path, "v", report=lines.append, every_s=0)
+    assert out["format_id"] == "298+140" and out["height"] == 720
+    assert lines[0].startswith("[download]  10.0%") and "Got error" in lines[1]
+    fail = r"""printf 'ERROR: \r[download] Got error: 287505 bytes read. Giving up after 300 retries\n'
+exit 1
+"""
+    monkeypatch.setattr(youtube, "YT_DLP", fake_ytdlp(tmp_path, fail))
+    with pytest.raises(youtube.Transient, match="Giving up after 300 retries"):
+        youtube.download("u", tmp_path, "v", report=lines.append)
+    gone = "printf 'ERROR: [youtube] v: Private video. Sign in\\n'; exit 1\n"
+    monkeypatch.setattr(youtube, "YT_DLP", fake_ytdlp(tmp_path, gone))
+    with pytest.raises(youtube.Unavailable):
+        youtube.download("u", tmp_path, "v", report=lines.append)
+
+
+def test_partial_files_and_memory(tmp_path):
+    corpus = Corpus(tmp_path / "corpus", tmp_path / "staging")
+    corpus.make_dirs()
+    for name in ("x.f298.mp4.part", "x.f140.m4a", "y.mp4"):
+        (corpus.staging / name).write_bytes(b"1")
+    pipeline.remove_partial(corpus, "x")
+    assert sorted(p.name for p in corpus.staging.iterdir()) == ["y.mp4"]
+    assert pipeline.available_gb() > 0
+
+
+def test_rclone_remote():
+    mounts = (
+        "/dev/sda2 /home btrfs rw 0 0\n"
+        "dropbox:SalmonRun /home/u/Dropbox\\040Remote/SalmonRun fuse.rclone rw 0 0\n"
+    )
+    path = "/home/u/Dropbox Remote/SalmonRun/TopPlayers/ch/a.mp4"
+    assert rclone_remote(path, mounts) == "dropbox:SalmonRun/TopPlayers/ch/a.mp4"
+    assert (
+        rclone_remote("/home/u/Dropbox Remote/SalmonRun", mounts) == "dropbox:SalmonRun"
+    )
+    assert rclone_remote("/home/u/other", mounts) is None

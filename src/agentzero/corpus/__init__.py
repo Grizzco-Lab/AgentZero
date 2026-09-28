@@ -1,0 +1,54 @@
+"""The top-player video corpus: Salmon Run gameplay from strong players'
+YouTube streams, for the policy's training.
+
+``agentzero-corpus`` (:mod:`agentzero.corpus.cli`) lists channels, filters
+their videos by metadata (:mod:`~agentzero.corpus.rules`), checks the
+candidates by sampling a few 360p frames and reading the Salmon Run HUD
+(procon-rs's ``gameplay-vision hud``, :mod:`~agentzero.corpus.hud`),
+downloads the kept ones at 720p (:mod:`~agentzero.corpus.youtube`), finds
+their jobs with the HUD reader and writes the segment index
+(:mod:`~agentzero.corpus.pipeline`). The folders are
+:mod:`~agentzero.corpus.store`'s.
+
+**Manifest** (``manifest.jsonl``, one video per line): ``id``, ``url``,
+``title``, ``duration_s``, ``live_status``, ``date`` (``YYYY-MM-DD``;
+``date_approx`` until the video's own metadata is read), ``channel``,
+``channel_id``, ``folder`` (the channel's folder), ``source`` (the URL
+listed), ``listed``; after the check also ``description``, ``tags``,
+``availability``, ``source_height``, ``source_fps``. Per stage:
+
+- ``filter``: ``status`` (``candidate``, ``excluded``), ``kind``,
+  ``reason``, ``method``;
+- ``check``: ``status`` (``kept``, ``dropped``, ``failed``), ``points``
+  (one code per sample point: ``S`` a countdown, ``h`` a reading without
+  one, ``.`` nothing, ``x`` not fetched), ``times_s``, ``salmon_points``,
+  ``share`` and ``salmon_h`` (its estimate of the Salmon Run in the video),
+  ``waves``, ``format``, ``method``, ``at``;
+- ``download``: ``status`` (``downloading``, ``downloaded`` into the
+  staging folder, ``done`` in the corpus, ``failed``, ``disk``,
+  ``unavailable``), ``file`` (relative to the corpus folder), ``format``,
+  ``bytes``, ``duration_s``, ``width``, ``height``, ``fps``, ``vcodec``,
+  ``acodec``, ``at``;
+- ``cut``: ``jobs`` (as in the segment index), ``salmon_s`` (their total),
+  ``hud_samples``, ``samples``, ``every_s``, ``method``, ``at``;
+- ``unavailable``: why the video cannot be had (private, removed, members
+  only), which keeps it from being asked for again.
+
+**Segment index** (``segments.jsonl``, one Salmon Run job per line, rebuilt
+from the manifest):
+
+.. code-block:: json
+
+    {"video": "AzuJETMAN/Qfwhf5Swyzs.mp4", "id": "Qfwhf5Swyzs",
+     "channel": "Azu", "date": "2025-10-10", "job": 1,
+     "start_s": 288.0, "end_s": 656.0,
+     "waves": [{"wave": 1, "start_s": 302.5, "end_s": 402.5,
+                "extra": false, "to_zero": true}, ...],
+     "width": 1280, "height": 720, "fps": 60.0}
+
+``video`` is relative to the corpus folder; ``start_s`` and ``end_s`` are
+video times (the job from wave 1's pre-countdown to the failure or results
+screen, with a margin, :func:`agentzero.corpus.hud.jobs`); the files are
+not cut: decode ``[start_s, end_s)`` (torchcodec, or ``ffmpeg -ss start_s
+-to end_s -i video``).
+"""

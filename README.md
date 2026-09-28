@@ -445,6 +445,86 @@ Follow: `GET /health`, `POST /detect` (`{"video", "start", "count", "step",
 PNG). Training and evaluation run at `nice` 10 and refuse to start while a
 session is being recorded.
 
+## Top-player video corpus
+
+`agentzero-corpus` (`src/agentzero/corpus/`) collects Salmon Run gameplay
+from strong players' YouTube streams for the policy: it lists channels,
+filters their videos by metadata, checks the candidates by the HUD, downloads
+the kept ones and indexes their jobs. It needs `yt-dlp` (keep it recent),
+`ffmpeg` and procon-rs's HUD reader (`gameplay-vision`, as for
+`agentzero-refresh`); no cookies or account.
+
+```bash
+uv run agentzero-corpus list https://www.youtube.com/@AzuJETMAN   # /streams and /videos
+uv run agentzero-corpus filter [-v]      # metadata rules: candidate or excluded, why
+uv run agentzero-corpus check            # visual check of the candidates
+uv run agentzero-corpus download --target-hours 100
+uv run agentzero-corpus run --target-hours 100   # check and download at once
+uv run agentzero-corpus status           # counts and hours at each stage
+uv run agentzero-corpus list             # the active channels of channels.toml (new streams)
+uv run agentzero-corpus list Landy       # a queued channel, by its name there
+```
+
+The corpus lives in `/home/cjr/DropboxRemote/SalmonRun/TopPlayers`
+(`--corpus` or `AGENTZERO_CORPUS`): `channels.toml` (the channels, each
+`active` or `queued`: `list` without arguments lists the active ones, `list
+<name>` any one), `manifest.jsonl` (a line per video with what each step
+found), `segments.jsonl` (the index below) and a folder per channel with
+`<id>.mp4`, the HUD reader's `<id>.wave_starts.json` and
+`<id>.sightings.json`. Work
+happens in a local staging folder (`~/.cache/agentzero/corpus`, `--staging`
+or `AGENTZERO_CORPUS_STAGING`) that also keeps `corpus.log`: a video is
+downloaded and cut there, then copied into the corpus under a hidden name and
+renamed, so no half-written file syncs; on the rclone mount the next video
+is moved only once the one before has reached Dropbox, so the mount's cache
+on the local disk holds one video at a time.
+
+- **Filter** (`rules.py`): Salmon Run terms in the title (Japanese,
+  English, Chinese and romaji: the mode, Big Run, Eggstra Work, stage and
+  boss names, slang for grinding; `SALMON_TERMS`) make a candidate, even
+  next to battle terms (some channels tag every stream with Salmon Run);
+  battle terms alone (X Battle, Splatfest, the ranked modes), other games,
+  Splatoon 2, watch or review streams and videos under 3 minutes are
+  excluded; a Splatoon title without a mode, or no terms at all, stays a
+  candidate for the check.
+- **Check**: for each candidate a point every 20 minutes (6 to 16 points);
+  at each, one HLS segment of the 360p stream (about 5 s, a few hundred kB)
+  is read by the HUD reader at 1 fps. A point is Salmon Run when a wave's
+  countdown runs and the wave number or egg counter is read (the battle
+  modes' 100-to-0 counts have neither). Videos with a Salmon Run point are
+  kept; the share of such points estimates the time in waves.
+- **Download**: 720p H.264 with AAC in MP4 (`youtube.DOWNLOAD_FORMAT`). A
+  60 fps stream has no 720p at 30 fps on YouTube, so those are 720p60
+  (about 1.4 GB per hour); the IDM samples 30 fps by timestamps. Kept videos
+  go most Salmon Run first, newest first within, one at a time, at most
+  5 MB/s (`--limit-rate`), a pause of 1 to 3 minutes between videos, until
+  the Salmon Run hours reach `--target-hours`. The local disk keeps 100 GB
+  free (`--min-free-gb`), and no step starts while the host has less than
+  8 GB of memory available. YouTube cuts long downloads every few hundred
+  MB; yt-dlp continues each time (300 retries per file), a failed download
+  is resumed first next time and given up after three. Unavailable videos
+  (private, removed, members only) are remembered and not asked for again.
+- **Cut**: the HUD reader scans each downloaded video (`hud scan --every
+  1 --track`); a job is a run of waves with rising numbers at most 90 s
+  apart, grown over the HUD's sightings around them (the wave number or egg
+  counter read: a wave about to start, the pause between waves, a wave lost
+  to a wipe within seconds), so it runs from wave 1's pre-countdown to the
+  failure or results screen, plus 5 s before and 8 s after. The sightings
+  are kept as `<id>.sightings.json` next to the wave table, so `cut --redo`
+  recomputes the jobs without scanning again. Files are not cut; each job
+  is a line of `segments.jsonl`:
+
+```json
+{"video": "AzuJETMAN/RqqRtI53lJc.mp4", "id": "RqqRtI53lJc", "channel": "Azu", "date": "2025-04-10", "job": 0, "start_s": 14.0, "end_s": 382.0, "waves": [{"wave": 1, "start_s": 28.5, "end_s": 128.5, "extra": false, "to_zero": true}, ...], "width": 1280, "height": 720, "fps": 30.0}
+```
+
+`video` is relative to the corpus folder; decode `[start_s, end_s)` of it
+(`to_zero`: the wave's countdown was followed to 0, not lost to a wipe or a
+cut). Every step is resumable and stops cleanly: `check`, `download` and
+`run` write their process id into `check.lock` / `download.lock` in the
+staging folder, `kill <pid>` stops them (a partial download continues next
+time) and running the command again carries on.
+
 ## Data
 
 Sessions are recorded with
