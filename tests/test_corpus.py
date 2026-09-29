@@ -7,7 +7,16 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from agentzero.corpus import dives, eggs, hud, pipeline, rules, transcode, youtube
+from agentzero.corpus import (
+    dives,
+    eggs,
+    hud,
+    pipeline,
+    rules,
+    teams,
+    transcode,
+    youtube,
+)
 from agentzero.corpus.cli import borderline, list_urls
 from agentzero.corpus.store import Corpus, rclone_remote, read_segments
 
@@ -719,3 +728,53 @@ def test_egg_timeline(tmp_path):
     assert path == tmp_path / "AzuJETMAN" / "eggs" / "v" / "job-03.jsonl"
     eggs.write_job(path, rows)
     assert eggs.read_eggs(path) == rows
+
+
+def plates_map(names, rng):
+    """A stroke map (as :func:`teams.stroke_map` gives) with these four name
+    patterns on the plates' name line, and a little noise."""
+    strokes = rng.random((55, 640)).astype(np.float32) * 0.1
+    y0 = (teams.NAME_ROWS[0] - teams.ROWS[0]) // 2
+    for i, name in enumerate(names):
+        x0 = (teams.EDGES[i] + teams.NAME_X[0]) // 2
+        strokes[y0 : y0 + name.shape[0], x0 : x0 + name.shape[1]] += name
+    return strokes
+
+
+def test_plate_matching():
+    rng = np.random.default_rng(0)
+    a, b = rng.random((21, 83)), rng.random((21, 83))
+    area = rng.random((47, 93)) * 0.1
+    area[20:41, 4:87] += a  # shifted down and sideways
+    assert teams.plate_ncc(a, area) > 0.95
+    assert teams.plate_ncc(b, area) < 0.5
+
+
+def test_team_labels():
+    rng = np.random.default_rng(1)
+    own, *others = [rng.random((21, 83)) for _ in range(16)]
+    team = [own, *others[:3]]
+
+    def job(n, wave=1, start=None):
+        s = 500.0 * n if start is None else start
+        return {"job": n, "start_s": s, "end_s": s + 400, "waves": [{"wave": wave}]}
+
+    jobs = [job(n) for n in range(8)] + [job(8, wave=3, start=3830.0)]
+    strokes = {}
+    # Jobs 0-3: the same four (the recorder's plate moving between slots is
+    # allowed); jobs 4-6: random teammates each time; job 7: no intro frame
+    for n in range(4):
+        strokes[n] = plates_map([team[(k + n) % 4] for k in range(4)], rng)
+    for n, trio in zip((4, 5, 6), (others[3:6], others[6:9], others[9:12])):
+        strokes[n] = plates_map([own, *trio], rng)
+    labels = teams.label_jobs(jobs, strokes)
+    assert [labels[str(n)]["team"] for n in range(4)] == ["fixed"] * 4
+    assert {labels[str(n)]["jobs"] for n in range(4)} == {4}
+    assert [labels[str(n)]["team"] for n in (4, 5, 6)] == ["random"] * 3
+    assert labels["7"] == {"team": "unknown", "id": None, "jobs": None}
+    # A job's second half (Eggstra Work's wave 5) takes the label before it
+    jobs[8]["start_s"] = jobs[7]["end_s"] + 30
+    assert teams.label_jobs(jobs, strokes)["8"]["team"] == "unknown"
+    jobs[7], jobs[8]["start_s"] = job(7, start=3000.0), 3430.0
+    strokes[7] = plates_map([own, *others[12:15]], rng)
+    assert teams.label_jobs(jobs, strokes)["8"]["team"] == "random"

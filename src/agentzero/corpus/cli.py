@@ -22,7 +22,11 @@
 - ``eggs``: the team's golden eggs and the players standing through each
   job, ten times a second (:mod:`agentzero.corpus.eggs`), into
   ``<channel>/eggs/<video id>/job-NN.jsonl``; jobs read before are skipped
-  unless ``--redo``, dives unless ``--dives``.
+  unless ``--redo``, dives unless ``--dives``;
+- ``teams``: whether each job is played with a fixed team or random
+  teammates, from the name plates of its intro (:mod:`agentzero.corpus.teams`),
+  into ``<channel>/<video id>.teams.json``; videos done are skipped unless
+  ``--redo``.
 
 ``check``, ``download``, ``cut`` and ``run`` hold a lock in the staging
 folder (``check.lock``, ``download.lock``) that names their process id:
@@ -41,7 +45,7 @@ from collections import Counter
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from agentzero.corpus import dives, eggs, hud, pipeline, rules, youtube
+from agentzero.corpus import dives, eggs, hud, pipeline, rules, teams, youtube
 from agentzero.corpus.store import (
     DEFAULT_ROOT,
     DEFAULT_STAGING,
@@ -370,6 +374,33 @@ def eggs_command(corpus: Corpus, args) -> None:
         print(f"{failed} job(s) failed")
 
 
+def teams_command(corpus: Corpus, args) -> None:
+    by_video: dict[str, list[dict]] = {}
+    for job in read_segments(corpus.segments_path, dives=True):
+        by_video.setdefault(job["id"], []).append(job)
+    todo = [
+        jobs
+        for vid, jobs in by_video.items()
+        if (not args.ids or vid in args.ids)
+        and (args.redo or not teams.teams_path(corpus.root, jobs[0]["video"]).exists())
+    ]
+    print(f"{len(todo)} of {len(by_video)} videos to label", flush=True)
+    for n, jobs in enumerate(todo, 1):
+        started = time.monotonic()
+        try:
+            labels = teams.label_video(corpus.root, jobs)
+        except (OSError, subprocess.CalledProcessError) as e:
+            print(f"[{n}/{len(todo)}] {jobs[0]['id']}: failed: {e}")
+            continue
+        kinds = Counter(label["team"] for label in labels.values())
+        print(
+            f"[{n}/{len(todo)}] {jobs[0]['id']} ({jobs[0]['channel']}): "
+            + ", ".join(f"{kind} {count}" for kind, count in kinds.most_common())
+            + f" ({time.monotonic() - started:.0f} s)",
+            flush=True,
+        )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         prog="agentzero-corpus", description=__doc__.split("\n")[0]
@@ -469,6 +500,12 @@ def main() -> None:
         "--every", type=float, default=eggs.EVERY_S, help="seconds between samples"
     )
     egging.add_argument("--clips", type=Path, help="keep the HUD clips here")
+
+    teaming = commands.add_parser(
+        "teams", help="fixed team or random teammates per job"
+    )
+    teaming.add_argument("--ids", nargs="+", help="only these videos")
+    teaming.add_argument("--redo", action="store_true", help="label videos again")
     args = parser.parse_args()  # fmt: skip
 
     corpus = Corpus(args.corpus, args.staging)
@@ -483,6 +520,8 @@ def main() -> None:
         return dives_command(corpus, args)
     if args.command == "eggs":
         return eggs_command(corpus, args)
+    if args.command == "teams":
+        return teams_command(corpus, args)
 
     stop = pipeline.Stop()
     stop.install()
