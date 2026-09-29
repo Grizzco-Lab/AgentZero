@@ -196,7 +196,11 @@ def main() -> None:
 
     segments = []
     for path in find_sessions(args.root):
-        for segment in load_session(path).segments:
+        session = load_session(path)
+        # The policy's own recorded runs are not the player's game
+        if session.info.get("bot"):
+            continue
+        for segment in session.segments:
             segments.append((path.name, segment.video.name, decodable_frames(segment)))
     if args.mode == "time":
         split = time_split(

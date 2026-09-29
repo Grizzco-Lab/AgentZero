@@ -60,7 +60,7 @@ from torch.utils.data import DataLoader, RandomSampler, Subset
 
 from agentzero.data.controller import BUTTON_NAMES
 from agentzero.data.dataset import exit_with
-from agentzero.data.session import find_sessions, load_session, practice_sessions
+from agentzero.data.session import find_sessions, load_session, skipped_sessions
 from agentzero.idm.actions import decode, targets
 from agentzero.idm.augment import augment
 from agentzero.idm.evaluate import evaluate
@@ -291,8 +291,8 @@ def main() -> None:
     (args.out / "args.json").write_text(json.dumps(vars(args), indent=2, default=str))
 
     # Job sessions only: practice sessions train the IDM, not the policy
-    practice = practice_sessions()
-    names = sorted({r.session for p in ("train", "val") for r in splits[p]} - practice)
+    left_out = skipped_sessions()
+    names = sorted({r.session for p in ("train", "val") for r in splits[p]} - left_out)
     sessions = [load_session(root / name) for name in names]
     train_tracks = session_tracks(sessions, splits["train"])
     val_tracks = session_tracks(sessions, splits["val"])

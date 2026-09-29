@@ -54,7 +54,7 @@ from torch.utils.data import DataLoader, Dataset, RandomSampler
 
 from agentzero.corpus.store import read_segments
 from agentzero.data.controller import BUTTON_NAMES
-from agentzero.data.session import find_sessions, load_session, practice_sessions
+from agentzero.data.session import find_sessions, load_session, skipped_sessions
 from agentzero.idm.actions import targets
 from agentzero.idm.model import COMPONENT_WEIGHT, button_pos_weight, idm_loss
 from agentzero.idm.split import read_splits
@@ -325,8 +325,8 @@ def main() -> None:
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "args.json").write_text(json.dumps(vars(args), indent=2, default=str))
 
-    practice = practice_sessions()
-    names = sorted({r.session for p in ("train", "val") for r in splits[p]} - practice)
+    left_out = skipped_sessions()
+    names = sorted({r.session for p in ("train", "val") for r in splits[p]} - left_out)
     sessions = [load_session(root / name) for name in names]
     own_train = session_token_tracks(sessions, splits["train"], args.cache / "sessions")
     val_tracks = session_token_tracks(sessions, splits["val"], args.cache / "sessions")

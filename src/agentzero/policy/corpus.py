@@ -56,7 +56,7 @@ from torchcodec.decoders import VideoDecoder
 from agentzero.corpus.store import read_segments
 from agentzero.data.dataset import decodable_frames, open_video, open_video_file
 from agentzero.data.labels import write_labels
-from agentzero.data.session import find_sessions, load_session, practice_sessions
+from agentzero.data.session import find_sessions, load_session, skipped_sessions
 from agentzero.idm.actions import prediction_labels
 from agentzero.idm.model import IDM, STEM_TIME
 from agentzero.idm.predict import FPS, edge_positions, predict_frames, sample_times
@@ -341,7 +341,7 @@ def session_tokens(args: argparse.Namespace, model: IDM) -> None:
     root = Path(splits["root"])
     names = sorted(
         {r.session for part in ("train", "val") for r in splits[part]}
-        - practice_sessions()
+        - skipped_sessions()
     )
     cache_root = args.cache / args.checkpoint.resolve().parent.name / "sessions"
     paths = {p.name: p for p in find_sessions(root)}

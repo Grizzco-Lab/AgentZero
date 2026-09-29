@@ -36,7 +36,7 @@ from torchcodec.decoders import VideoDecoder
 
 from agentzero.data.controllable import controllable_mask, read_controllable
 from agentzero.data.dataset import HEIGHT, WIDTH, decodable_frames, open_video_file
-from agentzero.data.session import Session, practice_sessions, read_sessions
+from agentzero.data.session import Session, read_sessions, skipped_sessions
 from agentzero.idm.actions import gyro_bias
 from agentzero.idm.split import FrameRange
 from agentzero.idm.turn import turn_coef
@@ -87,12 +87,13 @@ def session_tracks(
             left out. None uses every segment whole.
         include_practice: keep practice-area sessions (not for a policy).
     """
-    practice = set() if include_practice else practice_sessions()
     controllable = read_controllable()
     entries = read_sessions()
+    # The bot's own runs never; practice sessions unless asked
+    left_out = skipped_sessions(entries, include_practice)
     tracks = []
     for session in sessions:
-        if session.name in practice:
+        if session.name in left_out:
             continue
         coef = turn_coef(session.name, entries)
         for segment in session.segments:

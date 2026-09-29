@@ -77,6 +77,13 @@ repository root; override with ``AGENTZERO_SESSIONS``)::
   (:func:`practice_sessions`). Set by hand, or by ``agentzero-refresh``
   from the HUD (then with ``practice_source: "hud"`` and the waves it found
   under ``hud``); absent means false.
+- ``bot``: a run of AgentZero's policy recorded by the procon-rs studio
+  (``bot`` in its ``session.json``: what the policy wanted is in its
+  ``agentzero.jsonl``, what reached the Switch in ``controller.bin``, mixed
+  with the player's corrections). Not the player's game: ``agentzero-refresh``
+  tags it and leaves it out of every step, and neither the IDM nor the
+  policy trains on it (:func:`bot_sessions`, :func:`skipped_sessions`).
+  Absent means false.
 - ``turn``: the session's camera turn fit, written by
   :mod:`agentzero.idm.turn`.
 - ``game_settings`` (a copy of the session's) and ``refreshed`` (when
@@ -133,6 +140,25 @@ def practice_sessions(entries: dict[str, dict] | None = None) -> set[str]:
     """Names of the sessions tagged ``practice`` in ``sessions.json``."""
     entries = read_sessions() if entries is None else entries
     return {name for name, entry in entries.items() if entry.get("practice")}
+
+
+def bot_sessions(entries: dict[str, dict] | None = None) -> set[str]:
+    """Names of the sessions tagged ``bot`` in ``sessions.json``: the
+    policy's own recorded runs."""
+    entries = read_sessions() if entries is None else entries
+    return {name for name, entry in entries.items() if entry.get("bot")}
+
+
+def skipped_sessions(
+    entries: dict[str, dict] | None = None, include_practice: bool = False
+) -> set[str]:
+    """Names of the sessions a policy leaves out: the bot's own runs,
+    always, and the practice sessions unless ``include_practice``."""
+    entries = read_sessions() if entries is None else entries
+    skipped = bot_sessions(entries)
+    if not include_practice:
+        skipped |= practice_sessions(entries)
+    return skipped
 
 
 def read_calibration() -> dict[str, dict]:

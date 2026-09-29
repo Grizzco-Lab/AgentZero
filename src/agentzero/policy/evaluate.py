@@ -63,7 +63,7 @@ import torch
 
 from agentzero.data.controller import BUTTON_NAMES
 from agentzero.data.dataset import open_video_file
-from agentzero.data.session import load_session, practice_sessions
+from agentzero.data.session import load_session, skipped_sessions
 from agentzero.idm.actions import decode_probabilities, probabilities
 from agentzero.idm.evaluate import evaluate
 from agentzero.idm.predict import FrameBuffer, ReadAhead
@@ -342,12 +342,12 @@ def main() -> None:
     model = load_policy(args.checkpoint, device)
     splits = read_splits(args.splits)
     root = args.root or Path(splits["root"])
-    practice = practice_sessions()
-    trained = sorted({r.session for r in splits["train"]} - practice)
+    left_out = skipped_sessions()
+    trained = sorted({r.session for r in splits["train"]} - left_out)
     prior = action_prior(
         session_tracks([load_session(root / name) for name in trained], splits["train"])
     )
-    names = sorted({r.session for r in splits[args.part]} - practice)
+    names = sorted({r.session for r in splits[args.part]} - left_out)
     sessions = [load_session(root / name) for name in names]
     tracks = session_tracks(sessions, splits[args.part])
     lead = model.config.lead

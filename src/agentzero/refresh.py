@@ -33,6 +33,9 @@ and ``--dry-run`` prints what a run would do without touching a file.
    aiming samples are cached under ``.cache/turn/`` so old sessions are not
    decoded again. A session that has been through every step gets
    ``refreshed`` (the date), which is what "new" means on the next run.
+   A session the studio recorded of AgentZero's own play (``bot`` in its
+   ``session.json``) only gets ``bot: true`` here and is left out of every
+   step: not the player's game, never trained on.
 4. **Splits** (``splits.json``). With at least :data:`SESSION_MODE_JOBS`
    job sessions, whole sessions are held out: about :data:`HOLDOUT_SHARE`
    of the job sessions validate (practice sessions always train, they are
@@ -231,6 +234,13 @@ def is_recording(path: Path) -> bool:
     """Whether the studio is still recording the session (no stop time)."""
     info = json.loads((path / "session.json").read_text())
     return info.get("stopped_at_unix_ms") is None
+
+
+def is_bot_run(path: Path) -> bool:
+    """Whether the session recorded AgentZero's own play (the studio's
+    ``bot`` record in ``session.json``)."""
+    info = json.loads((path / "session.json").read_text())
+    return bool(info.get("bot"))
 
 
 def segment_files(path: Path) -> list[str]:
@@ -1066,12 +1076,18 @@ def main() -> None:
 
     paths = find_sessions(args.root)
     recording = [p for p in paths if is_recording(p)]
-    paths = [p for p in paths if p not in recording]
+    bots = [p for p in paths if p not in recording and is_bot_run(p)]
+    paths = [p for p in paths if p not in recording and p not in bots]
     entries = read_sessions()
     new = [p.name for p in paths if "refreshed" not in entries.get(p.name, {})]
     log(f"{len(paths)} sessions, {len(new)} new: {' '.join(new) or 'none'}")
     for path in recording:
         log(f"  {path.name} is still recording: left alone")
+    for path in bots:
+        log(f"  {path.name} is a run of the policy: tagged bot, left out")
+        entries.setdefault(path.name, {})["bot"] = True
+    if bots and not args.dry_run:
+        write_json(SESSIONS_FILE, entries)
     if not paths:
         raise SystemExit("no finished sessions")
 
