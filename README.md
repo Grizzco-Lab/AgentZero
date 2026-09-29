@@ -710,6 +710,95 @@ asking for more pixels than a recording has is an error, never an upscale.
 `ClipDataset(..., with_audio=True)` adds each clip's sound, and
 `agentzero.data.dataset.load_audio` decodes a segment's sound track.
 
+## Experiment queue
+
+What runs on the GPU (and any long CPU job), what waits and why, and what came
+out, live in the procon-rs studio's **Pipeline** app
+(`http://<studio host>:8090/pipeline`). The schedule is never in code: it is
+one JSON file, `runs/queue.json` in the main checkout (every worktree's `runs`
+is that folder; `AGENTZERO_QUEUE` or `--file` names another), kept with
+`agentzero-queue`. The user reorders the waiting entries in the Pipeline by
+dragging them, which writes their `priority`, so the order is the user's:
+**run the queued entry with the highest priority next** (`next`), never an
+order of your own.
+
+Every agent that runs experiments here:
+
+1. queues what it plans before it runs, with the question it answers
+   (`add`); the steps of one experiment share a `group`;
+2. takes the next entry with `next` (`--owner`, `--device` to take only its
+   own), and marks it `start` with the process group it runs in (a job
+   started with `setsid` leads its own group) as it starts;
+3. marks it `done` or `fail` with a one-line result, numbers included, and the
+   next step, as soon as it ends; `note` for remarks on the way.
+
+```bash
+agentzero-queue add d-f8-no --title "Rotary 8 s, scene off: stage 3 on your jobs" \
+    --why "How much of all of Azu carries over to your own jobs?" \
+    --group D --owner "day agent" --device gpu \
+    --run-dir runs/policy/f8-no --log logs/f8-no.log \
+    --match "runs/policy/f8-no --init"
+agentzero-queue next --owner "day agent" --device gpu    # prints d-f8-no
+setsid uv run agentzero-policy-tokens ... --out runs/policy/f8-no > logs/f8-no.log 2>&1 &
+agentzero-queue start d-f8-no --pgid $!                 # setsid: its pid leads its group
+agentzero-queue done d-f8-no --result "val loss 4.46 at step 200 (v1c 4.52)" \
+    --next "the scene on (d-f8-yes)"
+agentzero-queue list                                     # what runs, waits, came out
+agentzero-queue move a-v5b --first                       # or --last, --before/--after ID
+```
+
+The file (`src/agentzero/queue.py` documents every field):
+
+```json
+{
+  "version": 1,
+  "updated": "2026-09-29T13:20:00-07:00",
+  "entries": [
+    {
+      "id": "d-f8-no",
+      "title": "Rotary 8 s, scene off, seed 0: stage 3 on your jobs",
+      "why": "How much of all of Azu carries over to your own jobs?",
+      "status": "running",
+      "priority": 3,
+      "group": "D",
+      "owner": "day agent",
+      "device": "gpu",
+      "pgid": 884470,
+      "match": "runs/policy/f8-no --init",
+      "run_dir": "/home/cjr/Developing/AgentZero/runs/policy/f8-no",
+      "log": "/home/cjr/.cache/claude-scratch/day-agent/logs/f8-no.log",
+      "queued": "2026-09-29T10:48:00-07:00",
+      "started": "2026-09-29T13:52:56-07:00",
+      "eta": "2026-09-29T14:10:00-07:00",
+      "result_summary": "one line: what came out, with its numbers",
+      "next_step": "what to do about it",
+      "notes": [{"at": "2026-09-29T13:55:00-07:00", "text": "..."}]
+    }
+  ]
+}
+```
+
+- `status`: `queued`, `running`, `done`, `failed` or `paused` (waiting, but
+  `next` skips it). Waiting entries run highest `priority` first, ties in file
+  order (none counts as 0); `add` puts a new entry last (`--first` ahead of the
+  rest), and reordering numbers them from their count down to 1.
+- `pgid`, `pid` or `match` (a piece of the command line, for a job whose pid
+  is not known when it is queued) let the studio find its processes: their
+  CPU, RSS and GPU memory, and that it runs even while the file still says
+  `queued`.
+- `run_dir` holds `metrics.jsonl` (rows with `step` and `split`; `train` rows
+  with `loss_total`, `lr` and `s_per_step`, `val*` rows with their scores) and
+  `args.json` (`steps`): the progress, ETA and loss curves come from there.
+  Without one, the last `N/M` in the `log` is the progress.
+- Times are RFC 3339 with the offset; `eta` is a guess for what the run folder
+  cannot tell. Relative paths start at the file's folder; the helper writes
+  absolute ones.
+
+Every write, the helper's and the studio's, holds `runs/queue.json.lock`
+(`flock`) and replaces the file atomically, fields in the order above; fields
+the helper does not know are kept, and a file that does not parse is never
+overwritten.
+
 ## Development
 
 ```bash
