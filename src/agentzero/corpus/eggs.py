@@ -32,8 +32,10 @@ random frames the 109 whose counter a person can read show the cleaned
 count in 106, one egg off in 3 (where a rise falls in a gap). The reader
 alone reads 97.9% of the samples before the quota is met, 99.7% of them
 right, and 78.4% after it, 87.0% right. The icons gave the players
-standing in 147 of 148 frames checked (40 of them with players down; the
-other one not read).
+standing in 140 of 148 frames checked (40 of them with players down) and
+none wrong; the other 8 fell where the reader saw no HUD, where they are
+not trusted (a dark scene reads as four down). They are read in 90% of
+the samples inside countdowns.
 
 **Output** (:func:`write_job`): ``<channel folder>/eggs/<video id>/job-NN.jsonl``
 (``NN`` the job's number in the segment index), one line per sample:
@@ -353,9 +355,15 @@ def wave_windows(job: dict) -> list[tuple[float, float]]:
 
 
 def alive_counts(samples: list[dict], half: int = 2) -> list[int | None]:
-    """Players standing at each sample whose four icons were all read: the
-    median of the counts read within ``half`` samples of it."""
-    raw = [None if None in s["icons"] else sum(s["icons"]) for s in samples]
+    """Players standing at each sample whose four icons were all read while
+    the reader saw the HUD (a dark scene without it would read as four
+    down): the median of the counts read within ``half`` samples of it."""
+    raw = [
+        None
+        if None in s["icons"] or (s["timer"], s["wave"], s["eggs"]) == (None,) * 3
+        else sum(s["icons"])
+        for s in samples
+    ]
     out = []
     for i, v in enumerate(raw):
         near = [u for u in raw[max(0, i - half) : i + half + 1] if u is not None]

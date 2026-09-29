@@ -695,16 +695,19 @@ def test_egg_timeline(tmp_path):
                 "t": t,
                 "eggs": [count, 20] if 3 <= t <= 29 else None,
                 "icons": [1, 1, 0 if 20 <= t < 22 else 1, 1],
+                "timer": 100 if 3 <= t <= 57 else None,
+                "wave": None,
             }
         )
     rows = eggs.timeline(job, samples)
     assert eggs.wave_windows(job) == [(2.0, 30.0), (34.0, 60.0)]
+    # No HUD before 3 s: the icons are not trusted there
     assert rows[10] == {
         "t": 1.0,
         "wave": None,
         "delivered": None,
         "quota": None,
-        "alive": 4,
+        "alive": None,
     }
     assert rows[100] == {"t": 10.0, "wave": 1, "delivered": 0, "quota": 20, "alive": 4}
     assert rows[210]["alive"] == 3 and rows[210]["delivered"] == 6
