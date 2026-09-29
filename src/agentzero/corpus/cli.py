@@ -35,7 +35,6 @@ folder (``check.lock``, ``download.lock``) that names their process id:
 
 import argparse
 import fcntl
-import json
 import os
 import subprocess
 import textwrap
@@ -346,11 +345,7 @@ def eggs_command(corpus: Corpus, args) -> None:
     failed = 0
     for n, job in enumerate(todo, 1):
         started = time.monotonic()
-        table = corpus.root / Path(job["video"]).with_suffix(".wave_starts.json")
-        region = (
-            json.loads(table.read_text()).get("region") if table.is_file() else None
-        )
-        region = region or {"x": 0, "y": 0, "w": job["width"], "h": job["height"]}
+        region = hud.picture(corpus.root, job)
         try:
             samples = eggs.read_job(
                 job, corpus.root / job["video"], region, args.every,

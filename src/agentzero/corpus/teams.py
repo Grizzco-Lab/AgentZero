@@ -38,6 +38,7 @@ import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 from scipy.ndimage import gaussian_filter
 
+from agentzero.corpus import hud
 from agentzero.corpus.store import write_atomic
 
 METHOD = 1
@@ -233,9 +234,7 @@ def label_video(root: Path, jobs: list[dict]) -> dict:
     """Label the jobs of one video (lines of the segment index) and write
     its ``teams.json``; returns the labels by job number."""
     video = jobs[0]["video"]
-    table = Path(root) / Path(video).with_suffix(".wave_starts.json")
-    region = json.loads(table.read_text()).get("region") if table.is_file() else None
-    region = region or {"x": 0, "y": 0, "w": jobs[0]["width"], "h": jobs[0]["height"]}
+    region = hud.picture(root, jobs[0])
     strokes = {}
     for job in jobs:
         s = plates_frame(Path(root) / video, region, job)

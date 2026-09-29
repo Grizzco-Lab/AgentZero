@@ -114,6 +114,15 @@ def scan(
     return json.loads(Path(out).read_text())
 
 
+def picture(root: Path, job: dict) -> dict:
+    """The game picture of a job's video (``x``, ``y``, ``w``, ``h``): the
+    region of its wave table next to it in the corpus folder ``root``, else
+    the whole frame."""
+    table = Path(root) / Path(job["video"]).with_suffix(".wave_starts.json")
+    region = json.loads(table.read_text()).get("region") if table.is_file() else None
+    return region or {"x": 0, "y": 0, "w": job["width"], "h": job["height"]}
+
+
 def track_readings(track: Path) -> list[dict]:
     """A scan's track (``--track``: JSON lines, gzipped when the name ends
     in ``.gz``) as readings: ``t``, ``timer``, ``wave`` and ``eggs``
