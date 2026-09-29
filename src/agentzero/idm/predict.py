@@ -24,7 +24,7 @@ stderr for a UI to follow.
 Usage::
 
     uv run agentzero-predict <session_dir> --checkpoint runs/NAME/best.pt
-        [--segment video-01.mkv] [-o FILE.pred.jsonl]
+        [--segment video-01.mkv] [-o FILE.pred.jsonl] [--aim mean|mode|sample]
     uv run agentzero-predict --video FILE [--start-s S] [--end-s E]
         --checkpoint runs/NAME/best.pt [-o FILE.pred.jsonl]
 
@@ -49,6 +49,7 @@ from agentzero.data.dataset import decodable_frames, open_video, open_video_file
 from agentzero.data.labels import write_labels
 from agentzero.data.session import load_session
 from agentzero.idm.actions import (
+    AIMS,
     decode_probabilities,
     prediction_labels,
     probabilities,
@@ -331,6 +332,7 @@ def predict_frames(
     progress: Callable[[int, int], None] | None = None,
     reuse: bool = True,
     tokens: dict | None = None,
+    aim: str = "mean",
 ) -> dict[str, np.ndarray]:
     """Predict every frame of a video with sliding windows.
 
@@ -356,6 +358,9 @@ def predict_frames(
         reuse: share each frame's token between the windows (see above).
         tokens: filled with the frames' own tokens when they are shared
             (``keep`` of :func:`shared_token_outputs`), left empty otherwise.
+        aim: how the gyro and turn bins are read
+            (:data:`~agentzero.idm.actions.AIMS`; draws seeded, so a video's
+            labels repeat).
 
     Returns:
         :func:`~agentzero.idm.actions.decode`'s arrays, one row per frame.
@@ -391,6 +396,8 @@ def predict_frames(
         model.button_thresholds.cpu().numpy(),
         model.gyro_bias.cpu().numpy(),
         model.config.roll,
+        aim,
+        np.random.default_rng(0),
     )
 
 
@@ -422,6 +429,12 @@ def main() -> None:
     )
     parser.add_argument("--stride", type=int, help="default half a window")
     parser.add_argument("--batch", type=int, default=BATCH)
+    parser.add_argument(
+        "--aim",
+        choices=AIMS,
+        default="mean",
+        help="read the gyro and turn bins by their mean, most likely bin or a draw",
+    )
     parser.add_argument(
         "--no-reuse",
         action="store_true",
@@ -486,6 +499,7 @@ def main() -> None:
         args.batch,
         report_progress,
         reuse=not args.no_reuse,
+        aim=args.aim,
     )
     run = args.checkpoint.resolve().parent.name
     output = args.output or Path("out") / run / f"{name}.pred.jsonl"
