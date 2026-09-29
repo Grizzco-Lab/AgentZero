@@ -729,6 +729,23 @@
               presses (AUC 0.9). Section 11.
             </li>
             <li>
+              <b>AWR groundwork (2026-09-29, measured):</b> the team's golden
+              eggs can be the reward. <code>agentzero-corpus eggs</code> reads
+              the HUD's counter ten times a second and cleans it per wave (the
+              count only rises, the quota only falls): on 32 of Azu's jobs all
+              92 wave totals match the results screens, and 106 of 109 readable
+              random frames show the exact count (3 one egg off). The reader
+              alone is reliable until the quota is met (97.9% read, 99.7% of
+              them right), less after it (the counter's celebration: 78%, 87%).
+              The team's icons tell who is standing (140 of 148 frames right,
+              none wrong). The intro's name plates tell a fixed team from random
+              teammates (<code>agentzero-corpus teams</code>): Azu plays 700 of
+              his non-dive jobs with a fixed team (55.6 h in waves), 84 with
+              random teammates (7.0 h, three streams); random-team footage for V
+              is about 96 h of Splatoon 3 in waves, most of it your own past
+              recordings. Section 12.
+            </li>
+            <li>
               <b>For you to decide:</b> which of v1 and v0.1 to test first, and
               whether presses up to 1.5× as often as yours are acceptable or the
               latch should hold them nearer 1× (<code>PRESS_BAND</code>);
@@ -740,7 +757,7 @@
               over (practice area? private job? battle test range?); whether the
               practice plan works and what to record first; the policy's input
               resolution; the first thing the bot should learn; whether the bot
-              may use the GPU while the studio records. See section 14.
+              may use the GPU while the studio records. See section 15.
             </li>
           </ul>
         </div>
@@ -888,6 +905,26 @@
               0.9）。见第 11 节。
             </li>
             <li>
+              <b>AWR 准备工作（2026-09-29，实测）：</b
+              >团队交付的金鲑鱼卵可以作为奖励。<code
+                >agentzero-corpus eggs</code
+              >
+              每秒读取 10 次 HUD
+              上的金蛋计数，并按波次清洗（交付数只增不减，定额只减不增）：Azu 的
+              32 局里，92
+              个波次的最终数与结算画面全部一致；随机抽取、肉眼能看清的 109 帧中
+              106 帧完全正确（3
+              帧差一个蛋）。读取器本身在达成定额之前很可靠（读出 97.9%，其中
+              99.7% 正确），达成之后计数器会闪光庆祝，只读出 78%、其中 87%
+              正确。四个队友图标能看出谁还站着（148 帧中 140
+              帧正确，没有读错的）。每局开场的名牌可以区分固定队和野良（<code
+                >agentzero-corpus teams</code
+              >）：Azu 的非跳水局里 700 局是固定队（波次内 55.6 小时），84
+              局是野良（7.0 小时，三场直播）；可供价值函数 V 学习的野良录像约有
+              96 小时（斯普拉遁 3、波次内），大部分是你自己过去的录像。见第 12
+              节。
+            </li>
+            <li>
               <b>需要你决定：</b>先测试 v1 还是 v0.1；每分钟按下次数最多是你的
               1.5 倍是否可以接受，还是让锁存更接近 1
               倍（<code>PRESS_BAND</code>）；v2
@@ -896,7 +933,7 @@
               冻结的帧编码器要不要也微调（<code>--init-policy</code>，约一小时）；更多顶级玩家的直播（还有
               12
               个频道在排队）；大招能在哪里反复使用（练习场？私人打工？对战试射场？）；练习录制计划是否可行、先录哪些；策略的输入分辨率；bot
-              第一件要学会的事；bot 运行时能否和录制同时使用 GPU。详见第 14 节。
+              第一件要学会的事；bot 运行时能否和录制同时使用 GPU。详见第 15 节。
             </li>
           </ul>
         </div>
@@ -1473,7 +1510,7 @@
               to 64 in five jobs). Whether those are cheering or part of the
               play decides whether the policy should learn them; until then an
               online test could leave the d-pad and the special out of what it
-              sends (a question in section 14).
+              sends (a question in section 15).
             </p>
           </article>
         </div>
@@ -1743,7 +1780,7 @@
                 <td>
                   at least 10 activations (R-stick click), each used as in a job
                   to its end: aim and throw, ride, fly, slam; where they can be
-                  used repeatedly is a question for you (section 14)
+                  used repeatedly is a question for you (section 15)
                 </td>
               </tr>
               <tr>
@@ -5818,8 +5855,263 @@
         </div>
       </section>
 
+      <section aria-labelledby="h-reward">
+        <span class="eyebrow">12 · the reward</span>
+        <h2 id="h-reward">AWR groundwork: the team's eggs, and who with</h2>
+        <p>
+          After imitation comes advantage-weighted regression (AWR): the reward
+          is a golden egg delivered by the team (a rise of the HUD's counter),
+          the return runs to the wave's end mixed with GAE(λ), a value head V
+          sees the situation (the eggs so far against the quota and the time
+          left, the players standing) and each frame's imitation is weighted by
+          exp(A / β), so what brought the team's eggs faster than V expected is
+          copied more. Nothing is trained yet (2026-09-29). First two questions:
+          does the HUD give that reward reliably, every frame; and which of the
+          corpus's jobs are played with a fixed team, which with random
+          teammates.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>The egg counter, 10 Hz</th>
+                <th>Checked against</th>
+                <th>Result</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>The reader alone, before the quota is met</td>
+                <td>the cleaned count</td>
+                <td class="num">97.9% read, 99.7% of them right</td>
+              </tr>
+              <tr>
+                <td>The reader alone, after it</td>
+                <td>the cleaned count</td>
+                <td class="num">78.4% read, 87.0% of them right</td>
+              </tr>
+              <tr>
+                <td>Cleaned: each wave's total</td>
+                <td>the results screen, by eye (92 waves)</td>
+                <td class="num">92 of 92</td>
+              </tr>
+              <tr>
+                <td>Cleaned: random frames</td>
+                <td>
+                  the frame, by eye (120; 11 hidden by a flash or an overlay)
+                </td>
+                <td class="num">106 of 109 exact, 3 one egg off, none wrong</td>
+              </tr>
+              <tr>
+                <td>Players standing (the team's icons)</td>
+                <td>the frame, by eye (148, 40 with players down)</td>
+                <td class="num">
+                  140 right, none wrong, 8 not read (no HUD seen)
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note">
+          32 of Azu's jobs from 29 streams (one or two per stream, 8 of them
+          Eggstra Work and 3 Big Run; 99,271 samples inside countdowns). A rise
+          placed in a gap of unread frames is where the three one-egg misses
+          come from.
+        </p>
+        <div class="cards">
+          <article class="card" style="--c: var(--video)">
+            <span class="tag">How it is read</span>
+            <h3>One decode a job, then physics</h3>
+            <p>
+              <code>agentzero-corpus eggs</code> decodes each job once and keeps
+              its HUD corner ten times a second as a small lossless clip, which
+              procon-rs's reader (<code>gameplay-vision hud scan</code>) reads;
+              the four icons below it are told apart here (standing: the team's
+              ink behind the weapon; down: dark gray with a cross). The counter
+              is then cleaned per wave: a value counts once read twice within a
+              second, and the longest chain is kept in which the count only
+              rises, a few eggs at a time, and the quota only falls (a player
+              leaving). About 10 s a job on 4 threads; the corpus's 1,059
+              non-dive jobs in about 3 h.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--head)">
+            <span class="tag">What breaks it</span>
+            <h3>The quota's celebration, overlays, three digits</h3>
+            <p>
+              Once the quota is met the counter sparkles and flashes with each
+              egg: most unread frames, and the quota loses its last digit (30
+              read as 3). Then stream overlays (Azu's Discord call icon, a
+              notification over the timer) and white flashes. Counts from 100 up
+              are set in narrower digits whose 0 the reader takes for an 8 (100
+              as 188, 110 as 118: 6 of 8 such totals wrong before the cleaning
+              read them in context). Eggstra Work and Big Run have the same HUD
+              and read as well; 720p30 is plenty.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--time)">
+            <span class="tag">The file</span>
+            <h3>eggs.jsonl, one line a sample</h3>
+            <p>
+              <code
+                >TopPlayers/&lt;channel&gt;/eggs/&lt;video&gt;/job-NN.jsonl</code
+              >: <code>{"t", "wave", "delivered", "quota", "alive"}</code>, the
+              video time ten times a second, the wave of the segment index (from
+              its waiting count at 100 to 6 s after it ends; null between
+              waves), the cleaned counter, the players standing (null while the
+              icons are hidden). The King Salmonid's wave has no counter (<code
+                >"extra": true</code
+              >, null counts). The reward of a frame is the rise of
+              <code>delivered</code> since the one before.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--audio)">
+            <span class="tag">Found on the way</span>
+            <h3>Three things the segment index gets wrong</h3>
+            <p>
+              Eggstra Work's five waves are split into two jobs: the reader
+              takes wave 5 for a 3 (its wave digits 4 and 5 are not learned), 86
+              of Azu's 989 lines are such wave-5 halves. 58 of his endings carry
+              a misread quota (30 as 3, or a player leaving who did not), which
+              <code>dives.py</code> judges by; the cleaned counter could replace
+              its own. And an overfishing team throws the King Salmonid's wave
+              (NG, over in seconds), which the index can miss.
+            </p>
+          </article>
+        </div>
+        <h3>Fixed team or random teammates</h3>
+        <p>
+          Each job's intro shows the four players' name plates (in the boat, 16
+          to 21 s before wave 1's countdown). The frame where all four are fully
+          shown is taken, and plates are matched between jobs by their names'
+          strokes (blurred edge maps, shifted a few pixels to fit; colors alone
+          would match strangers, as many use the same banner). A frame counts if
+          it shows the recorder's own plate (the one found in most frames spread
+          over the video); jobs with the same four plates are one team, and a
+          job is <b>fixed</b> when its team plays three jobs or more of the
+          video, <b>random</b> otherwise. A wave-5 half of Eggstra Work takes
+          the job before it; a job without an intro frame is unknown. OCR is not
+          needed: Tesseract here reads English and Simplified Chinese only, and
+          names repeat as images.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Channel (non-dive jobs, hours in waves)</th>
+                <th>Fixed team</th>
+                <th>Random teammates</th>
+                <th>Unknown</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Azu (147 dives left out)</td>
+                <td class="num">700 · 55.6 h</td>
+                <td class="num">84 · 7.0 h</td>
+                <td class="num">58 · 3.8 h</td>
+              </tr>
+              <tr>
+                <td>gungee (野良サーモンラン, 2 streams)</td>
+                <td class="num">—</td>
+                <td class="num">42 · 3.7 h</td>
+                <td class="num">5 · 0.5 h</td>
+              </tr>
+              <tr>
+                <td>Landy (野良配信)</td>
+                <td class="num">—</td>
+                <td class="num">17 · 1.4 h</td>
+                <td class="num">1 · 0.1 h</td>
+              </tr>
+              <tr>
+                <td>新月 (カンスト後野良)</td>
+                <td class="num">—</td>
+                <td class="num">16 · 1.4 h</td>
+                <td class="num">—</td>
+              </tr>
+              <tr>
+                <td>Shorio, santa (overfishing with named friends)</td>
+                <td class="num">65 · 5.2 h</td>
+                <td class="num">1 · 0.1 h</td>
+                <td class="num">3 · 0.0 h</td>
+              </tr>
+              <tr>
+                <td>+7, ur, 87, miyumiyu</td>
+                <td class="num">50 · 4.2 h</td>
+                <td class="num">4 · 0.4 h</td>
+                <td class="num">6 · 0.5 h</td>
+              </tr>
+              <tr>
+                <td>Negonego (a Big Run highlights reel)</td>
+                <td class="num">—</td>
+                <td class="num">7 · 0.5 h</td>
+                <td class="num">—</td>
+              </tr>
+              <tr>
+                <td><b>All 11 channels</b></td>
+                <td class="num"><b>815 · 65.0 h</b></td>
+                <td class="num"><b>171 · 14.4 h</b></td>
+                <td class="num"><b>73 · 4.9 h</b></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          Azu's random-team jobs are three streams:
+          <code>v4wA9d0ABTQ</code> (ダム野良, 31 jobs),
+          <code>1_vU1a0dwgI</code> (開幕で遊ぶ, 30) and
+          <code>m7M4Bv6DH-g</code> (野良バチコン, Eggstra Work, 13), and 9 of
+          <code>fqBnm-XyoSk</code>, whose segment index is broken (most of its
+          jobs start at wave 3 to 5, so the intro is not found: 24 unknown); his
+          overfishing streams are fixed teams, a teammate now and then changing.
+          At the top, random matchmaking brings players back: in gungee's
+          streams two or three of the four recur job after job, the same four
+          hardly ever three times, which is why a team counts as fixed from
+          three jobs. A highlights reel strings runs of several teams together,
+          so its clips read as random (Negonego's; ur's Big Run reel, 2 random
+          and 4 unknown); +7's reel is one team. Checked against the titles
+          (野良 and "w/ friends") and by eye on plates of 5 streams. Per job in
+          <code>TopPlayers/&lt;channel&gt;/&lt;video&gt;.teams.json</code>.
+        </p>
+        <div class="cards">
+          <article class="card" style="--c: var(--time)">
+            <span class="tag">For the policy</span>
+            <h3>Azu's fixed teams, weighted by the team's eggs</h3>
+            <p>
+              The policy imitates Azu, and his jobs are 700 of a fixed team
+              (55.6 h in waves) against 84 random (7.0 h): weight his fixed-team
+              jobs by the team's eggs, with a V fitted on the same kind of team
+              (a V that learned random teammates would expect less and make
+              every advantage in a fixed team's job positive). Leave out the
+              King Salmonid's wave (no counter; his teams throw it) and dives,
+              and keep Eggstra Work apart: its waves are the same scenario every
+              time (wave 1 was 21 of 10 in all 8 of the sample's), so its
+              returns vary little.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--head)">
+            <span class="tag">For V</span>
+            <h3>Random teammates, judged in a wave's first seconds</h3>
+            <p>
+              What a player reads in a wave's first seconds (the pace, teammates
+              rushing on or holding back) differs most with random teammates.
+              Random-team footage in waves: your own past recordings, about 69 h
+              (74 files, 119 h, 58% of sampled points inside a countdown; random
+              teams by your account, not yet checked by plates), your sessions
+              with controller (1.3 h), #vod-review videos on disk (Splatoon 3:
+              12.3 h in 90 videos; players' own public jobs: 22 of the 122
+              threads say randoms or pubs, 6 friends or a private job; Splatoon
+              2: 10.0 h more), and the top players' 野良 streams (13.6 h: Azu
+              7.0, gungee 3.7, Landy 1.4, 新月 1.4). About 96 h of Splatoon 3 in
+              all, most of it yours; each needs
+              <code>eggs</code> (and a wave table) before V can use it.
+            </p>
+          </article>
+        </div>
+      </section>
+
       <section aria-labelledby="h-compute">
-        <span class="eyebrow">12 · what it costs</span>
+        <span class="eyebrow">13 · what it costs</span>
         <h2 id="h-compute">Compute, measured and estimated</h2>
         <p>
           Measured on the RTX 4070 SUPER (12 GB, of which a desktop leaves about
@@ -6107,13 +6399,13 @@
           </article>
         </div>
         <p class="note">
-          Flagged for you (section 14): which resolution the policy should use.
+          Flagged for you (section 15): which resolution the policy should use.
           v0 uses 640×360 so it starts from IDM v3's weights unchanged.
         </p>
       </section>
 
       <section aria-labelledby="h-risks">
-        <span class="eyebrow">13 · what can go wrong</span>
+        <span class="eyebrow">14 · what can go wrong</span>
         <h2 id="h-risks">Risks</h2>
         <div class="table-wrap">
           <table>
@@ -6211,7 +6503,7 @@
                   GPU memory and several GB of RAM
                 </td>
                 <td>
-                  Your call (section 14): run the bot on the 4080 / 5080 machine
+                  Your call (section 15): run the bot on the 4080 / 5080 machine
                   over the preview, or allow inference during recording;
                   training only when nothing else runs
                 </td>
@@ -6230,7 +6522,7 @@
       </section>
 
       <section aria-labelledby="h-questions">
-        <span class="eyebrow">14 · for you</span>
+        <span class="eyebrow">15 · for you</span>
         <h2 id="h-questions">Open questions</h2>
         <ul class="plain">
           <li>
@@ -6259,7 +6551,7 @@
             are your "Booyah!" bursts cheering, or part of the play?
           </li>
           <li>
-            <b>Resolution for the policy</b> (section 12): 640×360 like the IDM,
+            <b>Resolution for the policy</b> (section 13): 640×360 like the IDM,
             480×270, 320×180, or two views. No decision taken; v0 is 360p.
           </li>
           <li>
@@ -6284,6 +6576,14 @@
             cap?
           </li>
           <li>
+            <b>The value head's data</b> (section 12). Should V train on
+            everything with the team's makeup (fixed or random) as an input, or
+            on random-team footage apart (your past recordings, #vod-review, the
+            野良 streams) while the policy's advantages come from a V fitted on
+            Azu's fixed teams? And should Eggstra Work, whose waves repeat one
+            scenario, be weighted at all?
+          </li>
+          <li>
             <b>Cloud budget.</b> Past about 100 hours of labelled video, a
             rented H100 (~$2–4/h) cuts the wall time severalfold (calculator
             above); worth it?
@@ -6292,7 +6592,7 @@
       </section>
 
       <section aria-labelledby="h-scripts">
-        <span class="eyebrow">15 · what exists now</span>
+        <span class="eyebrow">16 · what exists now</span>
         <h2 id="h-scripts">The scripts</h2>
         <ul class="plain">
           <li>
@@ -6325,6 +6625,15 @@
             tokens of your own job sessions, <code>--decode cuda</code> decodes
             with NVDEC, <code>--hours</code> caps a run. Jobs already labelled
             are skipped.
+          </li>
+          <li>
+            <code>agentzero-corpus eggs</code>: the team's golden eggs
+            (delivered and quota) and the players standing, ten times a second
+            through each job
+            (<code>TopPlayers/&lt;channel&gt;/eggs/&lt;video&gt;/job-NN.jsonl</code>,
+            section 12); <code>agentzero-corpus teams</code>: fixed team or
+            random teammates per job (<code>&lt;video&gt;.teams.json</code>).
+            Both skip what is done unless <code>--redo</code>.
           </li>
           <li>
             <code
