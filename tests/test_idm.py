@@ -505,6 +505,29 @@ def test_gyro_bias_is_removed_and_added_back():
     assert np.allclose(raw - decode_probabilities(probs)["gyro"], bias)
 
 
+def test_aim_read_by_mean_mode_or_draw():
+    # A turn split between hard left and hard right: the mean says no turn,
+    # the mode and every draw turn one way or the other
+    probs = {
+        "buttons": np.zeros((1000, 22), np.float32),
+        "sticks": np.full((1000, 4, STICK_BINS), 1 / STICK_BINS, np.float32),
+        "gyro": np.zeros((1000, 3, GYRO_BINS), np.float32),
+        "turn": np.zeros((1000, 2, TURN_BINS), np.float32),
+    }
+    probs["gyro"][..., GYRO_BINS // 2] = 1.0
+    probs["turn"][..., 2] = 0.45
+    probs["turn"][..., TURN_BINS - 3] = 0.55
+    left, right = TURN.centers()[[2, TURN_BINS - 3]]
+    mean = decode_probabilities(probs)["turn"]
+    assert np.allclose(mean, 0.45 * left + 0.55 * right, atol=1e-4)
+    assert np.allclose(decode_probabilities(probs, aim="mode")["turn"], right)
+    rng = np.random.default_rng(0)
+    drawn = decode_probabilities(probs, aim="sample", rng=rng)
+    assert set(np.unique(drawn["turn"]).tolist()) == {left, right}
+    assert abs((drawn["turn"] == right).mean() - 0.55) < 0.05
+    assert drawn["stick_bins"].min() == 0 and drawn["stick_bins"].max() == 10
+
+
 def test_controllable_ranges():
     flags = np.array([0, 1, 1, 0, 0, 1], bool)
     assert ranges(flags) == [[1, 3], [5, 6]]

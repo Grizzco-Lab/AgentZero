@@ -145,6 +145,7 @@ def validate(
     device: torch.device,
     pos_weight: torch.Tensor | None,
     component_weight: float = COMPONENT_WEIGHT,
+    consistency_weight: float = 1.0,
 ) -> tuple[dict, dict[str, np.ndarray]]:
     """Loss per counted position and :func:`agentzero.idm.evaluate.evaluate`'s
     headline metrics over ``loader``'s windows.
@@ -165,7 +166,12 @@ def validate(
         batch = to_device(batch, device)
         outputs = forward(model, batch)
         losses = idm_loss(
-            outputs, targets(batch), batch["mask"], pos_weight, component_weight
+            outputs,
+            targets(batch),
+            batch["mask"],
+            pos_weight,
+            component_weight,
+            consistency_weight=consistency_weight,
         )
         n = int(batch["mask"].sum())
         for key, value in losses.items():

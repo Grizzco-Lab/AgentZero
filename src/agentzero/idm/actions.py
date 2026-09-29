@@ -256,11 +256,43 @@ def probabilities(outputs: dict[str, torch.Tensor]) -> dict[str, np.ndarray]:
     return probs
 
 
+AIMS = ("mean", "mode", "sample")
+"""How :func:`decode_probabilities` reads a gyro or turn axis's bins."""
+
+
+def sample_bins(probs: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """int ``[...]``: a bin drawn from each row of probabilities ``[...,
+    bins]``."""
+    cdf = np.cumsum(probs, -1)
+    drawn = rng.random(probs.shape[:-1] + (1,)) * cdf[..., -1:]
+    return np.minimum((cdf < drawn).sum(-1), probs.shape[-1] - 1)
+
+
+def read_bins(
+    probs: np.ndarray,
+    centers: np.ndarray,
+    aim: str = "mean",
+    rng: np.random.Generator | None = None,
+) -> np.ndarray:
+    """Each axis's value from its bin probabilities ``[..., bins]`` (see
+    :data:`AIMS`): the probability-weighted mean of the bin centres, the
+    centre of the most likely bin, or of a bin drawn from them."""
+    if aim == "mean":
+        return (probs * centers).sum(-1)
+    if aim == "mode":
+        return centers[probs.argmax(-1)]
+    if aim == "sample":
+        return centers[sample_bins(probs, rng or np.random.default_rng())]
+    raise ValueError(f"aim must be one of {AIMS}, not {aim!r}")
+
+
 def decode_probabilities(
     probs: dict[str, np.ndarray],
     thresholds: np.ndarray | None = None,
     gyro_bias: np.ndarray | None = None,
     roll: bool = False,
+    aim: str = "mean",
+    rng: np.random.Generator | None = None,
 ) -> dict[str, np.ndarray]:
     """Turn :func:`probabilities` into actions.
 
@@ -270,10 +302,14 @@ def decode_probabilities(
     ``[3]`` is added back to give raw readings. A stick axis takes
     the centre of its most likely bin: sticks mostly rest or are pushed all
     the way, and averaging bins would drag them towards the middle. A gyro
-    or turn axis takes the probability-weighted mean of its bin centres, a
-    smooth estimate of a continuous rotation. Roll comes out as 0 plus the
-    bias (the controller's typical reading) unless ``roll``, for models
-    trained on it (v1).
+    or turn axis takes, by default (``aim`` ``mean``), the
+    probability-weighted mean of its bin centres, a smooth estimate of a
+    continuous rotation, which a model split between turning left and right
+    pulls towards zero; ``mode`` takes the centre of its most likely bin,
+    ``sample`` of a bin drawn from its probabilities with ``rng`` (the
+    sticks' bins drawn too). Roll comes out as 0 plus the bias (the
+    controller's typical reading) unless ``roll``, for models trained on it
+    (v1).
 
     Returns:
         numpy arrays with the leading dimensions of the inputs:
@@ -282,8 +318,12 @@ def decode_probabilities(
         ``gyro`` float ``[..., 3]`` (degrees per frame) and, with ``turn``
         probabilities, ``turn`` float ``[..., 2]`` (pixels per frame).
     """
-    stick_bins = probs["sticks"].argmax(-1)
-    gyro = (probs["gyro"] * GYRO.centers()).sum(-1)
+    if aim == "sample":
+        rng = rng or np.random.default_rng()
+        stick_bins = sample_bins(probs["sticks"], rng)
+    else:
+        stick_bins = probs["sticks"].argmax(-1)
+    gyro = read_bins(probs["gyro"], GYRO.centers(), aim, rng)
     if not roll:
         gyro[..., 0] = 0.0
     decoded = {
@@ -295,7 +335,9 @@ def decode_probabilities(
         "gyro": (gyro + (0.0 if gyro_bias is None else gyro_bias)).astype(np.float32),
     }
     if "turn" in probs:
-        decoded["turn"] = (probs["turn"] * TURN.centers()).sum(-1).astype(np.float32)
+        decoded["turn"] = read_bins(probs["turn"], TURN.centers(), aim, rng).astype(
+            np.float32
+        )
     return decoded
 
 

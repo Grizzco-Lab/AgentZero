@@ -670,6 +670,7 @@ def idm_loss(
     merge_gaps: torch.Tensor | None = None,
     turn_window: int = 0,
     reset_frames: int = 0,
+    consistency_weight: float = 1.0,
 ) -> dict[str, torch.Tensor]:
     """The training loss, averaged over frames with controller reports.
 
@@ -716,6 +717,9 @@ def idm_loss(
             every release counts).
         turn_window: frames of the windowed turn loss (0 or 1: none).
         reset_frames: frames after Y whose aim is left out (0: none).
+        consistency_weight: multiplies the ``consistency`` weight (0: the
+            aim learnt by its bins' cross-entropy alone, with no loss on
+            their expected value).
 
     Returns:
         ``total`` and each group's loss (scalars).
@@ -787,7 +791,7 @@ def idm_loss(
             losses["turn_window"] = ((gaps[0] + gaps[1]) / 2 * windows).sum() / (
                 windows.sum().clamp(min=1.0)
             )
-    scale = {"turn": effect_weight, "consistency": effect_weight}
+    scale = {"turn": effect_weight, "consistency": effect_weight * consistency_weight}
     losses["total"] = sum(
         LOSS_WEIGHTS[k] * scale.get(k, 1.0) * losses[k]
         for k in LOSS_WEIGHTS

@@ -53,8 +53,8 @@ Usage::
 
     uv run agentzero-policy-tokens --init-idm runs/v4/best.pt --corpus
         [--cache .cache/corpus/v4] --out runs/policy/v1-azu [--steps N]
-        [--future-weight 1] [--stream [--workers 3]] [--scene .cache/corpus/scene]
-        [--save-every N]
+        [--future-weight 1] [--stream [--workers 2]] [--scene .cache/corpus/scene]
+        [--save-every N] [--consistency-weight 0]
     uv run agentzero-policy-tokens --init runs/policy/v1-azu/best.pt
         --out runs/policy/v1 [--steps N] [--future-weight 1]
 """
@@ -440,6 +440,13 @@ def main() -> None:
     parser.add_argument("--token-dropout", type=float, default=0.1)
     parser.add_argument("--pos-weight-cap", type=float, default=10.0)
     parser.add_argument("--component-weight", type=float, default=COMPONENT_WEIGHT)
+    parser.add_argument(
+        "--consistency-weight",
+        type=float,
+        default=1.0,
+        help="multiplies the loss on the aim's expected turn (0: the bins' "
+        "cross-entropy alone)",
+    )
     parser.add_argument("--val-every", type=int, default=250)
     parser.add_argument("--patience", type=int, default=PATIENCE)
     parser.add_argument("--seed", type=int, default=0)
@@ -492,7 +499,7 @@ def main() -> None:
         "than keep them on the GPU",
     )
     parser.add_argument(
-        "--workers", type=int, default=3, help="processes reading --stream's windows"
+        "--workers", type=int, default=2, help="processes reading --stream's windows"
     )
     parser.add_argument(
         "--save-every",
@@ -735,6 +742,7 @@ def main() -> None:
             batch["mask"],
             pos_weight,
             args.component_weight,
+            consistency_weight=args.consistency_weight,
         )
         total = losses["total"]
         if head is not None:
@@ -775,7 +783,12 @@ def main() -> None:
             started, sums, timed = time.time(), {}, 0
         if step % args.val_every == 0 or step == args.steps:
             val, _ = validate(
-                model, val_loader, device, pos_weight, args.component_weight
+                model,
+                val_loader,
+                device,
+                pos_weight,
+                args.component_weight,
+                args.consistency_weight,
             )
             improved = val["frames"] > 0 and val["loss_total"] < best
             best = val["loss_total"] if improved else best
@@ -784,7 +797,12 @@ def main() -> None:
             azu = ""
             if azu_tracks:  # the held-out Azu jobs: overfitting his play?
                 azu_val, _ = validate(
-                    model, azu_loader, device, pos_weight, args.component_weight
+                    model,
+                    azu_loader,
+                    device,
+                    pos_weight,
+                    args.component_weight,
+                    args.consistency_weight,
                 )
                 log.write(
                     json.dumps({"step": step, "split": "val_azu"} | azu_val) + "\n"
@@ -822,7 +840,14 @@ def main() -> None:
 
     saved = torch.load(args.out / "best.pt", map_location="cpu", weights_only=False)
     model.load_state_dict(saved["model"])
-    _, frames = validate(model, val_loader, device, pos_weight, args.component_weight)
+    _, frames = validate(
+        model,
+        val_loader,
+        device,
+        pos_weight,
+        args.component_weight,
+        args.consistency_weight,
+    )
     thresholds = tune_thresholds(
         frames["button_probs"], frames["buttons"] > 0.5, frames["mask"]
     )

@@ -40,7 +40,9 @@ the predictor, then the IDM's readout) and the newest position's prediction is d
 checkpoint's button latch (press and release thresholds, minimum hold;
 :class:`~agentzero.policy.actions.ButtonLatch`) and gyro bias into a replay line
 (:func:`agentzero.policy.actions.replay_action`), the camera turn as gyro
-alone unless ``--camera components``. The action is the one to
+alone unless ``--camera components``, its bins read by their mean unless
+``--aim mode`` (the most likely bin) or ``--aim sample`` (a draw; the
+sticks drawn too). The action is the one to
 apply ``lead`` frames after the frame (see :mod:`agentzero.policy.actions`).
 
 **Output.** A summary line per second (``--print`` prints every action),
@@ -125,6 +127,7 @@ from agentzero.data.controller import BUTTON_NAMES
 from agentzero.data.dataset import HEIGHT, WIDTH, open_video_file
 from agentzero.data.session import load_session
 from agentzero.idm.actions import (
+    AIMS,
     STICK_CENTER,
     decode_probabilities,
     prediction_labels,
@@ -676,6 +679,7 @@ def run(
     paced: bool | None = None,
     events=None,
     log=None,
+    aim: str = "mean",
 ) -> dict[str, list[float]]:
     """Feed frames through the policy and send, print or record each
     action. ``frames`` yields ``(frame, arrived, index)``: the frame, when
@@ -686,7 +690,9 @@ def run(
     and stick when the policy has no turn head or fit), ``components`` the
     predicted gyro and right stick as they are. ``events``, a text stream,
     gets each frame's ``action`` line (``--json``), ``log`` the lines for
-    people (stdout by default). Returns the model's time per frame and, for
+    people (stdout by default). ``aim`` reads the camera turn and gyro bins
+    by their mean, mode or a draw (:data:`~agentzero.idm.actions.AIMS`).
+    Returns the model's time per frame and, for
     live and ``paced`` sources (live ones by default), each frame's age
     when its action was ready (ms), and the ``actions``."""
     paced = live if paced is None else paced
@@ -698,6 +704,7 @@ def run(
     as_gyro = camera == "gyro" and model.config.turn and not np.isnan(coef).any()
     lead = model.config.lead
     buttons = button_latch(model)
+    rng = np.random.default_rng()
     stream = stream_for(model)
     # A source may put its frames on the device itself (converting them)
     place = getattr(frames, "place", None)
@@ -713,7 +720,7 @@ def run(
         with torch.autocast(device.type, torch.bfloat16):
             outputs = stream.step(frame)
         probs = {k: v[0, 0] for k, v in probabilities(outputs).items()}
-        decoded = decode_probabilities(probs, thresholds, bias)
+        decoded = decode_probabilities(probs, thresholds, bias, aim=aim, rng=rng)
         decoded["buttons"] = buttons.step(probs["buttons"])
         gyro, sticks = decoded["gyro"], decoded["sticks"]
         if as_gyro:
@@ -797,6 +804,13 @@ def main() -> None:
         default="gyro",
         help="camera turn as gyro alone (default) or predicted gyro and stick",
     )
+    parser.add_argument(
+        "--aim",
+        choices=AIMS,
+        default="mean",
+        help="read the turn and gyro bins by their mean (default), most likely "
+        "bin, or a draw",
+    )
     parser.add_argument("--record", type=Path, help="actions as a replayable .jsonl")
     parser.add_argument("--timings", type=Path, help="per-frame timings (.jsonl)")
     parser.add_argument("--print", action="store_true", help="print every action")
@@ -877,6 +891,7 @@ def main() -> None:
             max_seconds,
             live=live,
             camera=args.camera,
+            aim=args.aim,
             paced=live or args.realtime,
             events=events,
             log=log,
