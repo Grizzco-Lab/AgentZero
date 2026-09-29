@@ -57,7 +57,7 @@ import torch
 from torch.nn import functional as F
 
 from agentzero.corpus.store import read_segments
-from agentzero.data.session import find_sessions, load_session, practice_sessions
+from agentzero.data.session import find_sessions, load_session, skipped_sessions
 from agentzero.idm.actions import TRAINED_GYRO, targets
 from agentzero.idm.model import (
     COMPONENT_WEIGHT,
@@ -200,9 +200,10 @@ class FeatureStore:
 
 def own_tracks(splits: dict, part: str, cache: Path) -> list[tuple]:
     """``(name, npz, count, Track)`` of the player's job sessions in a split
-    part (practice sessions left out), with their controller input."""
+    part (practice sessions and the bot's own runs left out), with their
+    controller input."""
     root = Path(splits["root"])
-    names = sorted({r.session for r in splits[part]} - practice_sessions())
+    names = sorted({r.session for r in splits[part]} - skipped_sessions())
     sessions = [load_session(root / name) for name in names]
     rows = []
     for track in session_tracks(sessions, splits[part]):

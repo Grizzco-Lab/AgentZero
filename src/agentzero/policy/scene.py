@@ -33,7 +33,7 @@ import torch
 from torch.nn import functional as F
 
 from agentzero.data.dataset import decodable_frames, open_video
-from agentzero.data.session import find_sessions, load_session, practice_sessions
+from agentzero.data.session import find_sessions, load_session, skipped_sessions
 from agentzero.idm.predict import sample_times
 from agentzero.idm.split import read_splits
 from agentzero.idm.train import yield_to_desktop
@@ -162,7 +162,7 @@ def main() -> None:
         splits = read_splits(args.splits)
         names = sorted(
             {r.session for part in ("train", "val") for r in splits[part]}
-            - practice_sessions()
+            - skipped_sessions()
         )
         paths = {p.name: p for p in find_sessions(Path(splits["root"]))}
         for name in names:
