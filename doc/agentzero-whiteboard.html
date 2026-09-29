@@ -743,7 +743,10 @@
               his non-dive jobs with a fixed team (55.6 h in waves), 84 with
               random teammates (7.0 h, three streams); random-team footage for V
               is about 96 h of Splatoon 3 in waves, most of it your own past
-              recordings. Section 12.
+              recordings. Simple rules (the pace so far, the stage, the quota)
+              foretell a wave's final count within 9 to 11 eggs half a minute
+              in, 6 at 75 s, where a player says 2 to 5: that is what V must
+              add. Section 12.
             </li>
             <li>
               <b>For you to decide:</b> which of v1 and v0.1 to test first, and
@@ -921,8 +924,10 @@
                 >agentzero-corpus teams</code
               >）：Azu 的非跳水局里 700 局是固定队（波次内 55.6 小时），84
               局是野良（7.0 小时，三场直播）；可供价值函数 V 学习的野良录像约有
-              96 小时（斯普拉遁 3、波次内），大部分是你自己过去的录像。见第 12
-              节。
+              96 小时（斯普拉遁
+              3、波次内），大部分是你自己过去的录像。用简单规则（目前的节奏、场地、定额）预测一波最终交付数，开波
+              30 秒时平均差 9 到 11 个蛋，75 秒时差 6 个；而玩家凭观察能估到 2
+              到 5 个以内：这就是价值函数 V 需要补上的部分。见第 12 节。
             </li>
             <li>
               <b>需要你决定：</b>先测试 v1 还是 v0.1；每分钟按下次数最多是你的
@@ -6108,6 +6113,82 @@
             </p>
           </article>
         </div>
+        <h3>How far simple rules see a wave's end</h3>
+        <p>
+          With the counter read through all 842 of Azu's non-dive jobs: how well
+          does the count so far foretell the count a wave ends with? A player
+          watching says within 2 to 5 eggs. Four rules, scored on the 1,733
+          waves of his regular jobs that ran to 0 (Eggstra Work left out; they
+          end with 75.4 eggs, sd 13.5; fixed teams 78.0, random teammates 57.3):
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Mean miss in eggs, s into the wave</th>
+                <th>15</th>
+                <th>30</th>
+                <th>45</th>
+                <th>60</th>
+                <th>75</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>(a) the pace so far: eggs × 100 / s</td>
+                <td class="num">60.4</td>
+                <td class="num">40.5</td>
+                <td class="num">30.3</td>
+                <td class="num">22.3</td>
+                <td class="num">16.6</td>
+              </tr>
+              <tr>
+                <td>(b) (a) plus the stream's mean miss (its stage)</td>
+                <td class="num">11.5</td>
+                <td class="num">10.4</td>
+                <td class="num">9.3</td>
+                <td class="num">7.6</td>
+                <td class="num">6.1</td>
+              </tr>
+              <tr>
+                <td>(c) the quota × the mean eggs per quota</td>
+                <td class="num">10.8</td>
+                <td class="num">10.8</td>
+                <td class="num">10.8</td>
+                <td class="num">10.8</td>
+                <td class="num">10.8</td>
+              </tr>
+              <tr>
+                <td>(d) linear in the eggs so far and the quota</td>
+                <td class="num">10.2</td>
+                <td class="num">9.2</td>
+                <td class="num">8.4</td>
+                <td class="num">7.3</td>
+                <td class="num">6.2</td>
+              </tr>
+              <tr>
+                <td>Waves within 5 eggs, the best rule</td>
+                <td class="num">31%</td>
+                <td class="num">36%</td>
+                <td class="num">39%</td>
+                <td class="num">42%</td>
+                <td class="num">50%</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note">
+          (b) and (c) are fitted on his other jobs, (d) on his other streams;
+          the quota itself misses by 43.9. Tides are not read, so (b)'s constant
+          is per stream (each is one stage's rotation). Eggs come late in a wave
+          (bosses first), so the pace so far falls short, by less as the wave
+          goes on. With random teammates (206 waves) (b) does as well (11.9 to
+          6.3), while (c) and (d), fitted mostly on fixed teams, miss by 17.6
+          and 18.1 to 9.7. Half a minute in, the rules are 9 to 11 eggs off
+          where a player is 2 to 5: what V must add comes from what is on screen
+          (bosses up, eggs on the ground, the tide, where teammates are), not
+          from the count.
+        </p>
       </section>
 
       <section aria-labelledby="h-compute">
