@@ -23,6 +23,7 @@
         --audio: #f0a93a;
         --time: #2fb5a4;
         --head: #e46f8e;
+        --scale: #4592f5;
         --video-bg: rgba(77, 155, 255, 0.12);
         --audio-bg: rgba(240, 169, 58, 0.13);
         --time-bg: rgba(47, 181, 164, 0.13);
@@ -56,6 +57,7 @@
           --audio: #b86e00;
           --time: #0f8a7b;
           --head: #c23d62;
+          --scale: #1f6fe0;
           --video-bg: rgba(31, 111, 224, 0.09);
           --audio-bg: rgba(184, 110, 0, 0.1);
           --time-bg: rgba(15, 138, 123, 0.1);
@@ -84,6 +86,7 @@
         --audio: #b86e00;
         --time: #0f8a7b;
         --head: #c23d62;
+        --scale: #1f6fe0;
         --video-bg: rgba(31, 111, 224, 0.09);
         --audio-bg: rgba(184, 110, 0, 0.1);
         --time-bg: rgba(15, 138, 123, 0.1);
@@ -703,6 +706,20 @@
               (<code>runs/policy/v2-b2/best.pt</code>). Section 10.
             </li>
             <li>
+              <b>The evening (2026-09-28, measured):</b> all 842 of Azu's
+              non-dive jobs labelled (82.2 h). A second test set: a whole stream
+              of his (19 jobs) that no model trained on, scored against IDM v4's
+              labels (does it imitate him) next to your jobs (are its controls
+              sane). A frozen scene encoder (SigLIP 2, 10 Hz) beside the IDM's
+              tokens, one seed on 7 h of Azu: buttons improve on both sets (his
+              stream: onsets 0.16 to 0.19, merged presses 0.20 to 0.24; your
+              jobs: button F1 0.31 to 0.33), the camera and the stick do not. No
+              policy times the special (none of his 81). Rotary positions with
+              kept keys and values, for a longer memory: written and tested;
+              v1's recipe on all of Azu and the 2 s and 8 s rotary runs were
+              still running when this was written. Section 11.
+            </li>
+            <li>
               <b>For you to decide:</b> which of v1 and v0.1 to test first, and
               whether presses up to 1.5× as often as yours are acceptable or the
               latch should hold them nearer 1× (<code>PRESS_BAND</code>);
@@ -714,7 +731,7 @@
               over (practice area? private job? battle test range?); whether the
               practice plan works and what to record first; the policy's input
               resolution; the first thing the bot should learn; whether the bot
-              may use the GPU while the studio records. See section 13.
+              may use the GPU while the studio records. See section 14.
             </li>
           </ul>
         </div>
@@ -840,6 +857,21 @@
               10 节。
             </li>
             <li>
+              <b>当晚（2026-09-28，实测）：</b>Azu 的 842
+              局（不含故意放弃）全部打好标签（82.2
+              小时）。新增第二个测试集：一整场从未用于训练的 Azu 直播（19
+              局），以 IDM v4
+              的标签为准（看是否在模仿高手），与你的留出局（看操作是否合理）并列。在
+              IDM token 旁加入冻结的画面编码器（SigLIP 2，每秒 10 次），在 7
+              小时 Azu
+              上跑了一个种子：两个测试集上按键都有提升（他的直播：按下时刻 0.16
+              → 0.19，合并按键 0.20 → 0.24；你的局：按键 F1 0.31 →
+              0.33），镜头和摇杆没有。没有策略能把大招放在对的时刻（他的 81
+              次一次都没对上）。为了更长的记忆，实现并测试了旋转位置编码和实时保留键值；用全部
+              Azu 训练的 v1 做法与 2 秒 / 8
+              秒的旋转编码实验在写作时仍在运行。见第 11 节。
+            </li>
+            <li>
               <b>需要你决定：</b>先测试 v1 还是 v0.1；每分钟按下次数最多是你的
               1.5 倍是否可以接受，还是让锁存更接近 1
               倍（<code>PRESS_BAND</code>）；v2
@@ -848,7 +880,7 @@
               冻结的帧编码器要不要也微调（<code>--init-policy</code>，约一小时）；更多顶级玩家的直播（还有
               12
               个频道在排队）；大招能在哪里反复使用（练习场？私人打工？对战试射场？）；练习录制计划是否可行、先录哪些；策略的输入分辨率；bot
-              第一件要学会的事；bot 运行时能否和录制同时使用 GPU。详见第 13 节。
+              第一件要学会的事；bot 运行时能否和录制同时使用 GPU。详见第 14 节。
             </li>
           </ul>
         </div>
@@ -1425,7 +1457,7 @@
               to 64 in five jobs). Whether those are cheering or part of the
               play decides whether the policy should learn them; until then an
               online test could leave the d-pad and the special out of what it
-              sends (a question in section 13).
+              sends (a question in section 14).
             </p>
           </article>
         </div>
@@ -1695,7 +1727,7 @@
                 <td>
                   at least 10 activations (R-stick click), each used as in a job
                   to its end: aim and throw, ride, fly, slam; where they can be
-                  used repeatedly is a question for you (section 13)
+                  used repeatedly is a question for you (section 14)
                 </td>
               </tr>
               <tr>
@@ -4693,16 +4725,554 @@
               papers' fix for averaged futures, worth it only if it beats the
               direct policy's own categorical heads, which already keep the
               choice between turning left and right. More of Azu's jobs, the one
-              thing that helped: 474 of the 842 the index lists now are labelled
-              (45.1 of 82.2 h). And a play test: v1c or B2 against v1 in the
+              thing that helped: all 842 the index lists are labelled now
+              (section 11). And a play test: v1c or B2 against v1 in the
               practice area.
             </p>
           </article>
         </div>
       </section>
 
+      <section aria-labelledby="h-feed">
+        <span class="eyebrow">11 · what to feed it</span>
+        <h2 id="h-feed">More of Azu, what is on screen, a longer memory</h2>
+        <p>
+          v2 moved nothing that v1's recipe on more of Azu did not move too. The
+          same evening (2026-09-28) tested what else a policy might be missing,
+          each on two held-out sets: your three held-out jobs, as in sections 9
+          and 10 (are its controls sane, next to how you play), and a whole
+          stream of Azu's that no model was trained on
+          (<code>KD6OO2oZyxA</code>, 19 jobs, 1.5 h, labelled that afternoon),
+          scored against IDM v4's labels (does it imitate the top player; he
+          plays better than you, so your jobs can count a better decision as a
+          miss). Both with the effect-aware scores as well
+          (<code>idm/evaluate.py</code>: presses merged in bursts, ZR and ZL
+          holds by overlap, the camera turn summed over 0.5 s).
+        </p>
+        <div class="cards">
+          <article class="card" style="--c: var(--time)">
+            <span class="tag">More of Azu</span>
+            <h3>All 842 of his jobs labelled</h3>
+            <p>
+              IDM v4 labelled the other 37.1 h of the corpus in the afternoon
+              (every job of the 29 streams the index lists, dives left out: 82.2
+              h of jobs in the index, 45.1 h before). v1's recipe on all of it
+              but the held-out stream is <code>v1c-all</code>. Its tokens are
+              kept as int8 on the GPU (<code>--int8-tokens</code>, each
+              dimension of each job in 127 steps, an error of about 1% of a
+              dimension's spread): in float16 they do not fit next to what the
+              desktop keeps on the card.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--head)">
+            <span class="tag">What is on screen</span>
+            <h3>A scene encoder beside the IDM's tokens</h3>
+            <p>
+              The IDM's tokens hold motion and what the controller did (section
+              10's preview), not where the eggs, the basket, the bosses and your
+              teammates are. <code>agentzero-scene</code> gives every third
+              frame (10 Hz) SigLIP 2's view (the image model agentzero-vtext
+              uses, frozen): its pooled embedding and its patch tokens averaged
+              over 2 × 2 cells, 3,840 numbers, from the frames the labelling
+              decoded; the policy adds them to each frame's token through a
+              LayerNorm and a projection that starts at zero, so it starts as
+              v1c. Tested on 8.7 h of Azu (95 jobs from 14 streams) and your
+              jobs, v1's recipe with and without, the same seeds.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--audio)">
+            <span class="tag">A longer memory</span>
+            <h3>Rotary positions, keys and values kept live</h3>
+            <p>
+              The policy's learned positions move with every frame live (the
+              newest frame is always the last), so nothing computed for one
+              frame can be reused for the next: the whole window runs every
+              frame. With rotary positions (<code>--rope</code>) a query and a
+              key meet by their frames' distance only, so live play keeps each
+              layer's keys and values (a ring of the last <em>context</em>
+              frames) and runs one frame a step. Tested from scratch at 2 s (64
+              frames) and 8 s (240).
+            </p>
+          </article>
+        </div>
+        <h3>More of Azu: v1's recipe by the hours of his waves</h3>
+        <p>
+          Stage 2 on 9.2 h (v1), 16.6 h (v1b) and 36.4 h (v1c, three seeds) of
+          Azu's waves, then your jobs, scored on your three held-out jobs
+          (section 10's table). One dot per run, a line through the means; each
+          panel spans 0.10. <code>v1c-all</code>, the same on everything
+          labelled but the held-out stream, was still training when this was
+          written (<code>runs/policy/v2-ladder/both.json</code> will hold it and
+          every policy above scored on both held-out sets).
+        </p>
+        <div class="board">
+          <svg
+            viewBox="0 0 900 220"
+            role="img"
+            aria-label="Scores of v1's recipe by hours of Azu's labelled waves: button F1, left stick r and camera turn r, one dot per run or seed, a line through the means"
+          >
+            <g font-size="11">
+              <text x="14" y="16" font-weight="600">
+                Button F1 (cross-validated latch)
+              </text>
+              <line
+                x1="44"
+                x2="274"
+                y1="180.0"
+                y2="180.0"
+                stroke="var(--line)"
+                stroke-width="1"
+              />
+              <text x="38" y="184.0" text-anchor="end" class="t-muted">
+                0.27
+              </text>
+              <line
+                x1="44"
+                x2="274"
+                y1="107.0"
+                y2="107.0"
+                stroke="var(--line)"
+                stroke-width="1"
+              />
+              <text x="38" y="111.0" text-anchor="end" class="t-muted">
+                0.32
+              </text>
+              <line
+                x1="44"
+                x2="274"
+                y1="34.0"
+                y2="34.0"
+                stroke="var(--line)"
+                stroke-width="1"
+              />
+              <text x="38" y="38.0" text-anchor="end" class="t-muted">
+                0.37
+              </text>
+              <text x="72.2" y="196" text-anchor="middle" class="t-muted">
+                9.2
+              </text>
+              <text x="146.7" y="196" text-anchor="middle" class="t-muted">
+                16.6
+              </text>
+              <text x="245.8" y="196" text-anchor="middle" class="t-muted">
+                36.4
+              </text>
+              <text x="159.0" y="214" text-anchor="middle" class="t-faint">
+                hours of Azu's waves (log scale)
+              </text>
+              <path
+                d="M72.2 130.6 L146.7 109.3 L245.8 84.7"
+                fill="none"
+                stroke="var(--scale)"
+                stroke-width="2"
+                stroke-linejoin="round"
+                stroke-linecap="round"
+              />
+              <g tabindex="0">
+                <title>v1: 9.2 h, 0.304</title>
+                <circle cx="72.2" cy="130.6" r="12" fill="transparent" />
+                <circle
+                  cx="72.2"
+                  cy="130.6"
+                  r="4"
+                  fill="var(--scale)"
+                  stroke="var(--panel)"
+                  stroke-width="2"
+                />
+              </g>
+              <g tabindex="0">
+                <title>v1b: 16.6 h, 0.318</title>
+                <circle cx="146.7" cy="109.3" r="12" fill="transparent" />
+                <circle
+                  cx="146.7"
+                  cy="109.3"
+                  r="4"
+                  fill="var(--scale)"
+                  stroke="var(--panel)"
+                  stroke-width="2"
+                />
+              </g>
+              <g tabindex="0">
+                <title>v1c, seed 0: 36.4 h, 0.344</title>
+                <circle cx="245.8" cy="72.3" r="12" fill="transparent" />
+                <circle
+                  cx="245.8"
+                  cy="72.3"
+                  r="4"
+                  fill="var(--scale)"
+                  stroke="var(--panel)"
+                  stroke-width="2"
+                />
+              </g>
+              <g tabindex="0">
+                <title>v1c, seed 1: 36.4 h, 0.330</title>
+                <circle cx="245.8" cy="92.8" r="12" fill="transparent" />
+                <circle
+                  cx="245.8"
+                  cy="92.8"
+                  r="4"
+                  fill="var(--scale)"
+                  stroke="var(--panel)"
+                  stroke-width="2"
+                />
+              </g>
+              <g tabindex="0">
+                <title>v1c, seed 2: 36.4 h, 0.332</title>
+                <circle cx="245.8" cy="88.9" r="12" fill="transparent" />
+                <circle
+                  cx="245.8"
+                  cy="88.9"
+                  r="4"
+                  fill="var(--scale)"
+                  stroke="var(--panel)"
+                  stroke-width="2"
+                />
+              </g>
+              <text x="254.8" y="76.7" font-weight="600">0.34</text>
+              <text x="314" y="16" font-weight="600">Left stick r, x</text>
+              <line
+                x1="344"
+                x2="574"
+                y1="180.0"
+                y2="180.0"
+                stroke="var(--line)"
+                stroke-width="1"
+              />
+              <text x="338" y="184.0" text-anchor="end" class="t-muted">
+                0.43
+              </text>
+              <line
+                x1="344"
+                x2="574"
+                y1="107.0"
+                y2="107.0"
+                stroke="var(--line)"
+                stroke-width="1"
+              />
+              <text x="338" y="111.0" text-anchor="end" class="t-muted">
+                0.48
+              </text>
+              <line
+                x1="344"
+                x2="574"
+                y1="34.0"
+                y2="34.0"
+                stroke="var(--line)"
+                stroke-width="1"
+              />
+              <text x="338" y="38.0" text-anchor="end" class="t-muted">
+                0.53
+              </text>
+              <text x="372.2" y="196" text-anchor="middle" class="t-muted">
+                9.2
+              </text>
+              <text x="446.7" y="196" text-anchor="middle" class="t-muted">
+                16.6
+              </text>
+              <text x="545.8" y="196" text-anchor="middle" class="t-muted">
+                36.4
+              </text>
+              <text x="459.0" y="214" text-anchor="middle" class="t-faint">
+                hours of Azu's waves (log scale)
+              </text>
+              <path
+                d="M372.2 124.7 L446.7 110.9 L545.8 90.9"
+                fill="none"
+                stroke="var(--scale)"
+                stroke-width="2"
+                stroke-linejoin="round"
+                stroke-linecap="round"
+              />
+              <g tabindex="0">
+                <title>v1: 9.2 h, 0.468</title>
+                <circle cx="372.2" cy="124.7" r="12" fill="transparent" />
+                <circle
+                  cx="372.2"
+                  cy="124.7"
+                  r="4"
+                  fill="var(--scale)"
+                  stroke="var(--panel)"
+                  stroke-width="2"
+                />
+              </g>
+              <g tabindex="0">
+                <title>v1b: 16.6 h, 0.477</title>
+                <circle cx="446.7" cy="110.9" r="12" fill="transparent" />
+                <circle
+                  cx="446.7"
+                  cy="110.9"
+                  r="4"
+                  fill="var(--scale)"
+                  stroke="var(--panel)"
+                  stroke-width="2"
+                />
+              </g>
+              <g tabindex="0">
+                <title>v1c, seed 0: 36.4 h, 0.488</title>
+                <circle cx="545.8" cy="95.5" r="12" fill="transparent" />
+                <circle
+                  cx="545.8"
+                  cy="95.5"
+                  r="4"
+                  fill="var(--scale)"
+                  stroke="var(--panel)"
+                  stroke-width="2"
+                />
+              </g>
+              <g tabindex="0">
+                <title>v1c, seed 1: 36.4 h, 0.497</title>
+                <circle cx="545.8" cy="82.6" r="12" fill="transparent" />
+                <circle
+                  cx="545.8"
+                  cy="82.6"
+                  r="4"
+                  fill="var(--scale)"
+                  stroke="var(--panel)"
+                  stroke-width="2"
+                />
+              </g>
+              <g tabindex="0">
+                <title>v1c, seed 2: 36.4 h, 0.489</title>
+                <circle cx="545.8" cy="94.6" r="12" fill="transparent" />
+                <circle
+                  cx="545.8"
+                  cy="94.6"
+                  r="4"
+                  fill="var(--scale)"
+                  stroke="var(--panel)"
+                  stroke-width="2"
+                />
+              </g>
+              <text x="554.8" y="82.9" font-weight="600">0.49</text>
+              <text x="614" y="16" font-weight="600">Camera turn r, x</text>
+              <line
+                x1="644"
+                x2="874"
+                y1="180.0"
+                y2="180.0"
+                stroke="var(--line)"
+                stroke-width="1"
+              />
+              <text x="638" y="184.0" text-anchor="end" class="t-muted">
+                0.39
+              </text>
+              <line
+                x1="644"
+                x2="874"
+                y1="107.0"
+                y2="107.0"
+                stroke="var(--line)"
+                stroke-width="1"
+              />
+              <text x="638" y="111.0" text-anchor="end" class="t-muted">
+                0.44
+              </text>
+              <line
+                x1="644"
+                x2="874"
+                y1="34.0"
+                y2="34.0"
+                stroke="var(--line)"
+                stroke-width="1"
+              />
+              <text x="638" y="38.0" text-anchor="end" class="t-muted">
+                0.49
+              </text>
+              <text x="672.2" y="196" text-anchor="middle" class="t-muted">
+                9.2
+              </text>
+              <text x="746.7" y="196" text-anchor="middle" class="t-muted">
+                16.6
+              </text>
+              <text x="845.8" y="196" text-anchor="middle" class="t-muted">
+                36.4
+              </text>
+              <text x="759.0" y="214" text-anchor="middle" class="t-faint">
+                hours of Azu's waves (log scale)
+              </text>
+              <path
+                d="M672.2 100.9 L746.7 95.4 L845.8 93.4"
+                fill="none"
+                stroke="var(--scale)"
+                stroke-width="2"
+                stroke-linejoin="round"
+                stroke-linecap="round"
+              />
+              <g tabindex="0">
+                <title>v1: 9.2 h, 0.444</title>
+                <circle cx="672.2" cy="100.9" r="12" fill="transparent" />
+                <circle
+                  cx="672.2"
+                  cy="100.9"
+                  r="4"
+                  fill="var(--scale)"
+                  stroke="var(--panel)"
+                  stroke-width="2"
+                />
+              </g>
+              <g tabindex="0">
+                <title>v1b: 16.6 h, 0.448</title>
+                <circle cx="746.7" cy="95.4" r="12" fill="transparent" />
+                <circle
+                  cx="746.7"
+                  cy="95.4"
+                  r="4"
+                  fill="var(--scale)"
+                  stroke="var(--panel)"
+                  stroke-width="2"
+                />
+              </g>
+              <g tabindex="0">
+                <title>v1c, seed 0: 36.4 h, 0.449</title>
+                <circle cx="845.8" cy="93.3" r="12" fill="transparent" />
+                <circle
+                  cx="845.8"
+                  cy="93.3"
+                  r="4"
+                  fill="var(--scale)"
+                  stroke="var(--panel)"
+                  stroke-width="2"
+                />
+              </g>
+              <g tabindex="0">
+                <title>v1c, seed 1: 36.4 h, 0.449</title>
+                <circle cx="845.8" cy="93.1" r="12" fill="transparent" />
+                <circle
+                  cx="845.8"
+                  cy="93.1"
+                  r="4"
+                  fill="var(--scale)"
+                  stroke="var(--panel)"
+                  stroke-width="2"
+                />
+              </g>
+              <g tabindex="0">
+                <title>v1c, seed 2: 36.4 h, 0.449</title>
+                <circle cx="845.8" cy="93.8" r="12" fill="transparent" />
+                <circle
+                  cx="845.8"
+                  cy="93.8"
+                  r="4"
+                  fill="var(--scale)"
+                  stroke="var(--panel)"
+                  stroke-width="2"
+                />
+              </g>
+              <text x="854.8" y="85.4" font-weight="600">0.45</text>
+            </g>
+          </svg>
+        </div>
+        <h3>What is on screen: one seed, 7 h of Azu</h3>
+        <p>
+          v1's recipe on the 95 jobs (7.0 h of waves, 8,000 steps as v1) and
+          then your 12 jobs, without (<code>sc-no</code>) and with
+          (<code>sc-yes</code>) the scene features, seed 0.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Held-out set, policy</th>
+                <th>Button F1 (latch cv)</th>
+                <th>Onsets ±2</th>
+                <th>Merged presses F1</th>
+                <th>ZR / ZL hold IoU</th>
+                <th>Camera turn r x / y</th>
+                <th>Turn r x, 0.5 s</th>
+                <th>Left stick r x / y</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Your jobs, without scene</td>
+                <td class="num">0.31</td>
+                <td class="num">0.13</td>
+                <td class="num">0.17</td>
+                <td class="num">0.37</td>
+                <td class="num">0.44 / 0.33</td>
+                <td class="num">0.68</td>
+                <td class="num">0.46 / 0.47</td>
+              </tr>
+              <tr>
+                <td>Your jobs, with scene</td>
+                <td class="num">0.33</td>
+                <td class="num">0.13</td>
+                <td class="num">0.18</td>
+                <td class="num">0.37</td>
+                <td class="num">0.44 / 0.35</td>
+                <td class="num">0.67</td>
+                <td class="num">0.46 / 0.47</td>
+              </tr>
+              <tr>
+                <td>Azu's held-out stream, without scene</td>
+                <td class="num">0.42</td>
+                <td class="num">0.16</td>
+                <td class="num">0.20</td>
+                <td class="num">0.37</td>
+                <td class="num">0.49 / 0.33</td>
+                <td class="num">0.70</td>
+                <td class="num">0.57 / 0.51</td>
+              </tr>
+              <tr>
+                <td>Azu's held-out stream, with scene</td>
+                <td class="num">0.44</td>
+                <td class="num">0.19</td>
+                <td class="num">0.24</td>
+                <td class="num">0.39</td>
+                <td class="num">0.47 / 0.36</td>
+                <td class="num">0.67</td>
+                <td class="num">0.56 / 0.49</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="cards">
+          <article class="card" style="--c: var(--head)">
+            <span class="tag">The scene</span>
+            <h3>Buttons see it, the camera does not</h3>
+            <p>
+              On Azu's held-out stream the scene lifts press onsets from 0.16 to
+              0.19, merged presses from 0.20 to 0.24 and button F1 from 0.42 to
+              0.44; on your jobs button F1 from 0.31 to 0.33. The camera and the
+              stick do not move (turn r 0.49 / 0.33 against 0.47 / 0.36). One
+              seed: the button gain is larger than the spread of section 10's
+              seeds, the rest within it. Its training loss on Azu fell further
+              (2.97 against 3.11) while the held-out stream's did not (3.24
+              against 3.20): on 7 h the scene also lets it recognise the jobs it
+              trained on. Worth scene features for all of his jobs (about 3.5 h
+              of GPU at 20 times real time) and more seeds.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--audio)">
+            <span class="tag">The special</span>
+            <h3>Not one in time</h3>
+            <p>
+              Azu pressed the special 81 times in the held-out stream; neither
+              policy predicted one there (onset F1 0.00), and on your jobs the
+              scene policy tried 4 times, none at your 6. Its head stays in
+              training; its timing needs more than these features.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--time)">
+            <span class="tag">Not run in time</span>
+            <h3>Rotary memory, bigger transformers</h3>
+            <p>
+              Rotary positions and the kept keys and values are written and
+              tested (the cached stream gives the whole window's output while
+              the stream fits the context); the 2 s and 8 s runs and their time
+              a frame were queued behind <code>v1c-all</code>
+              (<code>runs/policy/v2-ladder/scale-s13m-*-rope.json</code>). Not
+              started: 50M and 150M transformers, a history every frame for 2 s
+              and a few frames a second back to 20 s, and a time-since-wave-
+              start input from the HUD's wave starts (rather than a reset: the
+              intermission still shows where the eggs and the basket are).
+            </p>
+          </article>
+        </div>
+      </section>
+
       <section aria-labelledby="h-compute">
-        <span class="eyebrow">11 · what it costs</span>
+        <span class="eyebrow">12 · what it costs</span>
         <h2 id="h-compute">Compute, measured and estimated</h2>
         <p>
           Measured on the RTX 4070 SUPER (12 GB, of which a desktop leaves about
@@ -4990,13 +5560,13 @@
           </article>
         </div>
         <p class="note">
-          Flagged for you (section 13): which resolution the policy should use.
+          Flagged for you (section 14): which resolution the policy should use.
           v0 uses 640×360 so it starts from IDM v3's weights unchanged.
         </p>
       </section>
 
       <section aria-labelledby="h-risks">
-        <span class="eyebrow">12 · what can go wrong</span>
+        <span class="eyebrow">13 · what can go wrong</span>
         <h2 id="h-risks">Risks</h2>
         <div class="table-wrap">
           <table>
@@ -5094,7 +5664,7 @@
                   GPU memory and several GB of RAM
                 </td>
                 <td>
-                  Your call (section 13): run the bot on the 4080 / 5080 machine
+                  Your call (section 14): run the bot on the 4080 / 5080 machine
                   over the preview, or allow inference during recording;
                   training only when nothing else runs
                 </td>
@@ -5113,7 +5683,7 @@
       </section>
 
       <section aria-labelledby="h-questions">
-        <span class="eyebrow">13 · for you</span>
+        <span class="eyebrow">14 · for you</span>
         <h2 id="h-questions">Open questions</h2>
         <ul class="plain">
           <li>
@@ -5142,7 +5712,7 @@
             are your "Booyah!" bursts cheering, or part of the play?
           </li>
           <li>
-            <b>Resolution for the policy</b> (section 11): 640×360 like the IDM,
+            <b>Resolution for the policy</b> (section 12): 640×360 like the IDM,
             480×270, 320×180, or two views. No decision taken; v0 is 360p.
           </li>
           <li>
@@ -5175,7 +5745,7 @@
       </section>
 
       <section aria-labelledby="h-scripts">
-        <span class="eyebrow">14 · what exists now</span>
+        <span class="eyebrow">15 · what exists now</span>
         <h2 id="h-scripts">The scripts</h2>
         <ul class="plain">
           <li>
@@ -5233,6 +5803,19 @@
             and any v1 (<code>--policy</code>) from the cached tokens, as live;
             <code>--latency</code>, <code>--preview DIR</code>,
             <code>--save-latch</code>.
+          </li>
+          <li>
+            <code>agentzero-scene --jobs FILE --sessions</code>: SigLIP 2's view
+            of every third frame (pooled and 2 × 2 cells) cached beside the
+            IDM's tokens (<code>.cache/corpus/scene/</code>);
+            <code>agentzero-policy-tokens</code> reads them with
+            <code>--scene</code>, and also takes <code>--subset</code>,
+            <code>--hold-out</code> (a corpus stream kept out and validated on),
+            <code>--hidden</code>, <code>--layers</code>, <code>--heads</code>,
+            <code>--fresh</code>, <code>--rope</code> and
+            <code>--int8-tokens</code>;
+            <code>agentzero-future-eval --azu FILE --effect --scene DIR</code>
+            scores on the held-out stream too.
           </li>
           <li>
             <code
