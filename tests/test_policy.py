@@ -53,6 +53,7 @@ from agentzero.policy.model import (
     rotate,
 )
 from agentzero.policy.scene import EVERY, SCENE_DIM, scene_file
+from agentzero.policy.stream import StreamWindows, pack, to_float
 from agentzero.policy.tokens import (
     FutureHead,
     TokenWindows,
@@ -410,6 +411,68 @@ def test_token_windows(tmp_path):
         calibrated(np.array([0.5, 0.0, 1.0]), np.array([3.0, 3.0, 3.0])),
         [0.25, 0.0, 1.0],
     )
+
+
+def test_streamed_windows_are_the_token_windows(tmp_path):
+    # Two jobs packed to disk give the batches TokenWindows gives from int8
+    # tokens on the device: the same windows in the same order, the same
+    # targets, the scene within an int8 step
+    rng = np.random.default_rng(0)
+    weight = np.full(22, 2.0, np.float32)
+    for job, frames in (("a/job-00", 50), ("b/job-01", 41)):
+        (tmp_path / job).parent.mkdir(parents=True, exist_ok=True)
+        np.savez(
+            tmp_path / f"{job}.npz",
+            tokens=rng.normal(size=(frames, 8)).astype(np.float16),
+            valid=np.arange(frames) >= HISTORY,
+            in_wave=rng.random(frames) < 0.8,
+            button_probs=rng.random((frames, 22)).astype(np.float16),
+            sticks=rng.random((frames, 4)).astype(np.float32),
+            gyro=rng.normal(size=(frames, 3)).astype(np.float32),
+        )
+        samples = (frames + EVERY - 1) // EVERY
+        scene_file(tmp_path / "scene", job).parent.mkdir(parents=True, exist_ok=True)
+        np.savez(
+            scene_file(tmp_path / "scene", job),
+            scene=rng.normal(size=(samples, SCENE_DIM)).astype(np.float16),
+        )
+    names = ["a/job-00", "b/job-01"]
+    pack(tmp_path, names, weight, tmp_path / "pack", tmp_path / "scene")
+    coef = np.array([7.7, -0.01, -4.9], np.float32)
+    tracks = corpus_tracks(
+        tmp_path, coef, np.zeros(3, np.float32), weight, int8=True,
+        scene=tmp_path / "scene",
+    )  # fmt: skip
+    length, lead = 8, 4
+    windows = TokenWindows(tracks, length, lead, stride=1, min_context=3)
+    stream = StreamWindows(
+        tmp_path / "pack", None, length, lead, coef, min_context=3, scene=True
+    )
+    assert len(stream) == len(windows)
+    picked = [0, 7, len(windows) - 1, 20, len(windows) - 2]
+    batch = to_float(stream[picked])
+    # Each job's scene in 127 steps of its largest size: a step at most this
+    largest = [
+        np.abs(np.load(scene_file(tmp_path / "scene", job))["scene"]).max(0)
+        for job in names
+    ]
+    step = np.max(largest, 0).astype(np.float32) / 127
+    for i, n in enumerate(picked):
+        item = windows[n]
+        torch.testing.assert_close(batch["tokens"][i], item["tokens"])
+        for key in ("mask", "sticks", "gyro", "turn_coef"):
+            torch.testing.assert_close(batch[key][i], item[key])
+        torch.testing.assert_close(
+            batch["buttons"][i].float(), item["buttons"], atol=1e-3, rtol=1e-3
+        )
+        error = (batch["scene"][i] - item["scene"].float()).abs().numpy()
+        assert (error <= step / 2 + 1e-3).all()
+    # A run's jobs by name; the button rates of what it trains on
+    only = StreamWindows(tmp_path / "pack", {"b/job-01"}, length, lead, coef)
+    assert len(only) == 41 - HISTORY - length - lead + 1 and "scene" not in only[[0]]
+    mask = np.load(tmp_path / "b/job-01.npz")["in_wave"]
+    probs = calibrated(np.load(tmp_path / "b/job-01.npz")["button_probs"], weight)
+    np.testing.assert_allclose(only.rates(), probs[mask].mean(0), atol=1e-3)
 
 
 @pytest.fixture(scope="module")

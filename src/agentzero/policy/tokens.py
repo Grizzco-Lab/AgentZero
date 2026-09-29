@@ -43,18 +43,27 @@ shapes what the transformer keeps; the actions are read as before, so the
 checkpoint plays as any v1 (the head rides along as ``future_head``). On
 36.4 h of Azu it scored as the same recipe without it.
 
+``--stream`` reads the corpus's windows from disk instead of keeping its
+tokens (and scene features) on the GPU (:mod:`agentzero.policy.stream`:
+packed once as int8, read a batch at a time by ``--workers`` DataLoader
+workers, scaled back on the GPU): the scene features of all of Azu's jobs
+fit neither the card nor the RAM.
+
 Usage::
 
     uv run agentzero-policy-tokens --init-idm runs/v4/best.pt --corpus
         [--cache .cache/corpus/v4] --out runs/policy/v1-azu [--steps N]
-        [--future-weight 1]
+        [--future-weight 1] [--stream [--workers 3]] [--scene .cache/corpus/scene]
+        [--save-every N]
     uv run agentzero-policy-tokens --init runs/policy/v1-azu/best.pt
         --out runs/policy/v1 [--steps N] [--future-weight 1]
 """
 
 import argparse
+import functools
 import json
 import math
+import os
 import random
 import time
 from dataclasses import dataclass
@@ -63,10 +72,11 @@ from pathlib import Path
 import numpy as np
 import torch
 from torch import nn
-from torch.utils.data import DataLoader, Dataset, RandomSampler
+from torch.utils.data import BatchSampler, DataLoader, Dataset, RandomSampler
 
 from agentzero.corpus.store import read_segments
 from agentzero.data.controller import BUTTON_NAMES
+from agentzero.data.dataset import exit_with
 from agentzero.data.session import find_sessions, load_session, skipped_sessions
 from agentzero.idm.actions import targets
 from agentzero.idm.model import COMPONENT_WEIGHT, button_pos_weight, idm_loss
@@ -475,7 +485,26 @@ def main() -> None:
         action="store_true",
         help="the corpus's tokens as int8 on the GPU (room for bigger models)",
     )
+    parser.add_argument(
+        "--stream",
+        action="store_true",
+        help="read the corpus's windows from disk (int8, packed once) rather "
+        "than keep them on the GPU",
+    )
+    parser.add_argument(
+        "--workers", type=int, default=3, help="processes reading --stream's windows"
+    )
+    parser.add_argument(
+        "--save-every",
+        type=int,
+        default=0,
+        help="also keep step-N.pt every this many steps (at validations; 0: none)",
+    )
     args = parser.parse_args()
+    if args.stream and not args.corpus:
+        raise SystemExit("--stream reads the corpus: --corpus")
+    if args.stream and args.future_weight > 0:
+        raise SystemExit("--stream has no future tokens (--future-weight)")
     yield_to_desktop()
     random.seed(args.seed)
     np.random.seed(args.seed)
@@ -563,9 +592,23 @@ def main() -> None:
         if args.subset:
             chosen = held_out(args.subset)
             jobs = {j for j in jobs if j in chosen or j.split("/")[0] in chosen}
-        train_tracks = corpus_tracks(
-            args.cache, coef, bias, weight, jobs, device, args.int8_tokens, scene
-        )
+        if args.stream:  # imported here: it imports this module
+            from agentzero.policy.stream import StreamWindows, ensure_pack, to_float
+
+            train_set = StreamWindows(
+                ensure_pack(args.cache, args.corpus_dir, scene),
+                jobs,
+                args.context,
+                args.lead,
+                coef,
+                args.min_context,
+                scene is not None,
+            )
+            train_tracks = train_set.names
+        else:
+            train_tracks = corpus_tracks(
+                args.cache, coef, bias, weight, jobs, device, args.int8_tokens, scene
+            )
         labelled = len(list(args.cache.glob("*/job-*.npz")))
         print(
             f"{len(train_tracks)} of {labelled} labelled jobs in the index "
@@ -575,13 +618,17 @@ def main() -> None:
     else:
         train_tracks, azu_tracks = own_train, []
     future = args.future_horizon if args.future_weight > 0 else 0
-    train_set = TokenWindows(
-        train_tracks, args.context, args.lead, 1, args.min_context, future
-    )
+    if args.stream:
+        counted, rates = train_set.counted, train_set.rates()
+    else:
+        train_set = TokenWindows(
+            train_tracks, args.context, args.lead, 1, args.min_context, future
+        )
+        counted = sum(int(t.mask.sum()) for t in train_tracks)
+        rates = token_rates(train_tracks)
     val_set = TokenWindows(
         val_tracks, args.context, args.lead, args.context, args.min_context
     )
-    counted = sum(int(t.mask.sum()) for t in train_tracks)
     print(
         f"{len(train_tracks)} training tracks "
         f"({'corpus, IDM labels' if args.corpus else 'own job sessions'}), "
@@ -589,7 +636,6 @@ def main() -> None:
         f"{len(val_set)} validation windows; lead {args.lead} frames",
         flush=True,
     )
-    rates = token_rates(train_tracks)
     pos_weight = (
         button_pos_weight(rates, args.pos_weight_cap).to(device)
         if args.pos_weight_cap > 0
@@ -638,7 +684,21 @@ def main() -> None:
     sampler = RandomSampler(
         train_set, True, args.steps * args.batch, generator=generator
     )
-    train_loader = DataLoader(train_set, args.batch, sampler=sampler, drop_last=True)
+    if args.stream:  # a batch an item, read and pinned beside the training
+        train_loader = DataLoader(
+            train_set,
+            None,
+            sampler=BatchSampler(sampler, args.batch, drop_last=True),
+            num_workers=args.workers,
+            pin_memory=device.type == "cuda",
+            persistent_workers=args.workers > 0,
+            prefetch_factor=4 if args.workers > 0 else None,
+            worker_init_fn=functools.partial(exit_with, os.getpid()),
+        )
+    else:
+        train_loader = DataLoader(
+            train_set, args.batch, sampler=sampler, drop_last=True
+        )
     val_loader = DataLoader(val_set, 64)
     azu_loader = DataLoader(
         TokenWindows(
@@ -654,6 +714,8 @@ def main() -> None:
     print(f"training {args.steps} steps, output in {args.out}", flush=True)
     for step, batch in enumerate(train_loader, 1):
         batch = to_device(batch, device)
+        if args.stream:
+            batch = to_float(batch)
         for group in optimizer.param_groups:
             group["lr"] = group["base_lr"] * lr_factor(
                 step - 1, args.steps, args.warmup
@@ -741,6 +803,16 @@ def main() -> None:
             if head is not None:
                 extra = {"future_head": head.state_dict()}
             save(args.out / "last.pt", model, optimizer, step, best, args, **extra)
+            if args.save_every and step % args.save_every == 0:
+                save(
+                    args.out / f"step-{step}.pt",
+                    model,
+                    optimizer,
+                    step,
+                    best,
+                    args,
+                    **extra,
+                )
             if improved:
                 save(args.out / "best.pt", model, optimizer, step, best, args, **extra)
             if args.patience and stale >= args.patience:
