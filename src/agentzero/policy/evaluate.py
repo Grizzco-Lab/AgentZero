@@ -316,6 +316,11 @@ def save_latch(path: Path, params: dict[str, np.ndarray]) -> None:
     torch.save(saved, path)
 
 
+CV_FOLDS = 3
+"""Folds of tracks ``latch_cv`` tunes and scores the latch in (one track a
+fold up to that many)."""
+
+
 def score(
     tracks: list[Track],
     predictions: list[dict[str, np.ndarray]],
@@ -383,10 +388,12 @@ def score(
         thresholds = latched.press  # buttons too rare to tune keep them
         params = tune_latch(probs, truth["buttons"], mask, thresholds, starts)
         latched = ButtonLatch(params["press"], params["release"], params["hold"])
-        # Honest: each track's buttons from a latch tuned on the others
+        # Honest: each track's buttons from a latch tuned on the others (in
+        # at most CV_FOLDS folds of tracks, so many tracks stay quick)
         cv = np.zeros_like(truth["buttons"])
-        for k in range(len(tracks) if len(tracks) > 1 else 0):
-            own = owners == k
+        folds = owners % CV_FOLDS
+        for k in range(min(len(tracks), CV_FOLDS) if len(tracks) > 1 else 0):
+            own = folds == k
             other = tune_latch(
                 probs[~own],
                 truth["buttons"][~own],
