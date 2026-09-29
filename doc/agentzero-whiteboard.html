@@ -770,9 +770,11 @@
               your jobs 0.48 against 0.47, 0.71 against 0.67) and the buttons a
               little (button F1 ±2 0.44 and 0.55): the best offline policy yet
               (<code>runs/policy/f12-yes</code>), playable once the live loop
-              runs SigLIP. IDM v5a (the effect-aware loss options) scores as v4.
-              On the Switch next: <code>f12-no-s1</code> (rotary 8 s, no scene),
-              with and without <code>--aim mode</code>. Section 11.
+              runs SigLIP. A transformer four times as big (50M) scores as the
+              13M one and overfits sooner. IDM v5a (the effect-aware loss
+              options) scores as v4. On the Switch next:
+              <code>f12-no-s1</code> (rotary 8 s, no scene), with and without
+              <code>--aim mode</code>. Section 11.
             </li>
             <!-- /day summary en -->
             <li>
@@ -974,7 +976,8 @@
               r 0.57 对 0.52，0.5 秒内 0.75 对 0.70；你的对局：0.48 对
               0.47，0.71 对 0.67），按键也略有提升（±2 帧按键 F1 0.44 和
               0.55）：这是目前离线最好的策略（<code>runs/policy/f12-yes</code>），等实时循环能跑
-              SigLIP 才能上机。IDM v5a（效果感知的损失选项）与 v4
+              SigLIP 才能上机。大四倍的 Transformer（50M）成绩与 13M
+              相当，而且更早过拟合。 IDM v5a（效果感知的损失选项）与 v4
               持平。上机建议：<code>f12-no-s1</code>（旋转 8
               秒，无画面特征），分别用和不用 <code>--aim mode</code> 试。见第 11
               节。
@@ -6317,7 +6320,7 @@
           without, 2.96 and 2.95 with). At 65 h, 12,000 steps of 32 windows are
           enough, longer windows or not; the table compares at 12,000 (seed 0
           without the scene is <code>s13m-8s-rope</code>, the same recipe as
-          yesterday) and shows the 30,000-step pair beside
+          yesterday) and shows the 50M run and the 30,000-step pair beside
           (<code>runs/policy/f12-*</code>, <code>f8-*</code>;
           <code>v2-ladder/full-8s.json</code>).
         </p>
@@ -6328,6 +6331,7 @@
                 <th>Score</th>
                 <th>8 s, no scene (2 seeds)</th>
                 <th>8 s, scene (2 seeds)</th>
+                <th>8 s, scene, 50M</th>
                 <th>8 s, no scene, 30,000 steps</th>
                 <th>8 s, scene, 30,000 steps</th>
                 <th>2 s, v1c-all (2 seeds)</th>
@@ -6335,7 +6339,7 @@
             </thead>
             <tbody>
               <tr>
-                <th colspan="6">
+                <th colspan="7">
                   Your three held-out jobs: 35,453 targets, your input
                 </th>
               </tr>
@@ -6343,6 +6347,7 @@
                 <td>Button F1, ±2 frames</td>
                 <td class="num">0.43</td>
                 <td class="num">0.44</td>
+                <td class="num">0.46</td>
                 <td class="num">0.43</td>
                 <td class="num">0.44</td>
                 <td class="num">0.41</td>
@@ -6352,6 +6357,7 @@
                 <td class="num">0.19</td>
                 <td class="num">0.20</td>
                 <td class="num">0.18</td>
+                <td class="num">0.18</td>
                 <td class="num">0.17</td>
                 <td class="num">0.17</td>
               </tr>
@@ -6359,6 +6365,7 @@
                 <td>Hold IoU, ZR and ZL</td>
                 <td class="num">0.40</td>
                 <td class="num">0.38</td>
+                <td class="num">0.39</td>
                 <td class="num">0.41</td>
                 <td class="num">0.37</td>
                 <td class="num">0.36</td>
@@ -6367,6 +6374,7 @@
                 <td>Camera turn r, x / y</td>
                 <td class="num">0.46 / 0.36</td>
                 <td class="num">0.48 / 0.38</td>
+                <td class="num">0.49 / 0.39</td>
                 <td class="num">0.46 / 0.35</td>
                 <td class="num">0.47 / 0.37</td>
                 <td class="num">0.45 / 0.34</td>
@@ -6375,6 +6383,7 @@
                 <td>Turn r over 0.5 s, x / y</td>
                 <td class="num">0.67 / 0.49</td>
                 <td class="num">0.71 / 0.53</td>
+                <td class="num">0.70 / 0.53</td>
                 <td class="num">0.66 / 0.45</td>
                 <td class="num">0.69 / 0.50</td>
                 <td class="num">0.70 / 0.52</td>
@@ -6383,6 +6392,7 @@
                 <td>Left stick r, x / y</td>
                 <td class="num">0.52 / 0.54</td>
                 <td class="num">0.52 / 0.54</td>
+                <td class="num">0.52 / 0.56</td>
                 <td class="num">0.52 / 0.55</td>
                 <td class="num">0.52 / 0.54</td>
                 <td class="num">0.49 / 0.50</td>
@@ -6391,18 +6401,20 @@
                 <td>Presses a minute, ZR ZL B A R (yours 94)</td>
                 <td class="num">126 (1.3×)</td>
                 <td class="num">122 (1.3×)</td>
+                <td class="num">121 (1.3×)</td>
                 <td class="num">126 (1.3×)</td>
                 <td class="num">122 (1.3×)</td>
                 <td class="num">128 (1.4×)</td>
               </tr>
               <tr>
-                <th colspan="6">
+                <th colspan="7">
                   Azu's held-out stream: 133,458 targets, IDM v4's labels
                 </th>
               </tr>
               <tr>
                 <td>Button F1, ±2 frames</td>
                 <td class="num">0.53</td>
+                <td class="num">0.55</td>
                 <td class="num">0.55</td>
                 <td class="num">0.53</td>
                 <td class="num">0.55</td>
@@ -6412,6 +6424,7 @@
                 <td>Merged presses F1</td>
                 <td class="num">0.23</td>
                 <td class="num">0.23</td>
+                <td class="num">0.25</td>
                 <td class="num">0.21</td>
                 <td class="num">0.21</td>
                 <td class="num">0.22</td>
@@ -6420,6 +6433,7 @@
                 <td>Hold IoU, ZR and ZL</td>
                 <td class="num">0.39</td>
                 <td class="num">0.39</td>
+                <td class="num">0.40</td>
                 <td class="num">0.38</td>
                 <td class="num">0.41</td>
                 <td class="num">0.38</td>
@@ -6428,6 +6442,7 @@
                 <td>Camera turn r, x / y</td>
                 <td class="num">0.52 / 0.39</td>
                 <td class="num">0.57 / 0.43</td>
+                <td class="num">0.55 / 0.41</td>
                 <td class="num">0.51 / 0.37</td>
                 <td class="num">0.54 / 0.41</td>
                 <td class="num">0.52 / 0.34</td>
@@ -6436,6 +6451,7 @@
                 <td>Turn r over 0.5 s, x / y</td>
                 <td class="num">0.70 / 0.54</td>
                 <td class="num">0.75 / 0.55</td>
+                <td class="num">0.73 / 0.54</td>
                 <td class="num">0.67 / 0.48</td>
                 <td class="num">0.70 / 0.48</td>
                 <td class="num">0.73 / 0.59</td>
@@ -6444,6 +6460,7 @@
                 <td>Left stick r, x / y</td>
                 <td class="num">0.59 / 0.54</td>
                 <td class="num">0.61 / 0.55</td>
+                <td class="num">0.61 / 0.56</td>
                 <td class="num">0.59 / 0.54</td>
                 <td class="num">0.60 / 0.53</td>
                 <td class="num">0.58 / 0.53</td>
@@ -6452,6 +6469,7 @@
                 <td>Special onsets, AUC (81)</td>
                 <td class="num">0.90</td>
                 <td class="num">0.91</td>
+                <td class="num">0.93</td>
                 <td class="num">0.91</td>
                 <td class="num">0.92</td>
                 <td class="num">0.90</td>
@@ -6460,6 +6478,7 @@
                 <td>Presses a minute, ZR ZL B A R (his 154)</td>
                 <td class="num">189 (1.2×)</td>
                 <td class="num">179 (1.2×)</td>
+                <td class="num">172 (1.1×)</td>
                 <td class="num">176 (1.1×)</td>
                 <td class="num">163 (1.1×)</td>
                 <td class="num">197 (1.3×)</td>
@@ -6613,7 +6632,7 @@
                   <title>scene, 30,000 steps</title>
                 </path>
                 <path
-                  d="M58.7 131.0 L71.5 155.1"
+                  d="M58.7 131.0 L71.5 155.1 L84.2 161.4 L96.9 169.9 L109.7 180.3 L122.4 178.7 L135.1 179.3 L147.9 175.2 L160.6 171.9 L173.3 168.9 L186.1 165.7 L198.8 165.2"
                   fill="none"
                   stroke="var(--head)"
                   stroke-width="2.5"
@@ -6763,7 +6782,7 @@
                   <title>scene, 30,000 steps</title>
                 </path>
                 <path
-                  d="M58.7 30.0 L71.5 61.3 L84.2 72.6"
+                  d="M58.7 30.0 L71.5 61.3 L84.2 73.4 L96.9 82.0 L109.7 89.5 L122.4 98.7 L135.1 106.2 L147.9 115.8 L160.6 124.3 L173.3 129.8 L186.1 134.2 L198.8 136.2"
                   fill="none"
                   stroke="var(--head)"
                   stroke-width="2.5"
@@ -6857,7 +6876,21 @@
             </p>
           </article>
         </div>
-
+        <h3>A 50M transformer with the scene</h3>
+        <p>
+          The same recipe with the scene and a transformer four times as big
+          (768 wide, 7 layers, 12 heads: 52.1M parameters to train against
+          14.7M), one seed (<code>runs/policy/f12-yes-50m</code>; 108 ms a step,
+          23 min; the last column above). It learns his jobs by heart sooner:
+          his held-out stream's loss is lowest at 5,000 steps (2.97) and back to
+          3.00 at 12,000, above the 13M runs' 2.96 and 2.95. Its scores sit with
+          theirs: on your jobs button F1 ±2 0.46 against 0.44 and turn r 0.49 /
+          0.39 against 0.48 / 0.38, merged presses 0.18 against 0.20; on his
+          stream merged presses 0.25 against 0.23, turn r 0.55 / 0.41 against
+          0.57 / 0.43, the special's AUC 0.93 against 0.91. At 65 h the size is
+          not what limits it: more data, or a stronger dropout, before a bigger
+          model.
+        </p>
         <h3>What to try on the Switch next</h3>
         <div class="cards">
           <article class="card" style="--c: var(--video)">
