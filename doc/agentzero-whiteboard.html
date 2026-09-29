@@ -748,6 +748,33 @@
               in, 6 at 75 s, where a player says 2 to 5: that is what V must
               add. Section 12.
             </li>
+            <!-- day summary en -->
+            <li>
+              <b>The day (2026-09-29, measured):</b> why the camera turns
+              slowly, and all of Azu with the scene. The policy's aim heads are
+              already bins with a cross-entropy; the aim is read as their mean.
+              On your held-out jobs the policy turns at 0.62 / 0.44 of your
+              speed (x / y), 0.89 / 0.83 of his labels'; IDM v4's labels
+              themselves turn at 0.73 / 0.68 of yours (by the most likely bin
+              0.91 / 0.86). Training without the loss on the mean changes
+              nothing; reading the policy's aim by the most likely bin turns 11
+              to 14% faster at the same aim over 0.5 s, a draw as fast as you
+              but at half the correlation; a policy trained on labels read by
+              the mode (1.3 to 1.4 times faster) turns no faster: the slow
+              camera is the policy's own doubt 4 frames ahead. All of his jobs
+              at 8 s (rotary, 12,000 steps; 30,000 learn his jobs by heart), the
+              scene now streamed from disk (<code>--stream</code>: int8, 16.6
+              GB, as fast as the loader that keeps it on the GPU, 5.3 GB of
+              RAM): the scene lifts the camera on both sets and both seeds (his
+              stream turn r 0.57 against 0.52, over 0.5 s 0.75 against 0.70;
+              your jobs 0.48 against 0.47, 0.71 against 0.67) and the buttons a
+              little (button F1 ±2 0.44 and 0.55): the best offline policy yet
+              (<code>runs/policy/f12-yes</code>), playable once the live loop
+              runs SigLIP. IDM v5a (the effect-aware loss options) scores as v4.
+              On the Switch next: <code>f12-no-s1</code> (rotary 8 s, no scene),
+              with and without <code>--aim mode</code>. Section 11.
+            </li>
+            <!-- /day summary en -->
             <li>
               <b>For you to decide:</b> which of v1 and v0.1 to test first, and
               whether presses up to 1.5× as often as yours are acceptable or the
@@ -929,6 +956,30 @@
               30 秒时平均差 9 到 11 个蛋，75 秒时差 6 个；而玩家凭观察能估到 2
               到 5 个以内：这就是价值函数 V 需要补上的部分。见第 12 节。
             </li>
+            <!-- day summary zh -->
+            <li>
+              <b>当天（2026-09-29，实测）：</b>镜头为什么转得慢，以及用 Azu
+              的全部对局加画面特征训练。策略的镜头输出本来就是分箱分类（交叉熵），镜头按各分箱的加权平均来读。在你的留出对局上，策略的转动速度只有你的
+              0.62 / 0.44（横 / 纵），是他标签速度的 0.89 / 0.83；而 IDM v4
+              的标签本身只有你实际速度的 0.73 / 0.68（按最可能的分箱读是 0.91 /
+              0.86）。去掉对均值的损失毫无变化；按最可能的分箱读策略的镜头快
+              11–14%，0.5
+              秒内的总转动一样准；随机抽样逐帧和你一样快，但相关系数减半；用按众数重读的标签（速度是原标签的
+              1.3–1.4 倍）训练，策略也没有转得更快：镜头慢的根源是策略对 4
+              帧之后你往哪转没有把握。用他的全部对局训练 8
+              秒（旋转位置编码，12,000 步；30,000
+              步会把他的对局背下来），画面特征改为从磁盘流式读取（<code>--stream</code>：int8，16.6
+              GB，速度与放在显存里相同，内存 5.3
+              GB）：画面特征在两个测试集、两个随机种子上都提升了镜头（他的直播：转动
+              r 0.57 对 0.52，0.5 秒内 0.75 对 0.70；你的对局：0.48 对
+              0.47，0.71 对 0.67），按键也略有提升（±2 帧按键 F1 0.44 和
+              0.55）：这是目前离线最好的策略（<code>runs/policy/f12-yes</code>），等实时循环能跑
+              SigLIP 才能上机。IDM v5a（效果感知的损失选项）与 v4
+              持平。上机建议：<code>f12-no-s1</code>（旋转 8
+              秒，无画面特征），分别用和不用 <code>--aim mode</code> 试。见第 11
+              节。
+            </li>
+            <!-- /day summary zh -->
             <li>
               <b>需要你决定：</b>先测试 v1 还是 v0.1；每分钟按下次数最多是你的
               1.5 倍是否可以接受，还是让锁存更接近 1
@@ -5847,17 +5898,1006 @@
             <span class="tag">Next</span>
             <h3>Bigger transformers, 20 s, the scene on all of Azu</h3>
             <p>
-              Not started: 50M and 150M transformers, 20 s of memory, and a
-              time-since-wave-start input from the HUD's wave starts (rather
-              than a reset: the intermission still shows where the eggs and the
-              basket are). Queued for the night of 2026-09-28: SigLIP 2 features
-              for every labelled job, then the scene A/B again on every 6th job
-              (about 12 h of waves) with rotary 8 s and int8 tokens; the scene
-              features of all 80 h (22 GB in float16) do not fit on the GPU as
-              the loader keeps them.
+              Done since: the night's scene A/B on every 6th job and the day's
+              runs on all of him (below). Not started: 150M transformers, 20 s
+              of memory, and a time-since-wave-start input from the HUD's wave
+              starts (rather than a reset: the intermission still shows where
+              the eggs and the basket are). Queued for the night of 2026-09-28:
+              SigLIP 2 features for every labelled job, then the scene A/B again
+              on every 6th job (about 12 h of waves) with rotary 8 s and int8
+              tokens; the scene features of all 80 h (22 GB in float16) do not
+              fit on the GPU as the loader keeps them.
             </p>
           </article>
         </div>
+        <!-- day 2026-09-29 -->
+        <h3 id="h-day">The day of 2026-09-29: why the camera turns slowly</h3>
+        <p>
+          The camera's slowness (live, pitch at 40% of yours; offline, turn r
+          stuck near 0.45) was put down to regressed heads averaging a turn to
+          the left and a turn to the right into none. The heads are already
+          classifiers: 11 bins a stick axis, 21 a gyro and a turn axis (μ-law,
+          finer near rest), trained with cross-entropy. What averages is the
+          reading: a gyro or turn axis is decoded as the probability-weighted
+          mean of its bins, and live play sends the turn head's mean as gyro;
+          the consistency loss (weight 3, the largest on the aim) is a smooth L1
+          on the turn that mean implies. Three tests on v1c-all's recipe (2 s,
+          all of Azu's labelled waves, then your jobs; two seeds each, the same
+          data, steps and seeds), scored on both held-out sets: the aim read by
+          the mean (as now), by the most likely bin, or by a bin drawn from the
+          probabilities (<code>--aim mean|mode|sample</code>, new in
+          <code>agentzero-play</code> and <code>agentzero-predict</code>); the
+          recipe trained on the bins' cross-entropy alone (<code
+            >--consistency-weight 0</code
+          >); and IDM v4's own labels read the three ways. Speed is the mean
+          size of the turn against the truth's, per frame (1.00: as fast as you,
+          or as his labels); <code>v2-ladder/e-decode.json</code>.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th rowspan="2">Recipe</th>
+                <th rowspan="2">Aim read by</th>
+                <th colspan="3">Your three held-out jobs (your input)</th>
+                <th colspan="3">His held-out stream (IDM v4's labels)</th>
+              </tr>
+              <tr>
+                <th>Turn r, x / y</th>
+                <th>Over 0.5 s</th>
+                <th>Speed, x / y</th>
+                <th>Turn r, x / y</th>
+                <th>Over 0.5 s</th>
+                <th>Speed, x / y</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Control: v1c-all's recipe</td>
+                <td>the mean (now)</td>
+                <td class="num">0.45 / 0.34</td>
+                <td class="num">0.70 / 0.52</td>
+                <td class="num">0.62 / 0.44</td>
+                <td class="num">0.52 / 0.34</td>
+                <td class="num">0.73 / 0.59</td>
+                <td class="num">0.89 / 0.83</td>
+              </tr>
+              <tr>
+                <td></td>
+                <td>the most likely bin</td>
+                <td class="num">0.38 / 0.30</td>
+                <td class="num">0.70 / 0.50</td>
+                <td class="num">0.69 / 0.50</td>
+                <td class="num">0.47 / 0.28</td>
+                <td class="num">0.76 / 0.59</td>
+                <td class="num">0.93 / 0.80</td>
+              </tr>
+              <tr>
+                <td></td>
+                <td>a draw</td>
+                <td class="num">0.23 / 0.15</td>
+                <td class="num">0.60 / 0.43</td>
+                <td class="num">1.00 / 0.94</td>
+                <td class="num">0.27 / 0.15</td>
+                <td class="num">0.64 / 0.48</td>
+                <td class="num">1.36 / 1.64</td>
+              </tr>
+              <tr>
+                <td>Cross-entropy alone</td>
+                <td>the mean (now)</td>
+                <td class="num">0.45 / 0.34</td>
+                <td class="num">0.69 / 0.51</td>
+                <td class="num">0.62 / 0.46</td>
+                <td class="num">0.51 / 0.34</td>
+                <td class="num">0.71 / 0.58</td>
+                <td class="num">0.89 / 0.87</td>
+              </tr>
+              <tr>
+                <td></td>
+                <td>the most likely bin</td>
+                <td class="num">0.38 / 0.29</td>
+                <td class="num">0.69 / 0.50</td>
+                <td class="num">0.69 / 0.51</td>
+                <td class="num">0.46 / 0.28</td>
+                <td class="num">0.75 / 0.58</td>
+                <td class="num">0.94 / 0.82</td>
+              </tr>
+              <tr>
+                <td></td>
+                <td>a draw</td>
+                <td class="num">0.23 / 0.14</td>
+                <td class="num">0.59 / 0.42</td>
+                <td class="num">1.02 / 0.97</td>
+                <td class="num">0.26 / 0.16</td>
+                <td class="num">0.63 / 0.47</td>
+                <td class="num">1.36 / 1.67</td>
+              </tr>
+              <tr>
+                <td>Labels read by the mode</td>
+                <td>the mean (now)</td>
+                <td class="num">0.46 / 0.35</td>
+                <td class="num">0.70 / 0.50</td>
+                <td class="num">0.62 / 0.46</td>
+                <td class="num">0.51 / 0.35</td>
+                <td class="num">0.72 / 0.58</td>
+                <td class="num">0.90 / 0.86</td>
+              </tr>
+              <tr>
+                <td></td>
+                <td>the most likely bin</td>
+                <td class="num">0.38 / 0.30</td>
+                <td class="num">0.68 / 0.49</td>
+                <td class="num">0.65 / 0.50</td>
+                <td class="num">0.44 / 0.28</td>
+                <td class="num">0.73 / 0.57</td>
+                <td class="num">0.93 / 0.80</td>
+              </tr>
+              <tr>
+                <td></td>
+                <td>a draw</td>
+                <td class="num">0.24 / 0.15</td>
+                <td class="num">0.60 / 0.42</td>
+                <td class="num">1.00 / 0.95</td>
+                <td class="num">0.27 / 0.16</td>
+                <td class="num">0.64 / 0.47</td>
+                <td class="num">1.35 / 1.64</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="cards">
+          <article class="card" style="--c: var(--head)">
+            <span class="tag">The loss on the mean</span>
+            <h3>Not the cause</h3>
+            <p>
+              Trained on the bins' cross-entropy alone, the policy scores as the
+              control within 0.02 on every row: turn r 0.45 / 0.34 on your jobs
+              either way, speed 0.62 / 0.46 against 0.62 / 0.44. The consistency
+              loss neither slows nor sharpens the aim.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--time)">
+            <span class="tag">Reading the bins</span>
+            <h3>The mode a little faster, a draw jitters</h3>
+            <p>
+              The most likely bin turns 11 to 14% faster (0.69 / 0.50 of your
+              speed) at a lower correlation frame by frame (0.38 / 0.30), the
+              same over 0.5 s (0.70 / 0.50). A draw turns as fast as you frame
+              by frame (1.00 / 0.94) but at half the correlation (0.23 / 0.15),
+              and its turns cancel: summed over 0.5 s it moves 0.73 / 0.66 as
+              far as you, at r 0.60 / 0.43. No reading gives the speed without
+              giving up the direction.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--audio)">
+            <span class="tag">The labels</span>
+            <h3>Slow before the policy sees them</h3>
+            <p>
+              IDM v4, reading your three held-out sessions, turns at 0.73 / 0.68
+              of your speed (gyro and stick through the turn fit, which the
+              policy's turn targets are made of; its turn head 0.88 / 0.74) at r
+              0.81 / 0.71. Read by the mode: 0.91 / 0.86 at r 0.80 / 0.66; by a
+              draw 1.00 / 0.93 at r 0.69 / 0.51. Against his labels the policy
+              turns at 0.89 / 0.83: most of the gap to your speed (0.62 / 0.44)
+              is in the labels it learnt from; the rest is its own doubt 4
+              frames ahead (a guess that correlates 0.45 with the truth is right
+              to be smaller than it).
+            </p>
+          </article>
+        </div>
+        <p>
+          The labels read by the most likely bin, then: the corpus relabelled
+          from the cached IDM features without decoding video (<code
+            >relabel_aim.py</code
+          >
+          in the day's scratch: IDM v4's transformer and heads over each job's
+          frame vectors in the labeller's windows; read by the mean it gives
+          back the labeller's gyro and turn at r 0.998 or more). Read by the
+          mode, his turns are 1.28 / 1.38 times the mean labels'. v1c-all's
+          recipe on them, two seeds (<code>runs/policy/e-lm</code>,
+          <code>e-lm-s1</code>; the last rows above): the policy turns no
+          faster, 0.62 / 0.46 of your speed against the control's 0.62 / 0.44
+          (0.90 / 0.86 of his mean labels against 0.89 / 0.83), at the same
+          correlation (0.46 / 0.35), and merges presses a little worse (0.14
+          against 0.17). Faster labels widen the policy's guess, not its mean:
+          what keeps the camera slow is its doubt about where you will turn 4
+          frames from now. Only more to go on narrows that (the scene, below:
+          turn r +0.02 to 0.05; the true future, section 10: 0.83 / 0.70).
+        </p>
+        <h3>IDM v5: a loss for what the game shows</h3>
+        <p>
+          v5a: v4's recipe (7,555 steps, the same splits, compiled, no
+          checkpointing, cuDNN benchmark, 2 loader workers; 2 h 10 min) with the
+          effect-aware loss options of <code>ceb457e</code>:
+          <code
+            >--button-sigma 1 --burst-gaps --turn-window 15
+            --camera-reset-frames 5 --component-weight 0.25</code
+          >. Scored on the three validation sessions (35,455 counted frames,
+          your input) with today's predictor, next to v4 labelled again the same
+          way (<code>out/day/</code>).
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Score, three validation sessions</th>
+                <th>v4</th>
+                <th>v5a</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th colspan="3">Every frame, as before</th>
+              </tr>
+              <tr>
+                <td>Button F1 (mean over pressed buttons)</td>
+                <td class="num">0.41</td>
+                <td class="num">0.40</td>
+              </tr>
+              <tr>
+                <td>Onset F1</td>
+                <td class="num">0.25</td>
+                <td class="num">0.24</td>
+              </tr>
+              <tr>
+                <td>Camera turn r, x / y (turn head)</td>
+                <td class="num">0.84 / 0.71</td>
+                <td class="num">0.83 / 0.72</td>
+              </tr>
+              <tr>
+                <td>Gyro r, pitch / yaw</td>
+                <td class="num">0.71 / 0.74</td>
+                <td class="num">0.72 / 0.73</td>
+              </tr>
+              <tr>
+                <td>Right stick x r</td>
+                <td class="num">0.61</td>
+                <td class="num">0.58</td>
+              </tr>
+              <tr>
+                <td>Left stick r, x / y</td>
+                <td class="num">0.69 / 0.66</td>
+                <td class="num">0.68 / 0.66</td>
+              </tr>
+              <tr>
+                <th colspan="3">What the game shows (effect-aware)</th>
+              </tr>
+              <tr>
+                <td>Button F1, ±2 frames</td>
+                <td class="num">0.49</td>
+                <td class="num">0.49</td>
+              </tr>
+              <tr>
+                <td>Onset F1, ±4 frames</td>
+                <td class="num">0.30</td>
+                <td class="num">0.29</td>
+              </tr>
+              <tr>
+                <td>Merged presses F1</td>
+                <td class="num">0.32</td>
+                <td class="num">0.31</td>
+              </tr>
+              <tr>
+                <td>Hold IoU, ZR and ZL</td>
+                <td class="num">0.58</td>
+                <td class="num">0.57</td>
+              </tr>
+              <tr>
+                <td>Turn r over 0.5 s, x / y</td>
+                <td class="num">0.92 / 0.82</td>
+                <td class="num">0.92 / 0.84</td>
+              </tr>
+              <tr>
+                <td>Turn error over 0.5 s, x / y</td>
+                <td class="num">0.38 / 0.51</td>
+                <td class="num">0.38 / 0.49</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          v5a scores as v4: the vertical camera a little better (turn r y 0.72
+          against 0.71, over 0.5 s 0.84 against 0.82, its error 0.49 against
+          0.51), the buttons and the right stick a little worse (merged presses
+          0.31 against 0.32, onset F1 ±4 0.29 against 0.30, right stick x r 0.58
+          against 0.61), all within what another seed moves. Training towards
+          the scores does not move them: v4 stays the labeller. v5b (the camera
+          options alone) runs next.
+        </p>
+        <h3>The night: the scene on every 6th job learns it by heart</h3>
+        <p>
+          Queued the night of 2026-09-28 and scored then
+          (<code>runs/policy/big-no</code>, <code>big-yes</code>;
+          <code>v2-ladder/scene-big.json</code>), not on this page until now:
+          SigLIP 2 features for all 842 labelled jobs (22 GB in float16, 2 h 47
+          min), then the scene A/B on every 6th job (139 jobs, 10.8 h of waves),
+          rotary 8 s from scratch, int8 tokens, 12,000 steps. Both learnt the
+          jobs by heart: his held-out stream's loss rose from 3.13 at step 1,000
+          to 3.73 without the scene and from 3.10 to 4.33 with it, while their
+          training losses fell to 2.67 and 2.26, and they scored below every run
+          of the evening (his stream: turn r over 0.5 s 0.60 and 0.58, merged
+          presses 0.19 and 0.18). 10.8 h is too little for 240-frame windows
+          from scratch, and the scene is the quicker way to memorise. Hence
+          today: all of his jobs, which needs the scene off the GPU.
+        </p>
+        <h3>The scene off the GPU: windows read from disk</h3>
+        <p>
+          <code>agentzero-policy-tokens --stream</code> packs every labelled job
+          the index lists once, next to the cache
+          (<code>.cache/corpus/stream-v4/</code>: the tokens as int8, as
+          <code>--int8-tokens</code> keeps them; the scene features as int8
+          scaled per job and dimension, which loses 1.1% of a dimension's spread
+          at the median and 2.3% at the 99th percentile; one record of targets a
+          frame; 16.6 GB for 842 jobs, packed in 5 minutes). DataLoader workers
+          read each batch's windows with <code>preadv</code> straight into its
+          arrays (no memory map), the batch goes to the GPU pinned and is scaled
+          back to float there. The windows and their order are
+          <code>TokenWindows</code>', so a run samples the same batches: today's
+          first 8 s run matched yesterday's held-out loss at step 1,000 to the
+          third decimal (3.104).
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Rotary 8 s, 32 windows a step</th>
+                <th>Ms a step</th>
+                <th>GPU memory</th>
+                <th>RAM, peak (all its processes)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th colspan="4">Every 6th job and the scene (10.8 h)</th>
+              </tr>
+              <tr>
+                <td>On the GPU (as before)</td>
+                <td class="num">39.4</td>
+                <td class="num">5.5 GiB</td>
+                <td class="num">4.0 GB</td>
+              </tr>
+              <tr>
+                <td>Streamed, 3 workers</td>
+                <td class="num">39.5</td>
+                <td class="num">1.3 GiB</td>
+                <td class="num">6.1 GB</td>
+              </tr>
+              <tr>
+                <th colspan="4">All 842 jobs (65 h of waves)</th>
+              </tr>
+              <tr>
+                <td>On the GPU, int8 tokens, no scene (as before)</td>
+                <td class="num">33.3</td>
+                <td class="num">5.4 GiB</td>
+                <td class="num">4.4 GB</td>
+              </tr>
+              <tr>
+                <td>Streamed, no scene</td>
+                <td class="num">32.0</td>
+                <td class="num">1.1 GiB</td>
+                <td class="num">4.9 GB</td>
+              </tr>
+              <tr>
+                <td>On the GPU with the scene</td>
+                <td class="num">—</td>
+                <td class="num">does not fit (22 GB)</td>
+                <td class="num">—</td>
+              </tr>
+              <tr>
+                <td>Streamed with the scene, 3 workers</td>
+                <td class="num">39.2</td>
+                <td class="num">1.3 GiB</td>
+                <td class="num">6.4 GB</td>
+              </tr>
+              <tr>
+                <td>Streamed with the scene, 2 workers (the default now)</td>
+                <td class="num">39.1</td>
+                <td class="num">1.3 GiB</td>
+                <td class="num">5.3 GB</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          Median of steps 100 to 600, cold page cache for the pack (the first 50
+          steps take 110 to 150 ms while the workers start); the step is the
+          GPU's either way. The kernel's page cache keeps what is read often,
+          outside the run's own memory.
+        </p>
+        <h3>All of Azu at 8 s, with and without the scene</h3>
+        <p>
+          Rotary 8 s (240 frames) from scratch over IDM v4's frozen frame
+          encoder, the int8 tokens streamed, on all 842 of his labelled jobs but
+          the held-out stream (65.1 h of waves), then your jobs; the scene off
+          and on, two seeds each. The loss curves set how long: over a
+          30,000-step schedule his held-out stream's loss is lowest at 9,000
+          steps without the scene (3.006) and at 5,000 with it (2.978), then
+          rises (3.06 and 3.21 at 30,000) while the training loss keeps falling,
+          and the 12,000-step schedule, annealed sooner, ends lower (2.99
+          without, 2.96 and 2.95 with). At 65 h, 12,000 steps of 32 windows are
+          enough, longer windows or not; the table compares at 12,000 (seed 0
+          without the scene is <code>s13m-8s-rope</code>, the same recipe as
+          yesterday) and shows the 30,000-step pair beside
+          (<code>runs/policy/f12-*</code>, <code>f8-*</code>;
+          <code>v2-ladder/full-8s.json</code>).
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Score</th>
+                <th>8 s, no scene (2 seeds)</th>
+                <th>8 s, scene (2 seeds)</th>
+                <th>8 s, no scene, 30,000 steps</th>
+                <th>8 s, scene, 30,000 steps</th>
+                <th>2 s, v1c-all (2 seeds)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th colspan="6">
+                  Your three held-out jobs: 35,453 targets, your input
+                </th>
+              </tr>
+              <tr>
+                <td>Button F1, ±2 frames</td>
+                <td class="num">0.43</td>
+                <td class="num">0.44</td>
+                <td class="num">0.43</td>
+                <td class="num">0.44</td>
+                <td class="num">0.41</td>
+              </tr>
+              <tr>
+                <td>Merged presses F1</td>
+                <td class="num">0.19</td>
+                <td class="num">0.20</td>
+                <td class="num">0.18</td>
+                <td class="num">0.17</td>
+                <td class="num">0.17</td>
+              </tr>
+              <tr>
+                <td>Hold IoU, ZR and ZL</td>
+                <td class="num">0.40</td>
+                <td class="num">0.38</td>
+                <td class="num">0.41</td>
+                <td class="num">0.37</td>
+                <td class="num">0.36</td>
+              </tr>
+              <tr>
+                <td>Camera turn r, x / y</td>
+                <td class="num">0.46 / 0.36</td>
+                <td class="num">0.48 / 0.38</td>
+                <td class="num">0.46 / 0.35</td>
+                <td class="num">0.47 / 0.37</td>
+                <td class="num">0.45 / 0.34</td>
+              </tr>
+              <tr>
+                <td>Turn r over 0.5 s, x / y</td>
+                <td class="num">0.67 / 0.49</td>
+                <td class="num">0.71 / 0.53</td>
+                <td class="num">0.66 / 0.45</td>
+                <td class="num">0.69 / 0.50</td>
+                <td class="num">0.70 / 0.52</td>
+              </tr>
+              <tr>
+                <td>Left stick r, x / y</td>
+                <td class="num">0.52 / 0.54</td>
+                <td class="num">0.52 / 0.54</td>
+                <td class="num">0.52 / 0.55</td>
+                <td class="num">0.52 / 0.54</td>
+                <td class="num">0.49 / 0.50</td>
+              </tr>
+              <tr>
+                <td>Presses a minute, ZR ZL B A R (yours 94)</td>
+                <td class="num">126 (1.3×)</td>
+                <td class="num">122 (1.3×)</td>
+                <td class="num">126 (1.3×)</td>
+                <td class="num">122 (1.3×)</td>
+                <td class="num">128 (1.4×)</td>
+              </tr>
+              <tr>
+                <th colspan="6">
+                  Azu's held-out stream: 133,458 targets, IDM v4's labels
+                </th>
+              </tr>
+              <tr>
+                <td>Button F1, ±2 frames</td>
+                <td class="num">0.53</td>
+                <td class="num">0.55</td>
+                <td class="num">0.53</td>
+                <td class="num">0.55</td>
+                <td class="num">0.53</td>
+              </tr>
+              <tr>
+                <td>Merged presses F1</td>
+                <td class="num">0.23</td>
+                <td class="num">0.23</td>
+                <td class="num">0.21</td>
+                <td class="num">0.21</td>
+                <td class="num">0.22</td>
+              </tr>
+              <tr>
+                <td>Hold IoU, ZR and ZL</td>
+                <td class="num">0.39</td>
+                <td class="num">0.39</td>
+                <td class="num">0.38</td>
+                <td class="num">0.41</td>
+                <td class="num">0.38</td>
+              </tr>
+              <tr>
+                <td>Camera turn r, x / y</td>
+                <td class="num">0.52 / 0.39</td>
+                <td class="num">0.57 / 0.43</td>
+                <td class="num">0.51 / 0.37</td>
+                <td class="num">0.54 / 0.41</td>
+                <td class="num">0.52 / 0.34</td>
+              </tr>
+              <tr>
+                <td>Turn r over 0.5 s, x / y</td>
+                <td class="num">0.70 / 0.54</td>
+                <td class="num">0.75 / 0.55</td>
+                <td class="num">0.67 / 0.48</td>
+                <td class="num">0.70 / 0.48</td>
+                <td class="num">0.73 / 0.59</td>
+              </tr>
+              <tr>
+                <td>Left stick r, x / y</td>
+                <td class="num">0.59 / 0.54</td>
+                <td class="num">0.61 / 0.55</td>
+                <td class="num">0.59 / 0.54</td>
+                <td class="num">0.60 / 0.53</td>
+                <td class="num">0.58 / 0.53</td>
+              </tr>
+              <tr>
+                <td>Special onsets, AUC (81)</td>
+                <td class="num">0.90</td>
+                <td class="num">0.91</td>
+                <td class="num">0.91</td>
+                <td class="num">0.92</td>
+                <td class="num">0.90</td>
+              </tr>
+              <tr>
+                <td>Presses a minute, ZR ZL B A R (his 154)</td>
+                <td class="num">189 (1.2×)</td>
+                <td class="num">179 (1.2×)</td>
+                <td class="num">176 (1.1×)</td>
+                <td class="num">163 (1.1×)</td>
+                <td class="num">197 (1.3×)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="board">
+          <svg
+            viewBox="0 0 900 290"
+            role="img"
+            aria-label="Held-out stream loss and training loss against steps for rotary 8 s policies on all of Azu's jobs, with and without the scene, 12,000 and 30,000 steps"
+          >
+            <g font-size="11">
+              <g transform="translate(0 0)">
+                <text x="4" y="16" font-weight="600">
+                  Held-out stream's loss (his play, never trained on)
+                </text>
+                <line
+                  x1="46"
+                  x2="428"
+                  y1="210.0"
+                  y2="210.0"
+                  stroke="var(--line)"
+                  stroke-width="1"
+                />
+                <text x="40" y="214.0" text-anchor="end" class="t-muted">
+                  2.90
+                </text>
+                <line
+                  x1="46"
+                  x2="428"
+                  y1="165.0"
+                  y2="165.0"
+                  stroke="var(--line)"
+                  stroke-width="1"
+                />
+                <text x="40" y="169.0" text-anchor="end" class="t-muted">
+                  3.00
+                </text>
+                <line
+                  x1="46"
+                  x2="428"
+                  y1="120.0"
+                  y2="120.0"
+                  stroke="var(--line)"
+                  stroke-width="1"
+                />
+                <text x="40" y="124.0" text-anchor="end" class="t-muted">
+                  3.10
+                </text>
+                <line
+                  x1="46"
+                  x2="428"
+                  y1="75.0"
+                  y2="75.0"
+                  stroke="var(--line)"
+                  stroke-width="1"
+                />
+                <text x="40" y="79.0" text-anchor="end" class="t-muted">
+                  3.20
+                </text>
+                <line
+                  x1="46"
+                  x2="428"
+                  y1="30.0"
+                  y2="30.0"
+                  stroke="var(--line)"
+                  stroke-width="1"
+                />
+                <text x="40" y="34.0" text-anchor="end" class="t-muted">
+                  3.30
+                </text>
+                <text x="46.0" y="226" text-anchor="middle" class="t-muted">
+                  0k
+                </text>
+                <text x="173.3" y="226" text-anchor="middle" class="t-muted">
+                  10k
+                </text>
+                <text x="300.7" y="226" text-anchor="middle" class="t-muted">
+                  20k
+                </text>
+                <text x="428.0" y="226" text-anchor="middle" class="t-muted">
+                  30k
+                </text>
+                <text x="237.0" y="244" text-anchor="middle" class="t-faint">
+                  steps (32 windows of 240 frames each)
+                </text>
+                <path
+                  d="M58.7 118.2 L71.5 132.1 L84.2 150.0 L96.9 148.8 L109.7 157.8 L122.4 161.4 L135.1 160.9 L147.9 167.7 L160.6 166.7 L173.3 169.8 L186.1 169.1 L198.8 169.5"
+                  fill="none"
+                  stroke="var(--video)"
+                  stroke-width="2"
+                  stroke-dasharray="5 4"
+                  stroke-linejoin="round"
+                  stroke-linecap="round"
+                >
+                  <title>no scene, 12,000 steps (2026-09-28)</title>
+                </path>
+                <path
+                  d="M58.7 116.7 L71.5 137.0 L84.2 144.8 L96.9 153.2 L109.7 157.8 L122.4 158.3 L135.1 164.7 L147.9 166.6 L160.6 168.5 L173.3 168.8 L186.1 170.4 L198.8 170.4"
+                  fill="none"
+                  stroke="var(--video)"
+                  stroke-width="2"
+                  stroke-dasharray="5 4"
+                  stroke-linejoin="round"
+                  stroke-linecap="round"
+                >
+                  <title>no scene, 12,000 steps, seed 1</title>
+                </path>
+                <path
+                  d="M58.7 118.2 L71.5 131.7 L84.2 149.8 L96.9 146.5 L109.7 155.2 L122.4 156.4 L135.1 157.9 L147.9 161.6 L160.6 162.2 L173.3 161.9 L186.1 161.5 L198.8 160.1 L211.5 160.9 L224.3 157.7 L237.0 154.2 L249.7 151.8 L262.5 149.4 L275.2 151.5 L287.9 148.9 L300.7 146.4 L313.4 141.0 L326.1 142.4 L338.9 139.1 L351.6 141.4 L364.3 139.9 L377.1 138.4 L389.8 137.6 L402.5 136.5 L415.3 135.8 L428.0 136.2"
+                  fill="none"
+                  stroke="var(--video)"
+                  stroke-width="2"
+                  stroke-linejoin="round"
+                  stroke-linecap="round"
+                >
+                  <title>no scene, 30,000 steps</title>
+                </path>
+                <path
+                  d="M58.7 132.5 L71.5 151.7 L84.2 163.1 L96.9 168.0 L109.7 176.7 L122.4 177.0 L135.1 180.4 L147.9 182.6 L160.6 182.1 L173.3 183.5 L186.1 183.5 L198.8 183.6"
+                  fill="none"
+                  stroke="var(--audio)"
+                  stroke-width="2"
+                  stroke-dasharray="5 4"
+                  stroke-linejoin="round"
+                  stroke-linecap="round"
+                >
+                  <title>scene, 12,000 steps</title>
+                </path>
+                <path
+                  d="M58.7 126.7 L71.5 151.8 L84.2 163.0 L96.9 172.3 L109.7 176.1 L122.4 178.0 L135.1 184.2 L147.9 184.9 L160.6 186.3 L173.3 185.5 L186.1 187.2 L198.8 186.5"
+                  fill="none"
+                  stroke="var(--audio)"
+                  stroke-width="2"
+                  stroke-dasharray="5 4"
+                  stroke-linejoin="round"
+                  stroke-linecap="round"
+                >
+                  <title>scene, 12,000 steps, seed 1</title>
+                </path>
+                <path
+                  d="M58.7 132.4 L71.5 151.1 L84.2 160.5 L96.9 165.5 L109.7 175.1 L122.4 173.7 L135.1 173.3 L147.9 174.3 L160.6 173.2 L173.3 171.6 L186.1 166.8 L198.8 160.3 L211.5 155.3 L224.3 146.9 L237.0 137.5 L249.7 136.4 L262.5 125.5 L275.2 124.3 L287.9 114.3 L300.7 103.3 L313.4 98.7 L326.1 86.1 L338.9 83.7 L351.6 81.1 L364.3 80.6 L377.1 78.2 L389.8 77.0 L402.5 73.3 L415.3 72.0 L428.0 72.3"
+                  fill="none"
+                  stroke="var(--audio)"
+                  stroke-width="2"
+                  stroke-linejoin="round"
+                  stroke-linecap="round"
+                >
+                  <title>scene, 30,000 steps</title>
+                </path>
+                <path
+                  d="M58.7 131.0 L71.5 155.1"
+                  fill="none"
+                  stroke="var(--head)"
+                  stroke-width="2.5"
+                  stroke-dasharray="5 4"
+                  stroke-linejoin="round"
+                  stroke-linecap="round"
+                >
+                  <title>scene, 50M, 12,000 steps</title>
+                </path>
+              </g>
+              <g transform="translate(450 0)">
+                <text x="4" y="16" font-weight="600">
+                  Training loss (mean of each 1,000 steps)
+                </text>
+                <line
+                  x1="46"
+                  x2="428"
+                  y1="210.0"
+                  y2="210.0"
+                  stroke="var(--line)"
+                  stroke-width="1"
+                />
+                <text x="40" y="214.0" text-anchor="end" class="t-muted">
+                  2.60
+                </text>
+                <line
+                  x1="46"
+                  x2="428"
+                  y1="165.0"
+                  y2="165.0"
+                  stroke="var(--line)"
+                  stroke-width="1"
+                />
+                <text x="40" y="169.0" text-anchor="end" class="t-muted">
+                  2.80
+                </text>
+                <line
+                  x1="46"
+                  x2="428"
+                  y1="120.0"
+                  y2="120.0"
+                  stroke="var(--line)"
+                  stroke-width="1"
+                />
+                <text x="40" y="124.0" text-anchor="end" class="t-muted">
+                  3.00
+                </text>
+                <line
+                  x1="46"
+                  x2="428"
+                  y1="75.0"
+                  y2="75.0"
+                  stroke="var(--line)"
+                  stroke-width="1"
+                />
+                <text x="40" y="79.0" text-anchor="end" class="t-muted">
+                  3.20
+                </text>
+                <line
+                  x1="46"
+                  x2="428"
+                  y1="30.0"
+                  y2="30.0"
+                  stroke="var(--line)"
+                  stroke-width="1"
+                />
+                <text x="40" y="34.0" text-anchor="end" class="t-muted">
+                  3.40
+                </text>
+                <text x="46.0" y="226" text-anchor="middle" class="t-muted">
+                  0k
+                </text>
+                <text x="173.3" y="226" text-anchor="middle" class="t-muted">
+                  10k
+                </text>
+                <text x="300.7" y="226" text-anchor="middle" class="t-muted">
+                  20k
+                </text>
+                <text x="428.0" y="226" text-anchor="middle" class="t-muted">
+                  30k
+                </text>
+                <text x="237.0" y="244" text-anchor="middle" class="t-faint">
+                  steps (32 windows of 240 frames each)
+                </text>
+                <path
+                  d="M58.7 30.0 L71.5 48.7 L84.2 57.9 L96.9 63.7 L109.7 67.8 L122.4 72.7 L135.1 75.4 L147.9 79.8 L160.6 83.1 L173.3 84.0 L186.1 85.2 L198.8 86.2"
+                  fill="none"
+                  stroke="var(--video)"
+                  stroke-width="2"
+                  stroke-dasharray="5 4"
+                  stroke-linejoin="round"
+                  stroke-linecap="round"
+                >
+                  <title>no scene, 12,000 steps (2026-09-28)</title>
+                </path>
+                <path
+                  d="M58.7 30.0 L71.5 49.5 L84.2 57.8 L96.9 63.3 L109.7 68.2 L122.4 72.9 L135.1 76.3 L147.9 78.9 L160.6 81.9 L173.3 83.5 L186.1 84.9 L198.8 86.1"
+                  fill="none"
+                  stroke="var(--video)"
+                  stroke-width="2"
+                  stroke-dasharray="5 4"
+                  stroke-linejoin="round"
+                  stroke-linecap="round"
+                >
+                  <title>no scene, 12,000 steps, seed 1</title>
+                </path>
+                <path
+                  d="M58.7 30.0 L71.5 48.6 L84.2 57.6 L96.9 63.2 L109.7 66.8 L122.4 71.4 L135.1 73.6 L147.9 78.0 L160.6 81.4 L173.3 82.9 L186.1 85.6 L198.8 88.4 L211.5 89.6 L224.3 93.5 L237.0 95.0 L249.7 97.6 L262.5 99.9 L275.2 101.9 L287.9 104.3 L300.7 106.0 L313.4 106.7 L326.1 109.2 L338.9 110.6 L351.6 111.9 L364.3 111.7 L377.1 113.1 L389.8 113.1 L402.5 113.9 L415.3 114.0 L428.0 113.8"
+                  fill="none"
+                  stroke="var(--video)"
+                  stroke-width="2"
+                  stroke-linejoin="round"
+                  stroke-linecap="round"
+                >
+                  <title>no scene, 30,000 steps</title>
+                </path>
+                <path
+                  d="M58.7 30.0 L71.5 58.2 L84.2 69.7 L96.9 77.0 L109.7 82.8 L122.4 89.4 L135.1 93.8 L147.9 99.4 L160.6 103.8 L173.3 105.8 L186.1 107.6 L198.8 108.8"
+                  fill="none"
+                  stroke="var(--audio)"
+                  stroke-width="2"
+                  stroke-dasharray="5 4"
+                  stroke-linejoin="round"
+                  stroke-linecap="round"
+                >
+                  <title>scene, 12,000 steps</title>
+                </path>
+                <path
+                  d="M58.7 30.0 L71.5 58.6 L84.2 68.8 L96.9 76.0 L109.7 82.6 L122.4 88.9 L135.1 93.5 L147.9 97.7 L160.6 101.8 L173.3 104.4 L186.1 106.3 L198.8 107.6"
+                  fill="none"
+                  stroke="var(--audio)"
+                  stroke-width="2"
+                  stroke-dasharray="5 4"
+                  stroke-linejoin="round"
+                  stroke-linecap="round"
+                >
+                  <title>scene, 12,000 steps, seed 1</title>
+                </path>
+                <path
+                  d="M58.7 30.0 L71.5 58.1 L84.2 69.3 L96.9 76.3 L109.7 81.7 L122.4 87.8 L135.1 91.8 L147.9 97.4 L160.6 102.3 L173.3 105.6 L186.1 110.1 L198.8 114.9 L211.5 117.8 L224.3 123.5 L237.0 127.1 L249.7 131.3 L262.5 135.6 L275.2 139.3 L287.9 143.0 L300.7 146.2 L313.4 148.4 L326.1 152.0 L338.9 154.1 L351.6 156.3 L364.3 157.0 L377.1 158.6 L389.8 159.2 L402.5 159.9 L415.3 160.3 L428.0 160.1"
+                  fill="none"
+                  stroke="var(--audio)"
+                  stroke-width="2"
+                  stroke-linejoin="round"
+                  stroke-linecap="round"
+                >
+                  <title>scene, 30,000 steps</title>
+                </path>
+                <path
+                  d="M58.7 30.0 L71.5 61.3 L84.2 72.6"
+                  fill="none"
+                  stroke="var(--head)"
+                  stroke-width="2.5"
+                  stroke-dasharray="5 4"
+                  stroke-linejoin="round"
+                  stroke-linecap="round"
+                >
+                  <title>scene, 50M, 12,000 steps</title>
+                </path>
+              </g>
+              <line
+                x1="50"
+                x2="72"
+                y1="276"
+                y2="276"
+                stroke="var(--video)"
+                stroke-width="2"
+              />
+              <text x="78" y="280" class="t-muted">no scene</text>
+              <line
+                x1="166"
+                x2="188"
+                y1="276"
+                y2="276"
+                stroke="var(--audio)"
+                stroke-width="2"
+              />
+              <text x="194" y="280" class="t-muted">scene</text>
+              <line
+                x1="261"
+                x2="283"
+                y1="276"
+                y2="276"
+                stroke="var(--head)"
+                stroke-width="2"
+              />
+              <text x="289" y="280" class="t-muted">scene, 50M</text>
+              <line
+                x1="391"
+                x2="413"
+                y1="276"
+                y2="276"
+                stroke="var(--faint)"
+                stroke-width="2"
+                stroke-dasharray="5 4"
+              />
+              <text x="419" y="280" class="t-muted">
+                30,000 steps: solid; 12,000: dashed
+              </text>
+            </g>
+          </svg>
+        </div>
+        <div class="cards">
+          <article class="card" style="--c: var(--video)">
+            <span class="tag">The scene, on all of him</span>
+            <h3>Now the camera sees it too</h3>
+            <p>
+              On 7 h the scene helped the buttons only; on 65 h it helps the
+              camera on both sets, in both seeds: on his stream turn r 0.57 /
+              0.43 against 0.52 / 0.39 (0.567 for either seed), over 0.5 s 0.75
+              against 0.70; on your jobs 0.48 / 0.38 against 0.47 / 0.36, over
+              0.5 s 0.71 / 0.54 against 0.67 / 0.49. Buttons gain 0.01 to 0.02
+              (button F1 ±2 0.44 and 0.55), presses a minute come closer to his
+              (179 against 189; his 154), the left stick holds, and the special
+              does not move (AUC 0.91).
+            </p>
+          </article>
+          <article class="card" style="--c: var(--time)">
+            <span class="tag">How long</span>
+            <h3>12,000 steps, not more</h3>
+            <p>
+              Longer runs learn his jobs by heart, the scene sooner: at 30,000
+              steps the camera and the presses fall back (his stream, turn r
+              over 0.5 s 0.67 and 0.70 against 0.70 and 0.75 at 12,000, merged
+              presses 0.21 both against 0.23 both). A longer memory did not need
+              more steps here; more data, or a stronger dropout on the scene,
+              would.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--audio)">
+            <span class="tag">Against v1c-all</span>
+            <h3>The best offline policy yet</h3>
+            <p>
+              8 s with the scene against v1c-all (2 s, learned positions, the
+              IDM's layers): on your jobs button F1 ±2 0.44 against 0.41, merged
+              presses 0.20 against 0.17, turn r 0.48 / 0.38 against 0.45 / 0.35,
+              left stick 0.52 / 0.54 against 0.49 / 0.50; on his stream turn r
+              0.57 / 0.43 against 0.52 / 0.34. Its aim reads as slowly as the
+              others' (0.59 / 0.49 of your speed on your jobs by the mean,
+              though on his stream as fast as his labels, 1.05 / 1.04).
+            </p>
+          </article>
+        </div>
+
+        <h3>What to try on the Switch next</h3>
+        <div class="cards">
+          <article class="card" style="--c: var(--video)">
+            <span class="tag">Playable today</span>
+            <h3>Rotary 8 s without the scene</h3>
+            <p>
+              <code>runs/policy/f12-no-s1/best.pt</code> (or
+              <code>s13m-8s-rope</code>): 8 s of memory with kept keys and
+              values live, better presses than v1 and v1c-all, the camera as
+              theirs. Try it with <code>--aim mode</code> as well as the
+              default: 11 to 14% more camera, the same aim summed over 0.5 s.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--audio)">
+            <span class="tag">Best offline, not playable yet</span>
+            <h3>The scene policy needs SigLIP live</h3>
+            <p>
+              <code>runs/policy/f12-yes/best.pt</code> scores best on both sets,
+              but live play raises NotImplementedError for scene features: the
+              loop has to run SigLIP 2 base on every third frame (256 × 256)
+              beside the frame encoder and hand the newest to the policy. That
+              is the next piece of code worth writing.
+            </p>
+          </article>
+          <article class="card" style="--c: var(--head)">
+            <span class="tag">The camera</span>
+            <h3>Faster labels, then a faster policy</h3>
+            <p>
+              Neither the loss, nor the reading, nor faster labels make the
+              policy turn as fast as you with the same aim: it does not know
+              where you will turn 4 frames from now, and an unsure guess is a
+              small one. What moved the aim today is more to go on (the scene:
+              turn r +0.02 to 0.05); next, more of that (the scene live, other
+              players, the HUD's wave timer). For the speed alone, a gain on the
+              sent turn (a correlation does not change with it) could be tried
+              on the Switch, judged by eye, not offline.
+            </p>
+          </article>
+        </div>
+        <!-- /day 2026-09-29 -->
       </section>
 
       <section aria-labelledby="h-reward">
@@ -6753,8 +7793,14 @@
             <code>--scene</code>, and also takes <code>--subset</code>,
             <code>--hold-out</code> (a corpus stream kept out and validated on),
             <code>--hidden</code>, <code>--layers</code>, <code>--heads</code>,
-            <code>--fresh</code>, <code>--rope</code> and
-            <code>--int8-tokens</code>;
+            <code>--fresh</code>, <code>--rope</code>,
+            <code>--int8-tokens</code>, <code>--stream</code> (the corpus packed
+            once as int8 into <code>.cache/corpus/stream-v4/</code>,
+            <code>python -m agentzero.policy.stream</code>, and read from disk
+            by <code>--workers</code> processes: the scene of all of Azu without
+            the GPU's memory), <code>--save-every N</code> and
+            <code>--consistency-weight</code> (0: the aim's bins learnt by their
+            cross-entropy alone);
             <code>agentzero-future-eval --azu FILE --effect --scene DIR</code>
             scores on the held-out stream too.
           </li>
@@ -6772,8 +7818,10 @@
             send and a summary of what it would have pressed, with
             <code>--record</code> and <code>--timings</code>;
             <code>--truth SESSION</code> (with a session's video) prints your
-            presses next to its. Sending needs
-            <code>--send HOST:7332 --yes-control-the-switch</code>.
+            presses next to its; <code>--aim mode</code> reads the camera's bins
+            by the most likely one, <code>--aim sample</code> by a draw (the
+            mean by default; <code>agentzero-predict --aim</code> too). Sending
+            needs <code>--send HOST:7332 --yes-control-the-switch</code>.
           </li>
         </ul>
         <p class="note">
