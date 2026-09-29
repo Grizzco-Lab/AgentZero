@@ -18,7 +18,11 @@
 - ``dives``: the jobs thrown on purpose (:mod:`agentzero.corpus.dives`),
   with ``--all`` every lost job, with ``--clips DIR`` a short low-resolution
   clip around the loss of the cases the timing does not settle, nearest
-  the line first (:func:`borderline`), to judge by eye.
+  the line first (:func:`borderline`), to judge by eye;
+- ``eggs``: the team's golden eggs and the players standing through each
+  job, ten times a second (:mod:`agentzero.corpus.eggs`), into
+  ``<channel>/eggs/<video id>/job-NN.jsonl``; jobs read before are skipped
+  unless ``--redo``, dives unless ``--dives``.
 
 ``check``, ``download``, ``cut`` and ``run`` hold a lock in the staging
 folder (``check.lock``, ``download.lock``) that names their process id:
@@ -27,15 +31,17 @@ folder (``check.lock``, ``download.lock``) that names their process id:
 
 import argparse
 import fcntl
+import json
 import os
 import subprocess
 import textwrap
 import threading
+import time
 from collections import Counter
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from agentzero.corpus import dives, hud, pipeline, rules, youtube
+from agentzero.corpus import dives, eggs, hud, pipeline, rules, youtube
 from agentzero.corpus.store import (
     DEFAULT_ROOT,
     DEFAULT_STAGING,
@@ -324,6 +330,46 @@ def dives_command(corpus: Corpus, args) -> None:
             print(f"{out}: score {job['dive_score']:.2f}, {job['dive_reason']}")
 
 
+def eggs_command(corpus: Corpus, args) -> None:
+    jobs = read_segments(corpus.segments_path, dives=args.dives)
+    if args.channels:
+        jobs = [j for j in jobs if j["channel"] in args.channels]
+    if args.jobs:
+        jobs = [j for j in jobs if f"{j['id']}:{j['job']}" in args.jobs]
+    todo = [j for j in jobs if args.redo or not eggs.eggs_path(corpus.root, j).exists()]
+    todo = todo[: args.limit]
+    print(f"{len(todo)} of {len(jobs)} jobs to read", flush=True)
+    failed = 0
+    for n, job in enumerate(todo, 1):
+        started = time.monotonic()
+        table = corpus.root / Path(job["video"]).with_suffix(".wave_starts.json")
+        region = (
+            json.loads(table.read_text()).get("region") if table.is_file() else None
+        )
+        region = region or {"x": 0, "y": 0, "w": job["width"], "h": job["height"]}
+        try:
+            samples = eggs.read_job(
+                job, corpus.root / job["video"], region, args.every,
+                args.gameplay_vision, corpus.staging, args.clips,
+            )  # fmt: skip
+        except (RuntimeError, OSError, subprocess.CalledProcessError) as e:
+            failed += 1
+            print(f"[{n}/{len(todo)}] {job['id']} job {job['job']:>2}: failed: {e}")
+            continue
+        rows = eggs.timeline(job, samples)
+        eggs.write_job(eggs.eggs_path(corpus.root, job), rows)
+        totals = " ".join(
+            "X" if d is None else f"{d}/{q}" for _, d, q in eggs.wave_totals(job, rows)
+        )
+        print(
+            f"[{n}/{len(todo)}] {job['id']} job {job['job']:>2}: {totals} "
+            f"({time.monotonic() - started:.0f} s)",
+            flush=True,
+        )
+    if failed:
+        print(f"{failed} job(s) failed")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         prog="agentzero-corpus", description=__doc__.split("\n")[0]
@@ -408,6 +454,21 @@ def main() -> None:
         "--clips", type=Path, help="write clips of the borderline cases here"
     )
     diving.add_argument("--count", type=int, default=6, help="clips to write")
+
+    egging = commands.add_parser(
+        "eggs", help="golden eggs and players standing per job"
+    )
+    egging.add_argument("--channels", nargs="+", help="only these channels")
+    egging.add_argument(
+        "--jobs", nargs="+", help="only these jobs, as <video id>:<job>"
+    )
+    egging.add_argument("--dives", action="store_true", help="the dives too")
+    egging.add_argument("--redo", action="store_true", help="read jobs read before")
+    egging.add_argument("--limit", type=int, help="read at most this many jobs")
+    egging.add_argument(
+        "--every", type=float, default=eggs.EVERY_S, help="seconds between samples"
+    )
+    egging.add_argument("--clips", type=Path, help="keep the HUD clips here")
     args = parser.parse_args()  # fmt: skip
 
     corpus = Corpus(args.corpus, args.staging)
@@ -420,6 +481,8 @@ def main() -> None:
         return status_command(corpus, args)
     if args.command == "dives":
         return dives_command(corpus, args)
+    if args.command == "eggs":
+        return eggs_command(corpus, args)
 
     stop = pipeline.Stop()
     stop.install()

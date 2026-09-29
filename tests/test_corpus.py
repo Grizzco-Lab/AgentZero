@@ -4,9 +4,10 @@ import gzip
 import json
 from pathlib import Path
 
+import numpy as np
 import pytest
 
-from agentzero.corpus import dives, hud, pipeline, rules, transcode, youtube
+from agentzero.corpus import dives, eggs, hud, pipeline, rules, transcode, youtube
 from agentzero.corpus.cli import borderline, list_urls
 from agentzero.corpus.store import Corpus, rclone_remote, read_segments
 
@@ -620,3 +621,98 @@ def test_borderline_first():
     # A loss within seconds is settled; the others nearest the line first
     order = [(j["dive_score"], j["ending"]["after_s"]) for j in borderline(jobs)]
     assert order == [(0.44, 100), (0.19, 35), (1.0, 62), (1.0, 24), (0.0, 50)]
+
+
+def test_egg_count_variants():
+    assert eggs.variants(99) == [99]
+    assert eggs.variants(184) == [104, 184]
+    assert eggs.variants(108) == [108, 100]
+    assert eggs.variants(188) == [108, 188, 100, 180]
+    assert eggs.variants(118) == [118, 110]
+
+
+def test_egg_counter_fit():
+    """A count rising from 90 to 109 against a quota of 30, read with the
+    reader's faults: unread samples, a lone misread, three-digit counts'
+    0 read as 8 to the end, the quota losing its 0 in the last seconds."""
+    times = [k / 10 for k in range(200)]
+    truth = [90 + k // 10 for k in range(200)]
+    readings = []
+    for k, (t, d) in enumerate(zip(times, truth)):
+        if k % 7 == 3:
+            continue
+        if d >= 100 and k >= 150:
+            d += 80
+        q = 3 if k >= 180 else 30
+        readings.append((t, 7 if k == 50 else d, q))
+    fitted = eggs.fit_wave(times, readings)
+    assert fitted[-1] == (109, 30)
+    assert fitted[50] == (95, 30)
+    wrong = sum(f != (d, 30) for f, d in zip(fitted, truth))
+    assert wrong <= 20  # a rise may come a sample early or late
+
+
+def test_egg_counter_starts():
+    times = [k / 10 for k in range(50)]
+    # The waiting count shows 0/30 from the second second
+    fitted = eggs.fit_wave(times, [(t, 0, 30) for t in times[10:]])
+    assert fitted[0] == (0, 30) and fitted[-1] == (0, 30)
+    # A wave under way when the job starts: unknown until read
+    fitted = eggs.fit_wave(times, [(t, 12, 30) for t in times[10:]])
+    assert fitted[0] == (None, 30) and fitted[-1] == (12, 30)
+    # A player leaves: the quota falls, but not to a lost digit's 3
+    readings = [(t, 5, 30 if t < 2 else 23) for t in times]
+    readings += [(4.95, 5, 3), (4.96, 5, 3)]
+    assert eggs.fit_wave(times + [4.95, 4.96], readings)[-1] == (5, 23)
+
+
+def test_team_icons():
+    core = np.zeros((26, 24, 3), np.uint8)
+    core[:] = (250, 110, 20)  # the team's ink
+    assert eggs.icon_state(core) == 1
+    core[:] = (45, 45, 45)  # down: dark gray with a light cross
+    for i in range(24):
+        core[i, i] = core[i, 23 - i] = (150, 150, 150)
+    assert eggs.icon_state(core) == 0
+    core[:] = (250, 250, 245)  # a flash
+    assert eggs.icon_state(core) is None
+
+
+def test_egg_timeline(tmp_path):
+    job = {
+        "video": "AzuJETMAN/v.mp4", "id": "v", "job": 3, "start_s": 0.0, "end_s": 60.0,
+        "waves": [
+            {"wave": 1, "start_s": 14.0, "end_s": 24.0, "extra": False},
+            {"wave": 2, "start_s": 44.0, "end_s": 54.0, "extra": True},
+        ],
+    }  # fmt: skip
+    samples = []
+    for k in range(600):
+        t = k / 10
+        count = min(max(0, int(t - 15)), 9)
+        samples.append(
+            {
+                "t": t,
+                "eggs": [count, 20] if 3 <= t <= 29 else None,
+                "icons": [1, 1, 0 if 20 <= t < 22 else 1, 1],
+            }
+        )
+    rows = eggs.timeline(job, samples)
+    assert eggs.wave_windows(job) == [(2.0, 30.0), (34.0, 60.0)]
+    assert rows[10] == {
+        "t": 1.0,
+        "wave": None,
+        "delivered": None,
+        "quota": None,
+        "alive": 4,
+    }
+    assert rows[100] == {"t": 10.0, "wave": 1, "delivered": 0, "quota": 20, "alive": 4}
+    assert rows[210]["alive"] == 3 and rows[210]["delivered"] == 6
+    assert rows[500] == {
+        "t": 50.0, "wave": 2, "extra": True, "delivered": None, "quota": None, "alive": 4
+    }  # fmt: skip
+    assert eggs.wave_totals(job, rows) == [(1, 9, 20), (2, None, None)]
+    path = eggs.eggs_path(tmp_path, job)
+    assert path == tmp_path / "AzuJETMAN" / "eggs" / "v" / "job-03.jsonl"
+    eggs.write_job(path, rows)
+    assert eggs.read_eggs(path) == rows
