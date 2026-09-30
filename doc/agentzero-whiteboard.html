@@ -7939,6 +7939,291 @@
           later offsets are guesses, and averaging them in blurs the present
           one. The chunks are a training signal here, not a way to play.
         </p>
+        <h3>Stronger masks, combinations and an adversary</h3>
+        <p>
+          The copycat's remedies, one seed each, scored as live on both sets
+          (the latch tuned across folds; the day's
+          <code>copycat_scores</code> beside the night's turn lag): more of the
+          present hidden (<code>pd45</code>: 45% of the positions;
+          <code>pdl25</code>: spans of 12 to 30 frames), present dropout with
+          keyframe weights (<code>pdk</code>) or with chunks (<code>pdc</code>),
+          and an adversary: heads that read the action the frame seen already
+          shows off the transformer's state through a reversed gradient (<code
+            >--adversary-weight 0.3</code
+          >, Wen et al. 2020), so the state learns to hide it
+          (<code>adv3</code>; with present dropout, <code>pdadv</code>).
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Score</th>
+                <th>f12-yes</th>
+                <th>pd25</th>
+                <th>pd45</th>
+                <th>pdl25 (spans 12-30)</th>
+                <th>pdk (pd25 + keyframes)</th>
+                <th>pdc (pd25 + chunks)</th>
+                <th>adv3 (adversary)</th>
+                <th>pdadv (adversary + pd25)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th colspan="9">Your three held-out jobs (your input)</th>
+              </tr>
+              <tr>
+                <td>Button F1, ±2 frames</td>
+                <td class="num">0.45</td>
+                <td class="num">0.44</td>
+                <td class="num">0.46</td>
+                <td class="num">0.46</td>
+                <td class="num">0.42</td>
+                <td class="num">0.44</td>
+                <td class="num">0.43</td>
+                <td class="num">0.44</td>
+              </tr>
+              <tr>
+                <td>Merged presses F1</td>
+                <td class="num">0.21</td>
+                <td class="num">0.17</td>
+                <td class="num">0.18</td>
+                <td class="num">0.18</td>
+                <td class="num">0.17</td>
+                <td class="num">0.16</td>
+                <td class="num">0.15</td>
+                <td class="num">0.16</td>
+              </tr>
+              <tr>
+                <td>Onset F1, ±4 frames</td>
+                <td class="num">0.22</td>
+                <td class="num">0.20</td>
+                <td class="num">0.21</td>
+                <td class="num">0.21</td>
+                <td class="num">0.18</td>
+                <td class="num">0.19</td>
+                <td class="num">0.17</td>
+                <td class="num">0.18</td>
+              </tr>
+              <tr>
+                <td>Camera turn r, x / y</td>
+                <td class="num">0.48 / 0.38</td>
+                <td class="num">0.47 / 0.38</td>
+                <td class="num">0.47 / 0.38</td>
+                <td class="num">0.47 / 0.38</td>
+                <td class="num">0.46 / 0.37</td>
+                <td class="num">0.47 / 0.37</td>
+                <td class="num">0.42 / 0.35</td>
+                <td class="num">0.42 / 0.36</td>
+              </tr>
+              <tr>
+                <td>Turn r over 0.5 s, x / y</td>
+                <td class="num">0.71 / 0.53</td>
+                <td class="num">0.69 / 0.51</td>
+                <td class="num">0.69 / 0.51</td>
+                <td class="num">0.69 / 0.51</td>
+                <td class="num">0.68 / 0.48</td>
+                <td class="num">0.69 / 0.49</td>
+                <td class="num">0.55 / 0.46</td>
+                <td class="num">0.55 / 0.48</td>
+              </tr>
+              <tr>
+                <td>Keyframe buttons right (latch)</td>
+                <td class="num">0.36</td>
+                <td class="num">0.40</td>
+                <td class="num">0.39</td>
+                <td class="num">0.40</td>
+                <td class="num">0.42</td>
+                <td class="num">0.40</td>
+                <td class="num">0.43</td>
+                <td class="num">0.42</td>
+              </tr>
+              <tr>
+                <td>Anticipation, left stick x / y</td>
+                <td class="num">0.007 / 0.020</td>
+                <td class="num">0.046 / 0.040</td>
+                <td class="num">0.025 / 0.026</td>
+                <td class="num">0.039 / 0.039</td>
+                <td class="num">0.049 / 0.040</td>
+                <td class="num">0.037 / 0.053</td>
+                <td class="num">0.035 / 0.066</td>
+                <td class="num">0.043 / 0.044</td>
+              </tr>
+              <tr>
+                <td>Anticipation, turn x / y</td>
+                <td class="num">0.32 / 0.30</td>
+                <td class="num">0.30 / 0.30</td>
+                <td class="num">0.31 / 0.30</td>
+                <td class="num">0.31 / 0.30</td>
+                <td class="num">0.29 / 0.30</td>
+                <td class="num">0.30 / 0.29</td>
+                <td class="num">0.30 / 0.29</td>
+                <td class="num">0.30 / 0.30</td>
+              </tr>
+              <tr>
+                <td>Turn speed against the truth's, x / y</td>
+                <td class="num">0.56 / 0.46</td>
+                <td class="num">0.66 / 0.50</td>
+                <td class="num">0.64 / 0.47</td>
+                <td class="num">0.66 / 0.51</td>
+                <td class="num">0.65 / 0.53</td>
+                <td class="num">0.65 / 0.50</td>
+                <td class="num">0.55 / 0.45</td>
+                <td class="num">0.54 / 0.46</td>
+              </tr>
+              <tr>
+                <td>Truth's lag the turn x matches best (frames)</td>
+                <td class="num">4</td>
+                <td class="num">4</td>
+                <td class="num">4</td>
+                <td class="num">3</td>
+                <td class="num">4</td>
+                <td class="num">4</td>
+                <td class="num">2</td>
+                <td class="num">2</td>
+              </tr>
+              <tr>
+                <th colspan="9">Azu's held-out stream (IDM v4's labels)</th>
+              </tr>
+              <tr>
+                <td>Button F1, ±2 frames</td>
+                <td class="num">0.55</td>
+                <td class="num">0.54</td>
+                <td class="num">0.53</td>
+                <td class="num">0.53</td>
+                <td class="num">0.51</td>
+                <td class="num">0.53</td>
+                <td class="num">0.53</td>
+                <td class="num">0.54</td>
+              </tr>
+              <tr>
+                <td>Merged presses F1</td>
+                <td class="num">0.25</td>
+                <td class="num">0.23</td>
+                <td class="num">0.22</td>
+                <td class="num">0.23</td>
+                <td class="num">0.20</td>
+                <td class="num">0.21</td>
+                <td class="num">0.23</td>
+                <td class="num">0.24</td>
+              </tr>
+              <tr>
+                <td>Onset F1, ±4 frames</td>
+                <td class="num">0.27</td>
+                <td class="num">0.25</td>
+                <td class="num">0.24</td>
+                <td class="num">0.24</td>
+                <td class="num">0.22</td>
+                <td class="num">0.23</td>
+                <td class="num">0.25</td>
+                <td class="num">0.25</td>
+              </tr>
+              <tr>
+                <td>Camera turn r, x / y</td>
+                <td class="num">0.57 / 0.42</td>
+                <td class="num">0.54 / 0.41</td>
+                <td class="num">0.54 / 0.42</td>
+                <td class="num">0.53 / 0.41</td>
+                <td class="num">0.53 / 0.40</td>
+                <td class="num">0.53 / 0.41</td>
+                <td class="num">0.49 / 0.42</td>
+                <td class="num">0.49 / 0.42</td>
+              </tr>
+              <tr>
+                <td>Turn r over 0.5 s, x / y</td>
+                <td class="num">0.75 / 0.55</td>
+                <td class="num">0.71 / 0.53</td>
+                <td class="num">0.72 / 0.54</td>
+                <td class="num">0.70 / 0.52</td>
+                <td class="num">0.69 / 0.49</td>
+                <td class="num">0.70 / 0.52</td>
+                <td class="num">0.61 / 0.50</td>
+                <td class="num">0.60 / 0.51</td>
+              </tr>
+              <tr>
+                <td>Keyframe buttons right (latch)</td>
+                <td class="num">0.43</td>
+                <td class="num">0.44</td>
+                <td class="num">0.43</td>
+                <td class="num">0.44</td>
+                <td class="num">0.46</td>
+                <td class="num">0.45</td>
+                <td class="num">0.49</td>
+                <td class="num">0.48</td>
+              </tr>
+              <tr>
+                <td>Anticipation, left stick x / y</td>
+                <td class="num">0.178 / 0.211</td>
+                <td class="num">0.184 / 0.215</td>
+                <td class="num">0.183 / 0.211</td>
+                <td class="num">0.185 / 0.209</td>
+                <td class="num">0.186 / 0.210</td>
+                <td class="num">0.192 / 0.210</td>
+                <td class="num">0.214 / 0.216</td>
+                <td class="num">0.209 / 0.219</td>
+              </tr>
+              <tr>
+                <td>Anticipation, turn x / y</td>
+                <td class="num">0.37 / 0.35</td>
+                <td class="num">0.34 / 0.34</td>
+                <td class="num">0.34 / 0.35</td>
+                <td class="num">0.34 / 0.34</td>
+                <td class="num">0.34 / 0.34</td>
+                <td class="num">0.34 / 0.34</td>
+                <td class="num">0.37 / 0.37</td>
+                <td class="num">0.36 / 0.36</td>
+              </tr>
+              <tr>
+                <td>Turn speed against the truth's, x / y</td>
+                <td class="num">1.00 / 0.99</td>
+                <td class="num">1.13 / 1.09</td>
+                <td class="num">1.11 / 1.02</td>
+                <td class="num">1.21 / 1.15</td>
+                <td class="num">1.15 / 1.18</td>
+                <td class="num">1.07 / 1.13</td>
+                <td class="num">1.08 / 1.03</td>
+                <td class="num">1.11 / 1.07</td>
+              </tr>
+              <tr>
+                <td>Truth's lag the turn x matches best (frames)</td>
+                <td class="num">3</td>
+                <td class="num">3</td>
+                <td class="num">3</td>
+                <td class="num">2</td>
+                <td class="num">2</td>
+                <td class="num">2</td>
+                <td class="num">1</td>
+                <td class="num">1</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          Hiding more of the present does not help (pd45's anticipation 0.025,
+          pdl25 as pd25). The combinations move the keyframes further (pdk 0.42
+          on your jobs, 0.46 on his) but pay in the buttons (button F1 ±2 0.42
+          and 0.51 against 0.45 and 0.55). The adversary is the first remedy
+          that changes what the turn copies: its best-matching lag moves from 4
+          frames to 2 (his stream 3 to 1), keyframes reach 0.43 and 0.49, but
+          the camera loses its aim (turn r over 0.5 s 0.55 against 0.71) and
+          merged presses fall to 0.15: a present turn is evidence of the next
+          one as well as a thing to copy. The adversary on buttons and sticks
+          only, a lighter one and second seeds are next.
+        </p>
+        <h3>The lead: the turn is copied at every lead</h3>
+        <p>
+          f12-yes's recipe predicting 2 and 6 frames ahead (<code>ld2</code>,
+          <code>ld6</code>) against its 4, each scored at its own lead. On your
+          jobs turn r x / y 0.66 / 0.46 at lead 2, 0.48 / 0.38 at 4, 0.36 / 0.34
+          at 6 (over 0.5 s 0.84, 0.71, 0.57), turning at 0.72, 0.56 and 0.55 of
+          your speed, merged presses 0.18, 0.21 and 0.16; on his stream turn r x
+          0.66, 0.57, 0.46. At every lead the guessed turn matches the truth
+          best at the frame seen (lag 2, 4 and 5 frames): a shorter lead scores
+          better because the present is nearer the target, not because the
+          policy foresees more. Live, the lead cannot be shorter than the game's
+          and the capture's delay (104 to 159 ms) plus the loop's (about 25 ms):
+          4 frames (5 through the preview) stays.
+        </p>
         <!-- night results -->
         <!-- /night 2026-09-29 -->
       </section>
