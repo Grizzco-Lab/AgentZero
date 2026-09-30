@@ -122,6 +122,16 @@ Usage::
     agentzero-queue edit ID [--title T] [--why W] [--status S]
         [--started TIME] [--ended TIME] ...
     agentzero-queue rm ID
+    agentzero-queue space [--json]
+    agentzero-queue guard [--every S] [--once]
+
+**Storage** (:mod:`agentzero.space`): ``next`` hands out nothing while the
+Proxmox host's pool or this host's disk runs low; it prints why on stderr
+and exits with :data:`agentzero.space.HELD_EXIT` (75; 1 still means nothing
+to run), so a runner waits and asks again. A pool it cannot read is allowed,
+with a warning on stderr. ``space`` prints the readings (exit 75 while
+held); ``guard`` is the watchdog that stops this host's running entries'
+process groups when the pool is critical and resumes them after.
 """
 
 import argparse
@@ -133,8 +143,11 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime
 from pathlib import Path
+
+from agentzero import space
 
 FIELDS = (
     "id",
@@ -388,6 +401,73 @@ def gpu_line(path: Path) -> str | None:
     )
 
 
+def space_doc(path: Path, found: space.Check) -> dict:
+    """``space --json``: the level, whether held, each reading."""
+    return {
+        "level": found.level,
+        "held": found.held,
+        "reason": found.reason(),
+        "readings": [
+            {
+                "name": r.name,
+                "level": space.level(r, found.config),
+                "free": r.free,
+                "percent": r.percent,
+                "error": r.error,
+            }
+            for r in found.readings
+        ],
+        "win11_disk": win11_disk(path),
+    }
+
+
+def win11_disk(path: Path) -> dict | None:
+    """The win11 VM's ``C:`` from ``runs/win11/gpu.json`` (``free`` and
+    ``total`` bytes, and when it was read), or None."""
+    try:
+        doc = json.loads((path.parent / "win11" / "gpu.json").read_text())
+    except OSError, ValueError:
+        return None
+    disk = doc.get("disk")
+    return disk | {"at": doc.get("at")} if isinstance(disk, dict) else None
+
+
+def vm_disk_line(path: Path, config: space.Settings) -> str | None:
+    """One line on the win11 VM's ``C:`` (it holds only that runner)."""
+    disk = win11_disk(path)
+    if not disk or not isinstance(disk.get("free"), (int, float)):
+        return None
+    held = space.vm_disk_reason(disk, config)
+    return (
+        f"{'hold' if held else 'ok':<8} win11 C: {disk['free'] / space.GB:.0f} GB "
+        f"free of {disk.get('total', 0) / space.GB:.0f} GB at "
+        f"{str(disk.get('at', ''))[11:19]} (holds only the win11 runner)"
+    )
+
+
+def run_guard(path: Path, every: float, once: bool) -> None:
+    """The storage watchdog (:func:`agentzero.space.guard_tick`), one look
+    every ``every`` seconds; what it does goes to stdout."""
+    last = None
+    while True:
+        found = space.check(path)
+        said = found.reason()
+        if said != last:
+            print(f"{now()} {said}", flush=True)
+            last = said
+        with locked(path):
+            doc = load(path)
+            before = json.dumps(doc, sort_keys=True)
+            done = space.guard_tick(doc, now(), found)
+            if json.dumps(doc, sort_keys=True) != before:
+                save(path, doc)
+        for line in done:
+            print(f"{now()} {line}", flush=True)
+        if once:
+            return
+        time.sleep(every)
+
+
 def absolute(path: str | None) -> str | None:
     return str(Path(path).expanduser().resolve()) if path else None
 
@@ -523,8 +603,38 @@ def main(argv: list[str] | None = None) -> None:
     edit.add_argument("--started", help="when it started, RFC 3339")
     edit.add_argument("--ended", help="when it ended, RFC 3339")
 
+    room = commands.add_parser("space", help="the storage readings (exit 75: held)")
+    room.add_argument("--json", action="store_true")
+
+    guard = commands.add_parser(
+        "guard", help="stop this host's running jobs while the pool is critical"
+    )
+    guard.add_argument("--every", type=float, default=60, help="seconds (60)")
+    guard.add_argument("--once", action="store_true", help="one look, then exit")
+
     args = parser.parse_args(argv)
     path = args.file or default_path()
+
+    if args.command == "space":
+        found = space.check(path)
+        if args.json:
+            print(json.dumps(space_doc(path, found), indent=2))
+        else:
+            print(found.text())
+            vm = vm_disk_line(path, found.config)
+            if vm:
+                print(vm)
+        sys.exit(space.HELD_EXIT if found.held else 0)
+    if args.command == "guard":
+        run_guard(path, args.every, args.once)
+        return
+    if args.command == "next":
+        found = space.check(path)
+        if found.held:
+            print(f"held: {found.reason()}", file=sys.stderr)
+            sys.exit(space.HELD_EXIT)
+        if found.unknown:
+            print(f"WARNING: {found.reason()}", file=sys.stderr)
 
     if args.command == "list" or (args.command == "next" and not args.take):
         doc = load(path)

@@ -4,7 +4,15 @@ import json
 
 import pytest
 
+from agentzero import space
 from agentzero.queue import lock_path, main, next_entry, run_order
+
+
+@pytest.fixture(autouse=True)
+def room(monkeypatch):
+    """Storage is fine (no ssh; test_space tests the guard)."""
+    ok = space.Check(space.Settings(), [space.Reading("disk", 900 * space.GB, 10)])
+    monkeypatch.setattr(space, "check", lambda path: ok)
 
 
 def run(path, *args):

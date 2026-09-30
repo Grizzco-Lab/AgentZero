@@ -813,6 +813,51 @@ Every write, the helper's and the studio's, holds `runs/queue.json.lock`
 the helper does not know are kept, and a file that does not parse is never
 overwritten.
 
+### Storage: the pool never fills again
+
+Both VMs' disks are thin zvols on the Proxmox host's ZFS pool (`rpool` on
+`pve`), and what a VM deletes stays on the pool while snapshots keep it (7 days
+on ZFS, 31 days in this VM's btrfs snapshots); a full pool hangs every VM at
+once. `src/agentzero/space.py` reads the pool over ssh (`zpool list -Hp -o
+free,cap rpool`) and this host's free space for `runs/`, and the queue follows
+it:
+
+| level | when (either disk) | what happens |
+| --- | --- | --- |
+| `hold` | under 300 GB free, or 85 % used or more | `next` hands out nothing: why on stderr, **exit 75** (1 still means nothing to run); the win11 runner starts nothing |
+| `critical` | under 150 GB free | also: the guard `SIGSTOP`s this host's running entries' process groups |
+| `unknown` | the host did not answer | allowed, with a warning on stderr every time |
+
+```bash
+agentzero-queue space            # the readings and the level (exit 75 while held); --json
+agentzero-queue guard            # the watchdog: one look a minute (--every S, --once)
+id=$(agentzero-queue next --owner "night agent" --device gpu:linux --take)
+case $? in 0) run "$id" ;; 75) sleep 300 ;; *) sleep 60 ;; esac   # 75: storage holds
+```
+
+A runner treats exit 75 like an empty queue, only longer. Run one `guard` per
+host next to the runners (`nohup agentzero-queue guard >> runs/space-guard.log
+2>&1 &`): when the pool is critical it stops the running entries of this host
+that have a `pgid` and notes it on the entry (`space_stopped` with the time,
+and a note), keeps them stopped while any reading holds, and resumes them
+(`SIGCONT`, note) once every reading is back to `ok`. It never resumes a group
+it did not stop: a group whose processes are all stopped already is the
+recording watchdog's and left alone, and nothing resumes while the studio
+records (a `session.json` without `stopped_at_unix_ms` under `recordings`),
+since that watchdog counts on its group staying frozen. Remote entries
+(`host`) are never touched. The win11 runner checks before taking each entry
+and again before pushing its data (an entry taken meanwhile goes back to
+`queued`), and holds too while the VM's `C:` has under 50 GB (`disk` in
+`runs/win11/gpu.json`). Settings in `runs/space.json`, every key optional:
+
+```json
+{"host": "pve", "pool": "rpool", "hold_free_gb": 300, "hold_percent": 85,
+ "critical_free_gb": 150, "vm_hold_free_gb": 50,
+ "recordings": "/home/cjr/DropboxRemote/SalmonRun/Dataset"}
+```
+
+(`AGENTZERO_SPACE_HOST`, `AGENTZERO_SPACE_POOL` override the host and pool.)
+
 ### The second GPU: the win11 VM
 
 The RTX 4080 SUPER lives in a Windows 11 VM on the LAN (`ssh win11`;
@@ -828,6 +873,7 @@ feeds it from the queue, one job at a time:
 nohup agentzero-win11 run > runs/win11/runner.out 2>&1 &   # takes gpu:win11 and gpu entries with a command
 agentzero-win11 run --code .worktrees/night                 # the VM runs that checkout's HEAD (default: the runner's own)
 touch runs/win11/HOLD                                       # pause taking new entries (the job goes on); rm to resume
+                                                            # (storage holds it too: see above)
 kill "$(cat runs/win11/runner.pid)"                         # stop it; the VM's job goes on, the next runner adopts it
 agentzero-win11 gpu | status ID | log ID [N] | cancel ID   # the VM's GPU, a job's state, its log, kill it
 agentzero-win11 push-code | push PATH... | pull DIR...     # by hand: the code, data, run folders
@@ -849,7 +895,8 @@ folders whole and marks the entry done (the trainer's `done;` lines) or failed
 (the exit code and the last error). Every 10 s it writes the VM's GPU to
 **`runs/win11/gpu.json`** (`ok`, `gpu`: name, `utilization_percent`,
 `memory_used_mib`, `memory_total_mib`, `temperature_c`, `power_w`;
-`processes`; `job`; `runner`), which the Pipeline reads for win11 and
+`processes`; `disk`: the VM's `C:` as `free` and `total` bytes; `job`;
+`runner`, whose `space` says why storage holds it), which the Pipeline reads for win11 and
 `agentzero-queue list` shows in its last line. The studio's recording watchdog
 does not apply: the VM's GPU is not the studio's, and the runner's own work
 here is ssh and tar at nice 10.
