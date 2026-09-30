@@ -148,8 +148,23 @@ def now() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
+def unresolved(path: Path) -> Path:
+    """``path`` with the target of one of the checkout's links (``runs``
+    and ``.cache``: on 2026-09-30 ``runs`` became a link to a folder outside
+    the snapshotted /home) put back as the link, so a resolved path is
+    under :func:`root` again."""
+    for name in ("runs", ".cache"):
+        link = root() / name
+        if link.is_symlink():
+            target = link.resolve()
+            if path == target or target in path.parents:
+                return link / path.relative_to(target)
+    return path
+
+
 def vm_path(path: Path) -> str:
     """Where ``path`` (absolute, under a synced root) is on the VM."""
+    path = unresolved(path)
     for here, there in roots().items():
         if path == here or here in path.parents:
             rel = path.relative_to(here)
@@ -160,7 +175,7 @@ def vm_path(path: Path) -> str:
 def vm_relative(path: Path) -> str:
     """``path`` relative to the VM's checkout, with forward slashes (tar's
     member names)."""
-    return path.resolve().relative_to(root()).as_posix()
+    return unresolved(path.resolve()).relative_to(root()).as_posix()
 
 
 # ssh
@@ -276,7 +291,7 @@ def stale(paths: list[Path]) -> list[Path]:
 def push(paths: list[Path]) -> tuple[int, int]:
     """Copy the files under ``paths`` the VM lacks (:func:`stale`) there, as
     a tar stream per root; the files and bytes sent."""
-    files = stale([p.resolve() for p in paths])
+    files = stale([unresolved(p.resolve()) for p in paths])
     total = 0
     for here, there in roots().items():
         mine = [f for f in files if here in f.parents]
@@ -307,7 +322,7 @@ def push(paths: list[Path]) -> tuple[int, int]:
 def pull(dirs: list[Path]) -> list[Path]:
     """Copy folders of the VM's checkout back here, whole (their files
     replace ours); the folders it had."""
-    dirs = [d.resolve() for d in dirs]
+    dirs = [unresolved(d.resolve()) for d in dirs]
     there = listing(dirs)
     found = [d for d in dirs if any(d in f.parents for f in there)]
     if not found:
@@ -499,7 +514,7 @@ def inputs_of(command: str, base: Path | None = None) -> list[Path]:
     and stay."""
     base = base or root()
     args = shlex.split(command)
-    holders = {here.resolve() for here in roots()} | {base.resolve()}
+    holders = {unresolved(here.resolve()) for here in roots()} | {base.resolve()}
 
     def held(path: Path) -> bool:
         return any(h == path or h in path.parents for h in holders)
@@ -507,7 +522,7 @@ def inputs_of(command: str, base: Path | None = None) -> list[Path]:
     found: list[Path] = []
 
     def add(path: Path) -> None:
-        path = path.resolve()
+        path = unresolved(path.resolve())
         if path.exists() and held(path) and path not in found:
             found.append(path)
             if path.is_file() and (path.parent / "args.json").is_file():
