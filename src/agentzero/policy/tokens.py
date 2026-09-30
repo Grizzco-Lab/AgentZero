@@ -445,6 +445,48 @@ STICK_REST = int(STICK.encode(torch.tensor([STICK_CENTER]))[0])
 TURN_REST = int(TURN.encode(torch.tensor([0.0]))[0])
 
 
+class ReverseGrad(torch.autograd.Function):
+    """Identity forward; the gradient backward times ``-weight``."""
+
+    @staticmethod
+    def forward(ctx, x, weight: float):
+        ctx.weight = weight
+        return x.view_as(x)
+
+    @staticmethod
+    def backward(ctx, grad):
+        return -ctx.weight * grad, None
+
+
+def adversary_loss(
+    model: Policy,
+    states: torch.Tensor,
+    batch: dict,
+    args: argparse.Namespace,
+    pos_weight: torch.Tensor | None,
+) -> torch.Tensor:
+    """``--adversary-weight``: the adversary heads' loss on the present
+    action (for the position whose target is frame ``t``, the target of the
+    position ``lead`` before it, which the frames it sees already show),
+    reading the states through :class:`ReverseGrad`: the heads learn to read
+    it, the transformer to hide it."""
+    lead = model.config.lead
+    reversed_states = ReverseGrad.apply(states[:, lead:], args.adversary_weight)
+    outputs = model.read(reversed_states, model.adversary)
+    present = {key: batch[key][:, :-lead] for key in ("buttons", "sticks", "gyro")} | {
+        "turn_coef": batch["turn_coef"]
+    }
+    mask = batch["mask"][:, lead:] & batch["mask"][:, :-lead]
+    return idm_loss(
+        outputs,
+        targets(present),
+        mask,
+        pos_weight,
+        args.component_weight,
+        consistency_weight=args.consistency_weight,
+    )["total"]
+
+
 SPAN = (4, 12)
 """Shortest and longest span of frames ``--present-dropout`` masks."""
 
@@ -623,6 +665,13 @@ def main() -> None:
         help="frames the old and the new action last for a change to count",
     )
     parser.add_argument(
+        "--adversary-weight",
+        type=float,
+        default=0.0,
+        help="adversary heads read the present action through a gradient "
+        "reversed by this weight (against the copycat)",
+    )
+    parser.add_argument(
         "--present-dropout",
         type=float,
         default=0.0,
@@ -778,6 +827,7 @@ def main() -> None:
             edges=args.edge_weight > 0,
             chunk=args.chunk,
             mask_token=args.present_dropout > 0,
+            adversary=args.adversary_weight > 0,
             **{k: v for k, v in idm["config"].items() if k in sizes}
             | {k: v for k, v in chosen.items() if v},
         )
@@ -800,6 +850,8 @@ def main() -> None:
             raise SystemExit(f"{args.init} has no edge head (--edge-weight)")
         if args.present_dropout > 0 and not model.config.mask_token:
             raise SystemExit(f"{args.init} has no mask token (--present-dropout)")
+        if args.adversary_weight > 0 and not model.config.adversary:
+            raise SystemExit(f"{args.init} has no adversary (--adversary-weight)")
         print(f"from {args.init} (step {saved['step']})")
     args.cache = args.cache or CACHE / run
     args.out.mkdir(parents=True, exist_ok=True)
@@ -1002,7 +1054,13 @@ def main() -> None:
                 step - 1, args.steps, args.warmup
             )
         optimizer.zero_grad(set_to_none=True)
-        if head is None:
+        states = None
+        if args.adversary_weight > 0:  # the states, for the adversary too
+            with torch.autocast(device.type, torch.bfloat16):
+                features = batch["scene"].float() if "scene" in batch else None
+                states = model.states(batch["tokens"].float(), features)
+                outputs = model.read(states)
+        elif head is None:
             outputs = forward(model, batch)
         else:
             with torch.autocast(device.type, torch.bfloat16):
@@ -1042,6 +1100,12 @@ def main() -> None:
                 model, outputs["chunk"], chunked, args, pos_weight
             )
             total = total + args.chunk_weight * losses["chunk"]
+        if states is not None:
+            with torch.autocast(device.type, torch.bfloat16):
+                losses["adversary"] = adversary_loss(
+                    model, states, batch, args, pos_weight
+                )
+            total = total + losses["adversary"]
         if args.edge_weight > 0:
             losses["edges"] = edge_loss(outputs["edges"], target, batch["mask"])
             total = total + args.edge_weight * losses["edges"]

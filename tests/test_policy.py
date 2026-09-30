@@ -64,6 +64,7 @@ from agentzero.policy.tokens import (
     TURN_REST,
     FutureHead,
     TokenWindows,
+    adversary_loss,
     augment_scene,
     calibrated,
     chunk_loss,
@@ -353,6 +354,34 @@ def test_present_spans_hide_runs_of_frames():
         assert (np.diff(edges)[::2] >= 4).all()
     model = Policy(replace(TINY, mask_token=True), pretrained=False)
     assert model.mask_token.shape == (32,)
+
+
+def test_adversary_reads_the_present_through_a_reversed_gradient():
+    torch.manual_seed(0)
+    model = Policy(replace(TINY, adversary=True), pretrained=False)
+    batch = {
+        "buttons": (torch.rand(2, 8, 22) > 0.7).float(),
+        "sticks": torch.full((2, 8, 4), STICK_CENTER),
+        "gyro": torch.randn(2, 8, 3),
+        "turn_coef": torch.tensor([[7.7, -0.01, -4.9]] * 2),
+        "mask": torch.ones(2, 8, dtype=torch.bool),
+    }
+    grads = {}
+    for weight in (0.0, 1.0):
+        model.zero_grad()
+        args = argparse.Namespace(
+            adversary_weight=weight, component_weight=0.25, consistency_weight=1.0
+        )
+        states = model.states(torch.randn(2, 8, 32))
+        adversary_loss(model, states, batch, args, None).backward()
+        grads[weight] = sum(
+            q.grad.abs().sum()
+            for q in model.transformer.parameters()
+            if q.grad is not None
+        )
+        assert model.adversary["buttons"].weight.grad.abs().sum() > 0
+    assert grads[0.0] == 0 and grads[1.0] > 0
+    assert set(model.read(states.detach())) == {"buttons", "sticks", "gyro", "turn"}
 
 
 def test_scene_windows_hold_each_sample(tmp_path):

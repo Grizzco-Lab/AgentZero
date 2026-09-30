@@ -37,6 +37,7 @@ tokens, and the transformer runs over those; the newest position's logits
 are the action to send.
 """
 
+import copy
 import math
 from collections import deque
 from dataclasses import asdict, dataclass
@@ -128,6 +129,12 @@ class PolicyConfig:
     """A learned token (``mask_token``) that stands in for the frames of
     training's masked spans (``agentzero-policy-tokens --present-dropout``);
     never used live."""
+    adversary: bool = False
+    """Adversary heads (``adversary``, as the action heads) that read the
+    present action (the one the frame seen shows) off the transformer's
+    state through a reversed gradient, so the state carries less of it
+    (``agentzero-policy-tokens --adversary-weight``, Wen et al. 2020's
+    copycat remedy); never used live."""
     chunk: int = 1
     """Target frames predicted at each position (action chunking, as ACT):
     the action ``lead`` frames later and the ``chunk - 1`` after it, the
@@ -406,6 +413,7 @@ class Policy(nn.Module):
             else None
         )
         self.mask_token = nn.Parameter(torch.zeros(c.d_model)) if c.mask_token else None
+        self.adversary = copy.deepcopy(self.heads) if c.adversary else None
         self.register_buffer(
             "button_thresholds", torch.full((len(BUTTON_NAMES),), BUTTON_THRESHOLD)
         )
@@ -471,9 +479,11 @@ class Policy(nn.Module):
         :meth:`states`)."""
         return self.read(self.states(tokens, scene))
 
-    def read(self, x: torch.Tensor) -> dict[str, torch.Tensor]:
-        """The heads' logits from the transformer's states ``x``."""
-        heads = self.heads
+    def read(self, x: torch.Tensor, heads: nn.ModuleDict | None = None) -> dict:
+        """The heads' logits from the transformer's states ``x`` (``heads``:
+        another set shaped as the action heads, e.g. ``adversary``)."""
+        extra = heads is None
+        heads = self.heads if heads is None else heads
         outputs = {
             "buttons": heads["buttons"](x),
             "sticks": torch.stack([heads[n](x) for n in STICK_NAMES], -2),
@@ -481,6 +491,8 @@ class Policy(nn.Module):
         }
         if self.config.turn:
             outputs["turn"] = torch.stack([heads[n](x) for n in TURN_NAMES], -2)
+        if not extra:
+            return outputs
         if self.edge_head is not None:
             outputs["edges"] = self.edge_head(x).unflatten(-1, (2, len(BUTTON_NAMES)))
         if self.chunk_head is not None:
