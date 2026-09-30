@@ -7853,9 +7853,13 @@
             once as int8 into <code>.cache/corpus/stream-v4/</code>,
             <code>python -m agentzero.policy.stream</code>, and read from disk
             by <code>--workers</code> processes: the scene of all of Azu without
-            the GPU's memory), <code>--save-every N</code> and
+            the GPU's memory), <code>--save-every N</code>,
             <code>--consistency-weight</code> (0: the aim's bins learnt by their
-            cross-entropy alone);
+            cross-entropy alone), <code>--weight-decay</code>,
+            <code>--scene-noise</code> and <code>--scene-dropout</code> (the
+            scene features disturbed while training) and
+            <code>--frame-weights FILE.npz</code> (each frame's weight in the
+            loss, as <code>agentzero-value weights</code> writes them);
             <code>agentzero-future-eval --azu FILE --effect --scene DIR</code>
             scores on the held-out stream too.
           </li>
@@ -7875,8 +7879,23 @@
             <code>--truth SESSION</code> (with a session's video) prints your
             presses next to its; <code>--aim mode</code> reads the camera's bins
             by the most likely one, <code>--aim sample</code> by a draw (the
-            mean by default; <code>agentzero-predict --aim</code> too). Sending
-            needs <code>--send HOST:7332 --yes-control-the-switch</code>.
+            mean by default; <code>agentzero-predict --aim</code> too). A
+            policy that reads the scene runs SigLIP 2 on every third frame
+            itself. Sending needs
+            <code>--send HOST:7332 --yes-control-the-switch</code>.
+          </li>
+          <li>
+            <code>agentzero-value build --out .cache/value</code>: every counted
+            wave of Azu's regular jobs at 2 samples a second (the scene, the
+            IDM's tokens, the count, the eggs still to come);
+            <code>fit --data .cache/value --out runs/value</code>: V
+            cross-fitted over two halves of his streams, its forecast of the
+            final count scored against the simple rules
+            (<code>report.json</code>); <code>weights --team fixed</code>: GAE
+            advantages over V and the frames' weights
+            <code>exp(A / &beta;)</code> for
+            <code>agentzero-policy-tokens --frame-weights</code>, with the
+            unweighted control and the jobs' list.
           </li>
         </ul>
         <p class="note">
