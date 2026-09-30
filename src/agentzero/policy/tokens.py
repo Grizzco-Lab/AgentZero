@@ -186,6 +186,13 @@ def calibrated(probs: np.ndarray, pos_weight: np.ndarray) -> np.ndarray:
     return q / np.maximum(q + pos_weight * (1 - q), 1e-6)
 
 
+def job_files(cache: Path) -> list[Path]:
+    """The token cache's job files (``<video id>/job-NN.npz``) in the same
+    order on every OS: by name, case-sensitive (``sorted(Path)`` folds case
+    on Windows, which would give a pack another order and rebuild it)."""
+    return sorted(cache.glob("*/job-*.npz"), key=lambda p: (p.parent.name, p.stem))
+
+
 def corpus_tracks(
     cache: Path,
     turn_coef: np.ndarray,
@@ -206,7 +213,7 @@ def corpus_tracks(
     dimension of each job to its largest value in 127 steps: under 1% of a
     dimension's spread); ``scene``, the cache of their scene features."""
     tracks = []
-    for path in sorted(cache.glob("*/job-*.npz")):
+    for path in job_files(cache):
         if path.parent.name == "sessions":
             continue
         if jobs is not None and f"{path.parent.name}/{path.stem}" not in jobs:

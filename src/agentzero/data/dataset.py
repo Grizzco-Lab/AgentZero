@@ -121,7 +121,10 @@ def exit_with(parent: int, worker_id: int) -> None:
     does, however it ends. From Python 3.14 workers are forked by a
     forkserver that outlives a killed trainer, so PyTorch's own check on a
     worker's parent never fires, and the workers would linger with their
-    memory."""
+    memory. (On Windows, without ``os.pidfd_open``, the workers are spawned
+    children of the trainer, and PyTorch's check does fire.)"""
+    if not hasattr(os, "pidfd_open"):
+        return
     watched = os.pidfd_open(parent)
 
     def wait() -> None:

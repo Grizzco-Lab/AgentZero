@@ -53,7 +53,7 @@ from agentzero.corpus.store import read_segments
 from agentzero.data.controller import BUTTON_NAMES
 from agentzero.policy.corpus import CACHE, CORPUS
 from agentzero.policy.scene import EVERY, SCENE, SCENE_DIM, load_scene
-from agentzero.policy.tokens import calibrated, idm_pos_weight, quantized
+from agentzero.policy.tokens import calibrated, idm_pos_weight, job_files, quantized
 from agentzero.refresh import ROOT
 
 FRAME = np.dtype(
@@ -83,7 +83,7 @@ def index_jobs(cache: Path, corpus: Path) -> list[str]:
     }
     return [
         name
-        for path in sorted(cache.glob("*/job-*.npz"))
+        for path in job_files(cache)
         if (name := f"{path.parent.name}/{path.stem}") in listed
     ]
 
