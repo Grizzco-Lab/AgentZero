@@ -47,6 +47,7 @@ from agentzero.policy.evaluate import (
 from agentzero.policy.inventory import press_counts
 from agentzero.policy.model import (
     HISTORY,
+    HORIZON_WIDTH,
     ChunkEnsemble,
     Policy,
     PolicyConfig,
@@ -70,6 +71,8 @@ from agentzero.policy.tokens import (
     chunk_loss,
     corpus_tracks,
     edge_loss,
+    horizon_loss,
+    horizon_targets,
     keyframes,
     present_spans,
 )
@@ -399,6 +402,39 @@ def test_sampled_buttons_press_at_their_probability():
     assert 0.2 < zr < 0.34
     latched = play.run(model, iter(frames), log=io.StringIO())
     assert not any(a["buttons"] for a in latched["actions"])  # under 0.5
+
+
+def test_planning_heads_summarise_the_next_frames():
+    t, h = 6, 4
+    batch = {
+        "buttons": torch.zeros(1, t + h - 1, 22),
+        "sticks": torch.full((1, t + h - 1, 4), STICK_CENTER),
+        "gyro": torch.zeros(1, t + h - 1, 3),
+        "turn_coef": torch.tensor([[7.7, -0.01, -4.9]]),
+        "mask": torch.ones(1, t + h - 1, dtype=torch.bool),
+    }
+    batch["buttons"][0, 5:7, 7] = 1  # ZR held on frames 5 and 6
+    batch["sticks"][0, :, 0] = STICK_CENTER + 850  # half tilt right
+    got = horizon_targets(batch, t, h)
+    # position 2 sees frames 2-5: ZR once, held 1 of 4; position 0 frames 0-3
+    assert got["any"][0, :, 7].tolist() == [0, 0, 1, 1, 1, 1]
+    assert got["held"][0, :, 7].tolist() == [0, 0, 0.25, 0.5, 0.5, 0.5]
+    torch.testing.assert_close(got["stick"][0, :, 0], torch.full((t,), 0.5))
+    assert got["weight"].sum() == t
+    batch["mask"][0, 7:] = False  # the last positions' horizons count too few
+    assert (
+        got["weight"].sum() == t and horizon_targets(batch, t, h)["weight"].sum() == 4
+    )
+    model = Policy(replace(TINY, horizons=(4, 8)), pretrained=False)
+    out = model.temporal(torch.randn(1, t, 32))
+    assert out["horizon"].shape == (1, t, 2, HORIZON_WIDTH)
+    big = {
+        k: torch.cat([v, v], 1) if v.dim() > 1 and k != "turn_coef" else v
+        for k, v in batch.items()
+    }
+    loss = horizon_loss(out["horizon"], big, t, (4, 8))
+    loss.backward()
+    assert torch.isfinite(loss) and model.horizon_head.weight.grad.abs().sum() > 0
 
 
 def test_scene_windows_hold_each_sample(tmp_path):

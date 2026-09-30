@@ -135,6 +135,13 @@ class PolicyConfig:
     state through a reversed gradient, so the state carries less of it
     (``agentzero-policy-tokens --adversary-weight``, Wen et al. 2020's
     copycat remedy); never used live."""
+    horizons: tuple[int, ...] = ()
+    """Planning heads: for each horizon ``H`` (frames), a summary of the
+    ``H`` frames from the target on (:data:`HORIZON_WIDTH` numbers: each
+    button pressed at least once and the share of frames it is held, as
+    logits; the mean left stick; the total camera turn), trained beside the
+    action (``agentzero-policy-tokens --horizons``); play does not read
+    them."""
     chunk: int = 1
     """Target frames predicted at each position (action chunking, as ACT):
     the action ``lead`` frames later and the ``chunk - 1`` after it, the
@@ -325,6 +332,11 @@ def pad_history(frames: torch.Tensor, history: int) -> torch.Tensor:
     return frames[:, history - HISTORY :]
 
 
+HORIZON_WIDTH = 2 * len(BUTTON_NAMES) + 2 + 2
+"""Numbers a planning head gives per horizon: 22 "pressed at least once"
+logits, 22 "share held" logits, the mean left stick (x, y) and the total
+turn (x, y), both scaled (see ``agentzero.policy.tokens.horizon_targets``)."""
+
 CHUNK_PARTS = (
     ("buttons", (len(BUTTON_NAMES),)),
     ("sticks", (len(STICK_NAMES), STICK_BINS)),
@@ -413,6 +425,9 @@ class Policy(nn.Module):
             else None
         )
         self.mask_token = nn.Parameter(torch.zeros(c.d_model)) if c.mask_token else None
+        self.horizon_head = (
+            nn.Linear(width, len(c.horizons) * HORIZON_WIDTH) if c.horizons else None
+        )
         self.adversary = copy.deepcopy(self.heads) if c.adversary else None
         self.register_buffer(
             "button_thresholds", torch.full((len(BUTTON_NAMES),), BUTTON_THRESHOLD)
@@ -498,6 +513,10 @@ class Policy(nn.Module):
         if self.chunk_head is not None:
             outputs["chunk"] = self.chunk_head(x).unflatten(
                 -1, (self.config.chunk - 1, -1)
+            )
+        if self.horizon_head is not None:
+            outputs["horizon"] = self.horizon_head(x).unflatten(
+                -1, (len(self.config.horizons), HORIZON_WIDTH)
             )
         return outputs
 
@@ -703,7 +722,9 @@ def load_policy(path, device: str | torch.device = "cpu") -> Policy:
     """Rebuild a trained policy from a checkpoint, in eval mode (one saved
     before the button latch decides each frame alone)."""
     saved = torch.load(path, map_location="cpu", weights_only=False)
-    model = Policy(PolicyConfig(**saved["config"]), pretrained=False)
+    config = dict(saved["config"])
+    config["horizons"] = tuple(config.get("horizons", ()))
+    model = Policy(PolicyConfig(**config), pretrained=False)
     state = saved["model"]
     state.setdefault("button_release", model.button_release)
     state.setdefault("button_hold", model.button_hold)

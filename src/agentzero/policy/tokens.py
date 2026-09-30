@@ -81,10 +81,11 @@ from agentzero.corpus.store import read_segments
 from agentzero.data.controller import BUTTON_NAMES
 from agentzero.data.dataset import exit_with
 from agentzero.data.session import find_sessions, load_session, skipped_sessions
-from agentzero.idm.actions import STICK, STICK_CENTER, TURN, targets
+from agentzero.idm.actions import STICK, STICK_CENTER, TURN, targets, turn
 from agentzero.idm.model import (
     COMPONENT_WEIGHT,
     LOSS_WEIGHTS,
+    TURN_NORM,
     button_pos_weight,
     idm_loss,
     load_checkpoint,
@@ -492,6 +493,74 @@ def adversary_loss(
     return sum(LOSS_WEIGHTS[k] * losses[k] for k in parts)
 
 
+HORIZON_VALID = 0.8
+"""Share of a horizon's frames that must count for its summary to be a
+target."""
+
+
+def horizon_targets(batch: dict, t: int, horizon: int):
+    """The summary of the ``horizon`` frames from each of a window's ``t``
+    targets on (``batch`` holds the window's targets and at least
+    ``horizon - 1`` after them): ``any`` and ``held`` float ``[B, t, 22]``
+    (a button pressed at least once, the share of the counted frames it is
+    held), ``stick`` ``[B, t, 2]`` (the mean left stick, rest 0, full tilt
+    about 1), ``turn`` ``[B, t, 2]`` (the total camera turn over the
+    horizon, over ``horizon`` times :data:`~agentzero.idm.model.TURN_NORM`),
+    and ``weight`` ``[B, t]`` (positions whose horizon counts at least
+    :data:`HORIZON_VALID` of its frames)."""
+    count = batch["mask"].float()
+    pressed = (batch["buttons"] > 0.5).float() * count[..., None]
+    stick = (batch["sticks"][..., :2].float() - STICK_CENTER) / 1700 * count[..., None]
+    coef = batch["turn_coef"].float()
+    coef = torch.where(coef.isnan(), 0.0, coef)
+    moved = turn(batch["gyro"].float(), batch["sticks"].float(), coef[:, None])
+    moved = moved * count[..., None]
+
+    def window(x):  # sums over [p, p + horizon) for p < t
+        c = torch.cat([torch.zeros_like(x[:, :1]), x.cumsum(1)], 1)
+        return c[:, horizon : horizon + t] - c[:, :t]
+
+    n = window(count[..., None])
+    denom = n.clamp(min=1.0)
+    norm = moved.new_tensor(TURN_NORM) * horizon
+    return {
+        "any": (window(pressed) > 0).float(),
+        "held": window(pressed) / denom,
+        "stick": window(stick) / denom,
+        "turn": window(moved) / norm,
+        "weight": (n[..., 0] >= HORIZON_VALID * horizon).float()
+        * batch["mask"][:, :t].float(),
+    }
+
+
+def horizon_loss(logits: torch.Tensor, batch: dict, t: int, horizons) -> torch.Tensor:
+    """The planning heads' loss (``--horizons``), mean over the horizons: the
+    buttons' pressed-at-least-once and share-held by binary cross-entropy,
+    the stick and the turn by a smooth L1."""
+    losses = []
+    for k, horizon in enumerate(horizons):
+        target = horizon_targets(batch, t, horizon)
+        out = logits[:, :, k].float()
+        b = len(BUTTON_NAMES)
+        per = (
+            nn.functional.binary_cross_entropy_with_logits(
+                out[..., :b], target["any"], reduction="none"
+            ).mean(-1)
+            + nn.functional.binary_cross_entropy_with_logits(
+                out[..., b : 2 * b], target["held"], reduction="none"
+            ).mean(-1)
+            + nn.functional.smooth_l1_loss(
+                out[..., 2 * b : 2 * b + 2], target["stick"], reduction="none"
+            ).mean(-1)
+            + nn.functional.smooth_l1_loss(
+                out[..., 2 * b + 2 :], target["turn"], reduction="none"
+            ).mean(-1)
+        )
+        w = target["weight"]
+        losses.append((per * w).sum() / w.sum().clamp(min=1.0))
+    return torch.stack(losses).mean()
+
+
 SPAN = (4, 12)
 """Shortest and longest span of frames ``--present-dropout`` masks."""
 
@@ -556,6 +625,12 @@ def keyframes(
         )
         change = pooled[:, 0] > 0
     return change
+
+
+def extra_targets(config: PolicyConfig) -> int:
+    """Target frames a window needs past its own: the chunks' and the
+    longest planning horizon's."""
+    return max(config.chunk - 1, max(config.horizons, default=1) - 1)
 
 
 def chunk_loss(
@@ -704,6 +779,14 @@ def main() -> None:
         help="target frames predicted at once (action chunking; --init-idm)",
     )
     parser.add_argument(
+        "--horizons",
+        type=int,
+        nargs="*",
+        default=[],
+        help="planning heads: summaries of the next H frames (e.g. 30 60 150)",
+    )
+    parser.add_argument("--horizon-weight", type=float, default=0.5)
+    parser.add_argument(
         "--chunk-weight",
         type=float,
         default=1.0,
@@ -837,6 +920,7 @@ def main() -> None:
             rope=args.rope,
             edges=args.edge_weight > 0,
             chunk=args.chunk,
+            horizons=tuple(args.horizons),
             mask_token=args.present_dropout > 0,
             adversary=args.adversary_weight > 0,
             **{k: v for k, v in idm["config"].items() if k in sizes}
@@ -926,7 +1010,7 @@ def main() -> None:
                 args.min_context,
                 scene is not None,
                 weights,
-                model.config.chunk - 1,
+                extra_targets(model.config),
             )
             train_tracks = train_set.names
         else:
@@ -952,7 +1036,7 @@ def main() -> None:
             1,
             args.min_context,
             future,
-            model.config.chunk - 1,
+            extra_targets(model.config),
         )
         counted = sum(int(t.mask.sum()) for t in train_tracks)
         rates = token_rates(train_tracks)
@@ -1080,7 +1164,7 @@ def main() -> None:
                 outputs = model.read(states)
                 future_loss = head.loss(states, batch)
         chunked = None
-        if model.config.chunk > 1:  # the window's targets, then --chunk's after
+        if extra_targets(model.config):  # the window's targets, then those after
             t = args.context
             chunked = batch
             batch = batch | {
@@ -1106,11 +1190,16 @@ def main() -> None:
             consistency_weight=args.consistency_weight,
         )
         total = losses["total"]
-        if chunked is not None:
+        if model.config.chunk > 1:
             losses["chunk"] = chunk_loss(
                 model, outputs["chunk"], chunked, args, pos_weight
             )
             total = total + args.chunk_weight * losses["chunk"]
+        if model.config.horizons:
+            losses["horizon"] = horizon_loss(
+                outputs["horizon"], chunked, args.context, model.config.horizons
+            )
+            total = total + args.horizon_weight * losses["horizon"]
         if states is not None:
             with torch.autocast(device.type, torch.bfloat16):
                 losses["adversary"] = adversary_loss(
