@@ -286,17 +286,20 @@ def falls(before, t_before, value, t) -> np.ndarray:
 
 
 def fit_steps(
-    times: list[float], readings: list[tuple[float, int]], rising: bool
+    times: list[float],
+    readings: list[tuple[float, int]],
+    rising: bool,
+    confirm: bool = True,
 ) -> list[int | None]:
     """A count that only rises (``rising``, :func:`rises`) or a quota that
     only falls (:func:`falls`), at each of ``times``, from its readings
-    ``(t, value)``: the longest chain of confirmed readings (a count read
-    as any of its :func:`variants`, the likelier on a tie) that keeps that
-    course; between two of them a count rises in even steps, a quota falls
-    at the second; None before the first."""
-    cands = [
-        (t, w) for t, v in confirmed(readings) for w in (variants(v) if rising else [v])
-    ]
+    ``(t, value)``: the longest chain of readings, :func:`confirmed` ones
+    with ``confirm`` (a count read as any of its :func:`variants`, the
+    likelier on a tie), that keeps that course; between two of them a count
+    rises in even steps, a quota falls at the second; None before the
+    first."""
+    pool = confirmed(readings) if confirm else readings
+    cands = [(t, w) for t, v in pool for w in (variants(v) if rising else [v])]
     chain = longest_chain(
         np.array([t for t, _ in cands]),
         np.array([w for _, w in cands]),
@@ -319,7 +322,9 @@ def fit_steps(
 
 
 def fit_wave(
-    times: list[float], readings: list[tuple[float, int, int]]
+    times: list[float],
+    readings: list[tuple[float, int, int]],
+    confirm: bool = True,
 ) -> list[tuple[int | None, int | None]]:
     """The cleaned counter ``(delivered, quota)`` at each of ``times`` (one
     wave's samples) from its readings ``(t, delivered, quota)``: the count
@@ -327,9 +332,11 @@ def fit_wave(
     of a quota met break its digits more often than the count's). The
     quota before its first reading is the first one read, the count 0 if
     the first one read is (else the wave was under way: unknown until
-    read)."""
+    read). Without ``confirm``, a count read once counts too: in a track
+    read once a second, a rising count is seldom read twice (the quota,
+    which stays, is always confirmed)."""
     delivered = fit_steps(
-        times, [(t, d) for t, d, _ in readings if d <= MAX_DELIVERED], True
+        times, [(t, d) for t, d, _ in readings if d <= MAX_DELIVERED], True, confirm
     )
     quota = fit_steps(times, [(t, q) for t, _, q in readings if q > 0], False)
     first_quota = next((q for q in quota if q is not None), None)
@@ -426,3 +433,18 @@ def write_job(path: Path, rows: list[dict]) -> None:
 def read_eggs(path: Path) -> list[dict]:
     """A job's rows from its ``eggs.jsonl``."""
     return [json.loads(line) for line in Path(path).read_text().splitlines()]
+
+
+def covers(path: Path, job: dict, every_s: float = EVERY_S) -> bool:
+    """Whether the ``eggs.jsonl`` at ``path`` holds the job's range: its
+    first and last rows within a sample of the job's start and end. Files
+    go by the job's number in its video, which a new cut may give another
+    job."""
+    if not Path(path).exists():
+        return False
+    rows = read_eggs(path)
+    return (
+        bool(rows)
+        and abs(rows[0]["t"] - job["start_s"]) <= every_s
+        and abs(rows[-1]["t"] - job["end_s"]) <= 2 * every_s
+    )

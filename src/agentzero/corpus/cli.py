@@ -21,8 +21,9 @@
   the line first (:func:`borderline`), to judge by eye;
 - ``eggs``: the team's golden eggs and the players standing through each
   job, ten times a second (:mod:`agentzero.corpus.eggs`), into
-  ``<channel>/eggs/<video id>/job-NN.jsonl``; jobs read before are skipped
-  unless ``--redo``, dives unless ``--dives``;
+  ``<channel>/eggs/<video id>/job-NN.jsonl``; jobs whose file holds their
+  range are skipped unless ``--redo`` (a new cut may renumber a video's
+  jobs: :func:`agentzero.corpus.eggs.covers`), dives unless ``--dives``;
 - ``teams``: whether each job is played with a fixed team or random
   teammates, from the name plates of its intro (:mod:`agentzero.corpus.teams`),
   into ``<channel>/<video id>.teams.json``; videos done are skipped unless
@@ -339,7 +340,11 @@ def eggs_command(corpus: Corpus, args) -> None:
         jobs = [j for j in jobs if j["channel"] in args.channels]
     if args.jobs:
         jobs = [j for j in jobs if f"{j['id']}:{j['job']}" in args.jobs]
-    todo = [j for j in jobs if args.redo or not eggs.eggs_path(corpus.root, j).exists()]
+    todo = [
+        j
+        for j in jobs
+        if args.redo or not eggs.covers(eggs.eggs_path(corpus.root, j), j)
+    ]
     todo = todo[: args.limit]
     print(f"{len(todo)} of {len(jobs)} jobs to read", flush=True)
     failed = 0

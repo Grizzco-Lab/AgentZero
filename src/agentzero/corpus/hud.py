@@ -9,11 +9,13 @@ the top-left corner shows 100 while a wave is about to start, counts from
 read the wave number or the golden egg counter. The battle modes' counts (Splat Zones and the like
 count from 100 too) and misreads, which stay on one digit, have neither.
 
-A **job** (:func:`jobs`) is a run of waves whose numbers rise (1, 2, 3 and
-the extra wave, or five in Eggstra Work), each starting at most
+A **job** (:func:`jobs`) is a run of waves, each starting at most
 :data:`JOB_GAP_S` after the one before ended (the pause between waves is
-about 20 s; between jobs come the results, the lobby and the next job's
-intro). It spans the HUD's sightings around those waves
+20 to 24 s; between jobs come the results, the lobby and the next job's
+intro), whose numbers go on from one another: 1, 2, 3 and the extra wave,
+or five in Eggstra Work, the same wave again after a cut in the stream, or
+a number the reader could not read, which is then counted within the job
+(:func:`numbered`). It spans the HUD's sightings around those waves
 (:func:`sightings`: the wave number or the egg counter read, which also
 covers a wave about to start and one lost within seconds, which the wave
 table misses), from :data:`JOB_BEFORE_S` before the first to
@@ -47,12 +49,24 @@ CUT_EVERY_S = 1.0
 """Seconds between HUD samples when cutting a video (a job's bounds to
 about half a second; decoding costs the same whatever the step)."""
 
-JOB_GAP_S = 90.0
-"""Longest pause between two waves of one job."""
+JOB_GAP_S = 45.0
+"""Longest pause between two waves of one job: 20 to 24 s between whole
+waves (2,586 pairs in the corpus's wave tables); between jobs the results,
+the lobby and the next job's intro take a minute or more."""
+
+CUT_GAP_S = 5.0
+"""A wave read with the number of the one before, starting mid-countdown
+at most this long after it, is that wave again after a cut in the
+stream."""
 
 SIGHTING_GAP_S = 25.0
 """Longest gap between two sightings of the HUD within a job (the pause
 between waves shows it)."""
+
+BRIDGE_S = 18.0
+"""Two waves further apart than :data:`JOB_GAP_S` are still one job's when
+the HUD is seen between them with no hole longer than this: at most 13 s
+between waves of a job in the corpus, at least 23 s between jobs."""
 
 JOB_BEFORE_S = 5.0
 """Kept before a job's first countdown (the wave's intro)."""
@@ -251,6 +265,26 @@ def _grow(
     return start, end
 
 
+def _bridged(
+    seen: list[list[float]], start: float, end: float, gap: float = BRIDGE_S
+) -> bool:
+    """Whether the HUD's sightings cover ``[start, end]`` without a hole
+    longer than ``gap``: the pause between two waves of a job shows the
+    HUD, while between jobs the banner, the results and the next intro do
+    not (a wave table may end a wave early, where the stream skipped a
+    second and its countdown's last part no longer fits the first)."""
+    at = start
+    for a, b in seen:
+        if b < at:
+            continue
+        if a - at > gap:
+            return False
+        at = max(at, b)
+        if at >= end:
+            return True
+    return end - at <= gap
+
+
 def jobs(
     waves: list[dict],
     duration_s: float | None = None,
@@ -261,24 +295,39 @@ def jobs(
 ) -> list[dict]:
     """The jobs of a wave table's ``waves`` (see the module; misread waves,
     :data:`COUNTED_MIN_TIMER`, are left out), grown over the HUD's
-    sightings ``seen`` when given: each with ``start_s``, ``end_s`` and its
-    ``waves`` (``wave``, ``start_s``, ``end_s``, ``extra``, ``to_zero``:
-    whether its countdown was followed to 0 rather than ending early, a
-    wipe)."""
+    sightings ``seen`` when given (which also join two waves further apart
+    than ``gap_s``, :func:`_bridged`): each with ``start_s``, ``end_s`` and
+    its ``waves`` (``wave``, ``start_s``, ``end_s``, ``extra``,
+    ``to_zero``: whether its countdown was followed to 0 rather than ending
+    early, a wipe), numbered within the job (:func:`numbered`)."""
     waves = [
         w
-        for w in waves
+        for w in sorted(waves, key=lambda w: w["start_video_s"])
         if w.get("wave_read", True)
         or w.get("timer_at_start", 100.0) >= COUNTED_MIN_TIMER
     ]
+    # A job's first wave comes after its intro, a minute or more after the
+    # job before (but in a reel of cut-together jobs): a wave read as 1
+    # within a pause of a wave whose number could not be read (a stream
+    # overlay over the label) is a misread too, counted on instead
+    waves = [
+        {**w, "wave_read": False}
+        if i
+        and _read(w)
+        and w["wave"] == 1
+        and w["start_video_s"] - waves[i - 1]["end_video_s"] <= gap_s
+        and not waves[i - 1].get("wave_read", True)
+        and not waves[i - 1].get("extra")
+        else w
+        for i, w in enumerate(waves)
+    ]
     groups: list[list[dict]] = []
-    for wave in sorted(waves, key=lambda w: w["start_video_s"]):
+    for wave in waves:
         if groups:
             last = groups[-1][-1]
-            if (
-                wave["wave"] > last["wave"]
-                and wave["start_video_s"] - last["end_video_s"] <= gap_s
-            ):
+            pause = (last["end_video_s"], wave["start_video_s"])
+            near = pause[1] - pause[0] <= gap_s or (seen and _bridged(seen, *pause))
+            if near and _goes_on(last, wave):
                 groups[-1].append(wave)
                 continue
         groups.append([wave])
@@ -302,15 +351,73 @@ def jobs(
                 "end_s": round(end_s, 2),
                 "waves": [
                     {
-                        "wave": w["wave"],
+                        "wave": n,
                         "start_s": w["start_video_s"],
                         "end_s": w["end_video_s"],
                         "extra": bool(w.get("extra")),
                         "to_zero": w["end_video_s"] - w["start_video_s"]
                         >= w.get("timer_at_start", 100.0) - TIMER_SLACK_S,
                     }
-                    for w in group
+                    for w, n in zip(group, numbered(group))
                 ],
             }
         )
     return out
+
+
+def _read(wave: dict) -> bool:
+    """Whether a wave table entry's number was read from its label (not
+    counted on from the wave before, not the extra wave)."""
+    return wave.get("wave_read", True) and not wave.get("extra")
+
+
+def _cut(before: dict, wave: dict) -> bool:
+    """Whether ``wave`` is ``before`` again after a cut in the stream: the
+    same number, from mid-countdown, at most :data:`CUT_GAP_S` later."""
+    return (
+        wave["wave"] == before["wave"]
+        and wave["start_video_s"] - before["end_video_s"] <= CUT_GAP_S
+        and wave.get("timer_at_start", 100.0) < 99.0
+    )
+
+
+def _goes_on(before: dict, wave: dict) -> bool:
+    """Whether ``wave`` may follow ``before`` in one job by their numbers:
+    nothing follows the extra wave; after that the next number, the same
+    wave after a cut (:func:`_cut`), or a number not read on either side
+    (the pause alone decides)."""
+    if before.get("extra"):
+        return False
+    if not (_read(before) and _read(wave)):
+        return True
+    return wave["wave"] == before["wave"] + 1 or _cut(before, wave)
+
+
+def numbered(group: list[dict]) -> list[int]:
+    """The numbers of one job's waves (wave table entries in order): a
+    number read from the label where it goes on from the number before
+    (the next one, or the same wave after a cut, :func:`_cut`), else the
+    number before plus one; the waves before
+    the first number known count back from it, and a job without any from
+    1. The extra wave keeps its number. The wave table counts a number it
+    cannot read on from the wave before, across jobs, which a stream
+    overlay over the label turns into jobs of waves 4, 5 and 3; and tables
+    scanned before the reader knew the digits 4 and 5 read Eggstra Work's
+    fifth wave as a 3 after an unread fourth."""
+    numbers: list[int | None] = []
+    for i, wave in enumerate(group):
+        before = numbers[-1] if numbers else None
+        goes_on = (
+            before is None
+            or wave["wave"] == before + 1
+            or (wave["wave"] == before and _cut(group[i - 1], wave))
+        )
+        if wave.get("extra") or (_read(wave) and goes_on):
+            numbers.append(wave["wave"])
+        else:
+            numbers.append(None if before is None else before + 1)
+    first = next((i for i, n in enumerate(numbers) if n is not None), None)
+    if first is None:
+        return list(range(1, len(group) + 1))
+    back = [max(1, numbers[first] - (first - i)) for i in range(first)]
+    return back + numbers[first:]

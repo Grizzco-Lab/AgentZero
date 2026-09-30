@@ -193,7 +193,7 @@ def test_misread_waves_are_left_out():
 def test_jobs():
     waves = [
         wave(1, 30, 130), wave(2, 150, 250), wave(3, 270, 370),
-        wave(4, 420, 480, extra=True, timer=100.0),
+        wave(4, 390, 450, extra=True, timer=100.0),
         wave(1, 600, 700), wave(2, 720, 760),  # wiped in wave 2
         wave(2, 1000, 1100), wave(3, 1250, 1350),  # a wave 1 unseen; too far apart
     ]  # fmt: skip
@@ -205,10 +205,53 @@ def test_jobs():
         [3],
     ]
     assert jobs[0]["start_s"] == 30 - hud.JOB_BEFORE_S
-    assert jobs[0]["end_s"] == 480 + hud.JOB_AFTER_S
+    assert jobs[0]["end_s"] == 450 + hud.JOB_AFTER_S
     assert jobs[0]["waves"][3]["extra"] and not jobs[0]["waves"][3]["to_zero"]
     assert jobs[1]["waves"][0]["to_zero"] and not jobs[1]["waves"][1]["to_zero"]
     assert jobs[-1]["end_s"] == 1352
+
+
+def counted(number, start, end, extra=False):
+    return {**wave(number, start, end, extra=extra), "wave_read": False}
+
+
+def numbers(jobs):
+    return [[w["wave"] for w in j["waves"]] for j in jobs]
+
+
+def test_jobs_by_their_pauses():
+    # A stream overlay over the label: only wave 3 is read, and the wave
+    # table counts on across jobs (4, 5, then 3 again 80 s after)
+    waves = [
+        counted(4, 0, 100), counted(5, 120, 220), wave(3, 240, 340),
+        counted(4, 420, 520), counted(5, 540, 640), wave(3, 660, 760),
+    ]  # fmt: skip
+    assert numbers(hud.jobs(waves)) == [[1, 2, 3], [1, 2, 3]]
+    # The overlay leaves wave 2's digit looking like a 1: a wave 1 does not
+    # come 20 s after another
+    waves = [counted(4, 0, 100), wave(1, 120, 220), wave(3, 240, 340)]
+    assert numbers(hud.jobs(waves)) == [[1, 2, 3]]
+    # Eggstra Work in a table read before the digits 4 and 5 were learned:
+    # the fourth wave unread, the fifth read as a 3; read since, all five
+    eggstra = [wave(1, 0, 100), wave(2, 120, 220), wave(3, 240, 340)]
+    old = eggstra + [counted(4, 360, 460), wave(3, 480, 580)]
+    assert numbers(hud.jobs(old)) == [[1, 2, 3, 4, 5]]
+    new = eggstra + [wave(4, 360, 460), wave(5, 480, 580)]
+    assert numbers(hud.jobs(new)) == [[1, 2, 3, 4, 5]]
+    # Nothing follows the King Salmonid's wave, however soon
+    king = eggstra + [wave(4, 360, 366, extra=True), wave(1, 395, 495)]
+    assert numbers(hud.jobs(king)) == [[1, 2, 3, 4], [1]]
+    # The stream skipped a second, and the wave table ended wave 1 30 s
+    # early: the HUD seen through the pause keeps wave 2 in its job
+    early = [wave(1, 0, 70), wave(2, 120, 220)]
+    assert numbers(hud.jobs(early)) == [[1], [2]]
+    seen = [[0.0, 71.0], [75.0, 102.0], [111.0, 221.0]]
+    assert numbers(hud.jobs(early, seen=seen)) == [[1, 2]]
+    # A cut in the stream: wave 2 goes on 5 s further in; a reel of jobs
+    # cut together goes from a wave 3 to another job's wave 2
+    cut = [wave(1, 0, 100), wave(2, 120, 150), wave(2, 151, 216, timer=65.0)]
+    cut += [wave(3, 236, 336), wave(2, 360, 460)]
+    assert numbers(hud.jobs(cut)) == [[1, 2, 2, 3], [2]]
 
 
 def test_sightings_grow_jobs(tmp_path):
@@ -556,12 +599,29 @@ def test_dives():
 
 
 def test_egg_misreads():
-    # The count rises to 90; a stray stroke reads 183, the clear's sparkles 9
+    # The count rises to 90; a stray stroke reads 183, the clear's sparkles
+    # 9 (for the last, 90) and the quota 23 once: the count read last is 89
     rows = [reading(float(t), 20 - t, 2, [70 + t, 32]) for t in range(21)]
     rows[5]["eggs"] = [183, 32]
     rows[20]["eggs"] = [9, 32]
-    rows[19]["eggs"] = [89, 23]  # a misread quota is left out
-    assert dives._eggs(rows, 0, 20) == {"eggs": 88, "quota": 32, "quota_was": None}
+    rows[19]["eggs"] = [89, 23]
+    assert dives._eggs(rows, 0, 20) == {"eggs": 89, "quota": 32, "quota_was": None}
+
+
+def test_ending_counts_the_last_eggs():
+    # A clear: 36/30 when the timer reaches 0 at 340, and three more eggs
+    # land in the next seconds, which the counter shows until the clear
+    rows = countdown(240, 340, eggs=(36, 30))
+    rows += [reading(341.0 + k, 0, 3, [min(39, 37 + k), 30]) for k in range(6)]
+    job = job_of(
+        (1, 0.0, 100.0, False), (2, 120.0, 220.0, False), (3, 240.0, 340.0, False)
+    )
+    end = dives.ending(job, [], rows, 1000)
+    assert (end["kind"], end["eggs"], end["quota"]) == ("clear", 39, 30)
+    # A count of 100 or more read with an 8 for its 0 (101 as 181)
+    rows = countdown(240, 330, eggs=(97, 30))
+    rows += [reading(331.0 + k, max(0, 9 - k), 3, [181, 30]) for k in range(15)]
+    assert dives.ending(job, [], rows, 1000)["eggs"] == 101
 
 
 def test_player_left():
@@ -728,6 +788,11 @@ def test_egg_timeline(tmp_path):
     assert path == tmp_path / "AzuJETMAN" / "eggs" / "v" / "job-03.jsonl"
     eggs.write_job(path, rows)
     assert eggs.read_eggs(path) == rows
+    # A new cut gives job 3 of the video to another range: read it again
+    assert eggs.covers(path, job)
+    assert not eggs.covers(path, {**job, "start_s": 12.0})
+    assert not eggs.covers(path, {**job, "end_s": 90.0})
+    assert not eggs.covers(tmp_path / "none.jsonl", job)
 
 
 def plates_map(names, rng):

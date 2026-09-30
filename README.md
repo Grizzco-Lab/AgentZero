@@ -567,11 +567,18 @@ on the local disk holds one video at a time.
   are converted the same way when the downloader has nothing to finish:
   copied into staging, transcoded, cut, and renamed over the old file.
 - **Cut**: the HUD reader scans each downloaded video (`hud scan --every
-  1 --track`); a job is a run of waves with rising numbers at most 90 s
-  apart, grown over the HUD's sightings around them (the wave number or egg
-  counter read: a wave about to start, the pause between waves, a wave lost
-  to a wipe within seconds), so it runs from wave 1's pre-countdown to the
-  failure or results screen, plus 5 s before and 8 s after. The sightings
+  1 --track`); a job is a run of waves at most 45 s apart (20 to 24 s
+  between a job's waves, a minute or more between jobs) or with the HUD in
+  sight between them, whose numbers go on: the next number (Eggstra Work's
+  five too), the same wave again after a cut in the stream, or a number the
+  reader could not read, counted within the job from those it read (a call's
+  name tag over the label once turned a video's jobs into waves 4, 5 and 3;
+  tables read before the reader knew the digits 4 and 5 split each Eggstra
+  job in two). The job is grown over the HUD's sightings around them (the
+  wave number or egg counter read: a wave about to start, the pause between
+  waves, a wave lost to a wipe within seconds), so it runs from wave 1's
+  pre-countdown to the failure or results screen, plus 5 s before and 8 s
+  after. The sightings
   are kept as `<id>.sightings.json` and the readings as
   `<id>.track.jsonl.gz` next to the wave table, so `cut --redo` recomputes
   the jobs without scanning again. Files are not cut; each job
@@ -589,7 +596,8 @@ cut). Each line also says how the job ended and whether it was a dive:
   or grinding the first waves' eggs) jumps into the water, often in the
   pause before the next wave, or stops delivering eggs; a job fought hard
   and lost is kept. From the HUD's track, `ending` is `clear`, `quota`
-  (the countdown ran out short of the quota), `wipe` (the countdown broke
+  (the countdown ran out short of the quota: the counter cleaned as the eggs
+  files are, up to 6 s past the end, which the last eggs reach), `wipe` (the countdown broke
   off and no running timer shows for 10 s: the failure banner, then the
   results; or the next wave showed its number, egg counter and waiting
   100 and its countdown never began or stopped within seconds, too soon

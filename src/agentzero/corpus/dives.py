@@ -10,7 +10,9 @@ was a dive, from the HUD reader's wave table and its track (every second's
 reading):
 
 - **How the job ended** (:func:`ending`). Its last wave's countdown ran to
-  0: ``quota`` if the egg counter fell short of the quota; ``wipe`` of the
+  0: ``quota`` if the egg counter (cleaned as the eggs files are, read up
+  to :data:`agentzero.corpus.eggs.AFTER_S` past the end, which the last
+  eggs reach) fell short of the quota; ``wipe`` of the
   next wave if that wave's number, egg counter and waiting timer showed
   but its countdown never began or stopped within seconds, too soon for
   the wave table (:data:`NEXT_WAVE_S`); else ``clear``
@@ -45,7 +47,7 @@ real: ``dive_at_s`` marks where the throw begins (the end of the last
 wave played, or the job's start when wave 1 is thrown).
 """
 
-from collections import Counter
+from agentzero.corpus.eggs import AFTER_S, fit_wave
 
 WIPE_QUIET_S = 10.0
 """Seconds without a timer on the HUD after a countdown breaks off that make
@@ -75,10 +77,6 @@ RAN_OUT_S = 5.0
 """A countdown followed to within this of 0 ran out (its last seconds are
 often not read: the timer then shows 0 for a while)."""
 
-EGGS_NEAR = 3
-"""Two counter readings at most this many seconds and eggs apart confirm
-each other (:func:`_eggs`)."""
-
 NO_EGGS_S = 10.0
 """The first seconds of a wave, which bring no golden eggs."""
 
@@ -92,31 +90,27 @@ WAVE_SECONDS = 100.0
 def _eggs(readings: list[dict], start: float, end: float) -> dict | None:
     """The egg counter by the end of ``[start, end]``: ``eggs`` delivered,
     the ``quota`` then, and ``quota_was``, the quota before it fell (a
-    player left the job) or None. A quota counts once read three times; the
-    count is the highest one that a reading within :data:`EGGS_NEAR`
-    (seconds and eggs) confirms. A misread digit does not stay: the clear's
-    sparkles turn 90 into a lone 9, a stray stroke 103 into 183."""
-    counters = [
-        (r["t"], *r["eggs"]) for r in readings if start <= r["t"] <= end and r["eggs"]
-    ]
+    player left the job) or None. Cleaned as the eggs files are
+    (:func:`agentzero.corpus.eggs.fit_wave`, each reading counting: at one
+    a second, the last eggs are often read once): the count only rises (a
+    count of 100 or more read with an 8 for a 0, 181 for 101, is taken as
+    it may be) and the quota only falls, so a misread digit does not stay:
+    the clear's sparkles turn 90 into a lone 9, a stray stroke 103 into
+    183."""
+    inside = [r for r in readings if start <= r["t"] <= end]
+    counters = [(r["t"], *r["eggs"]) for r in inside if r["eggs"]]
     if not counters:
         return None
-    seen = Counter(q for _, _, q in counters)
-    steady = [q for q, n in seen.items() if n >= 3] or [seen.most_common(1)[0][0]]
-    quota = next(q for _, _, q in reversed(counters) if q in steady)
-    shown = [(t, d) for t, d, q in counters if q == quota]
-    confirmed = [
-        d
-        for t, d in shown
-        if any(
-            u != t and abs(u - t) <= EGGS_NEAR and abs(e - d) <= EGGS_NEAR
-            for u, e in shown
-        )
-    ]
+    fitted = fit_wave([r["t"] for r in inside], counters, confirm=False)
+    known = [(d, q) for d, q in fitted if d is not None and q is not None]
+    if not known:
+        return None
+    delivered, quota = known[-1]
+    first = known[0][1]
     return {
-        "eggs": max(confirmed or [d for _, d in shown]),
+        "eggs": delivered,
         "quota": quota,
-        "quota_was": max(steady) if max(steady) > quota else None,
+        "quota_was": first if first > quota else None,
     }
 
 
@@ -185,17 +179,22 @@ def ending(
         (w for w in waves if abs(w["start_video_s"] - last["start_s"]) < 0.01), {}
     )
     begun = WAVE_SECONDS - table.get("timer_at_start", WAVE_SECONDS)
-    counter = _eggs(readings, last["start_s"], last["end_s"])
+    after_s = round(begun + last["end_s"] - last["start_s"], 1)
+    ran_out = last["to_zero"] or after_s >= WAVE_SECONDS - RAN_OUT_S
+    # The last eggs of a wave that ran out are counted in its last second
+    # and after it (up to 5 s): the counter stays up until the clear
+    counted = last["end_s"] + (AFTER_S if ran_out else 0.0)
+    counter = _eggs(readings, last["start_s"], counted)
     out = {
         "wave": last["wave"],
-        "after_s": round(begun + last["end_s"] - last["start_s"], 1),
+        "after_s": after_s,
         "at_s": last["end_s"],
         **(counter or {"eggs": None, "quota": None, "quota_was": None}),
     }
     end = last["end_s"]
     if last["extra"]:
         return {"kind": "clear", **out}
-    if last["to_zero"] or out["after_s"] >= WAVE_SECONDS - RAN_OUT_S:
+    if ran_out:
         if counter is not None and counter["eggs"] < counter["quota"]:
             return {"kind": "quota", **out}
         lost = _next_wave_lost(readings, end, duration_s)

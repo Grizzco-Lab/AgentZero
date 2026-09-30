@@ -64,9 +64,11 @@ from agentzero.corpus.store import GB, MIN_FREE_GB, Corpus, free_gb, now
 CHECK_METHOD = 3
 """Bumped when the visual check changes, so that ``check`` runs again."""
 
-CUT_METHOD = 3
+CUT_METHOD = 4
 """Bumped when the cut changes (``cut`` recomputes older cuts from the
-stored HUD files); 3: dives (:mod:`agentzero.corpus.dives`)."""
+stored HUD files); 3: dives (:mod:`agentzero.corpus.dives`); 4: jobs by
+their pauses and the HUD seen between waves, numbers not read counted
+within a job, endings from the cleaned counter."""
 
 CHECK_EVERY_S = 1200.0
 """A sample point every 20 minutes of video..."""
