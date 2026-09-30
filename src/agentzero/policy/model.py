@@ -461,37 +461,80 @@ class Stream:
     than the context; after that each frame's deeper layers still carry
     what their own last ``context`` frames held, as in sliding-window
     attention.
+
+    A policy that reads scene features (``PolicyConfig.scene``) gets them
+    as in training (:mod:`agentzero.policy.scene`): the scene encoder runs
+    on every :data:`~agentzero.policy.scene.EVERY`-th frame, counted from
+    the stream's first, and each frame reads the newest sample at or
+    before it.
     """
 
-    def __init__(self, model: Policy):
+    def __init__(self, model: Policy, scene=None):
+        """
+        Args:
+            model: the policy.
+            scene: for a policy that reads scene features, what describes
+                frames (uint8 ``[N, 3, H, W]`` on the model's device ->
+                ``[N, scene]``); default SigLIP 2's
+                (:class:`~agentzero.policy.scene.SceneEncoder`).
+        """
         self.model = model
         self.frames: deque[torch.Tensor] = deque(maxlen=HISTORY)
         self.tokens: deque[torch.Tensor] = deque(maxlen=model.config.context)
         c = model.config
         self.caches = [KeyValues(c.context) for _ in range(c.layers)]
         self.position = 0
+        self.scene = scene
+        self.scenes: deque[torch.Tensor] = deque(maxlen=c.context)
+        self.seen = 0
+        self.sample: torch.Tensor | None = None
+        if model.scene_proj is not None and scene is None:
+            from agentzero.policy.scene import SceneEncoder
+
+            self.scene = SceneEncoder(next(model.parameters()).device).features
 
     @torch.no_grad()
     def step(self, frame: torch.Tensor) -> dict[str, torch.Tensor]:
         """uint8 ``[3, H, W]`` on the model's device -> logits of the action
         ``lead`` frames later, shaped as :meth:`Policy.forward`'s for one
         window of one frame (``[1, 1, ...]``)."""
-        if self.model.scene_proj is not None:
-            raise NotImplementedError("live play with scene features")
         history = len(self.frames)
         clip = torch.stack([*self.frames, frame])[None]
         token = self.model.tokens(clip, history)
         self.frames.append(frame)
+        scene = self.scene_sample(frame)
         if self.model.config.rope:  # one frame through the kept keys and values
-            return self.model.read(self.cached(token))
+            return self.model.read(self.cached(token, scene))
         self.tokens.append(token[:, 0])
-        outputs = self.model.temporal(torch.stack(list(self.tokens), 1))
+        scenes = None
+        if scene is not None:
+            self.scenes.append(scene[:, 0])
+            scenes = torch.stack(list(self.scenes), 1)
+        outputs = self.model.temporal(torch.stack(list(self.tokens), 1), scenes)
         return {key: value[:, -1:] for key, value in outputs.items()}
 
-    def cached(self, token: torch.Tensor) -> torch.Tensor:
+    def scene_sample(self, frame: torch.Tensor) -> torch.Tensor | None:
+        """The ``[1, 1, scene]`` scene features the newest frame reads (None
+        for a policy without them): a new sample every ``EVERY`` frames."""
+        if self.model.scene_proj is None:
+            return None
+        from agentzero.policy.scene import EVERY
+
+        if self.seen % EVERY == 0:
+            # float16, as the cached features training read
+            self.sample = self.scene(frame[None]).half()[None]
+        self.seen += 1
+        return self.sample
+
+    def cached(
+        self, token: torch.Tensor, scene: torch.Tensor | None = None
+    ) -> torch.Tensor:
         """A rotary policy's state for the newest frame's ``[1, 1, d_model]``
-        token, from each layer's kept keys and values."""
+        token (and ``[1, 1, scene]`` scene features, for a policy that reads
+        them), from each layer's kept keys and values."""
         x = token
+        if scene is not None:
+            x = x + self.model.scene_proj(scene.float())
         if self.model.in_proj is not None:
             x = self.model.in_proj(x)
         position = torch.tensor([self.position], device=x.device)

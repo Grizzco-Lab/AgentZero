@@ -35,7 +35,8 @@ ones included.
 
 **Each frame** goes through the policy's :class:`~agentzero.policy.model.Stream`
 (the per-frame parts once, then the causal transformer over the last 64
-tokens; for a v2 checkpoint :class:`~agentzero.policy.future.FutureStream`:
+tokens; a policy that reads scene features also runs SigLIP 2's vision
+tower on every third frame, :mod:`agentzero.policy.scene`; for a v2 checkpoint :class:`~agentzero.policy.future.FutureStream`:
 the predictor, then the IDM's readout) and the newest position's prediction is decoded with the
 checkpoint's button latch (press and release thresholds, minimum hold;
 :class:`~agentzero.policy.actions.ButtonLatch`) and gyro bias into a replay line

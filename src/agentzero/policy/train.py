@@ -112,7 +112,9 @@ def forward(model: Policy, batch: dict) -> dict[str, torch.Tensor]:
         return model(batch["frames"], HISTORY)
 
 
-def make_optimizer(model: Policy, lr: float, encoder_lr: float):
+def make_optimizer(
+    model: Policy, lr: float, encoder_lr: float, weight_decay: float = WEIGHT_DECAY
+):
     """AdamW: the pretrained ResNet stages at ``encoder_lr``, the rest at
     ``lr``; weight decay on matrices only; frozen parameters left out."""
     pretrained = {id(p) for p in model.encoder.stages.parameters()}
@@ -132,7 +134,7 @@ def make_optimizer(model: Policy, lr: float, encoder_lr: float):
                         "params": params,
                         "lr": rate,
                         "base_lr": rate,
-                        "weight_decay": WEIGHT_DECAY if decay else 0.0,
+                        "weight_decay": weight_decay if decay else 0.0,
                     }
                 )
     return torch.optim.AdamW(groups, fused=torch.cuda.is_available())

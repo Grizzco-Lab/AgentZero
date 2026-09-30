@@ -99,6 +99,12 @@ class SceneEncoder:
     @torch.no_grad()
     def __call__(self, frames: torch.Tensor) -> torch.Tensor:
         """uint8 ``[N, 3, H, W]`` -> float16 ``[N, SCENE_DIM]`` on the CPU."""
+        return self.features(frames).half().cpu()
+
+    @torch.no_grad()
+    def features(self, frames: torch.Tensor) -> torch.Tensor:
+        """uint8 ``[N, 3, H, W]`` -> float32 ``[N, SCENE_DIM]`` on the
+        encoder's device (live play: :class:`~agentzero.policy.model.Stream`)."""
         x = frames.to(self.device).float().div_(255)
         x = F.interpolate(x, (SIZE, SIZE), mode="bilinear", antialias=True)
         x = (x - 0.5) / 0.5  # the processor's mean and spread
@@ -107,7 +113,7 @@ class SceneEncoder:
         side = int(tokens**0.5)
         patches = out.last_hidden_state.transpose(1, 2).reshape(n, width, side, side)
         cells = F.adaptive_avg_pool2d(patches.float(), GRID).flatten(1)
-        return torch.cat([out.pooler_output.float(), cells], 1).half().cpu()
+        return torch.cat([out.pooler_output.float(), cells], 1)
 
 
 def encode(encoder: SceneEncoder, get_frames, count: int) -> np.ndarray:

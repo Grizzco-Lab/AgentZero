@@ -11,7 +11,9 @@ computes them anyway), for the top-player corpus's jobs and, with
 causal transformer and the heads only (12.7M parameters) on windows of
 those tokens: a pass over hours of video takes minutes instead of hours,
 without decoding. The tokens are fixed, so there is no picture
-augmentation; token dropout and dropout remain.
+augmentation; token dropout, dropout and weight decay remain, and the scene
+features can be disturbed instead (``--scene-noise``, ``--scene-dropout``:
+:func:`augment_scene`).
 
 Two stages, the plan's stages 2 and 3:
 
@@ -54,7 +56,8 @@ Usage::
     uv run agentzero-policy-tokens --init-idm runs/v4/best.pt --corpus
         [--cache .cache/corpus/v4] --out runs/policy/v1-azu [--steps N]
         [--future-weight 1] [--stream [--workers 2]] [--scene .cache/corpus/scene]
-        [--save-every N] [--consistency-weight 0]
+        [--save-every N] [--consistency-weight 0] [--weight-decay 0.05]
+        [--scene-noise 0.5] [--scene-dropout 0.3]
     uv run agentzero-policy-tokens --init runs/policy/v1-azu/best.pt
         --out runs/policy/v1 [--steps N] [--future-weight 1]
 """
@@ -400,6 +403,21 @@ def token_spread(
     return torch.cat(picked).std(0).clamp(min=1e-3)
 
 
+def augment_scene(scene: torch.Tensor, dropout: float, noise: float) -> torch.Tensor:
+    """Training's scene features ``[B, T, SCENE_DIM]``, disturbed so that
+    they are harder to learn jobs by heart from: Gaussian noise of ``noise``
+    times each frame's spread over its numbers, then dropout of a
+    ``dropout`` share of the numbers (the tokens cannot be augmented as
+    pictures are; this is the scene's counterpart of token dropout)."""
+    scene = scene.float()
+    if noise > 0:
+        spread = scene.std(-1, keepdim=True)
+        scene = scene + noise * spread * torch.randn_like(scene)
+    if dropout > 0:
+        scene = nn.functional.dropout(scene, dropout, training=True)
+    return scene
+
+
 def token_rates(tracks: list[TokenTrack]) -> torch.Tensor:
     """float ``[22]``: each button's pressed share (mean probability) over
     the counted frames of the tracks' ranges."""
@@ -438,6 +456,20 @@ def main() -> None:
     parser.add_argument("--warmup", type=int, default=200)
     parser.add_argument("--dropout", type=float, default=0.2)
     parser.add_argument("--token-dropout", type=float, default=0.1)
+    parser.add_argument("--weight-decay", type=float, default=WEIGHT_DECAY)
+    parser.add_argument(
+        "--scene-dropout",
+        type=float,
+        default=0.0,
+        help="dropout on the scene features' numbers while training",
+    )
+    parser.add_argument(
+        "--scene-noise",
+        type=float,
+        default=0.0,
+        help="Gaussian noise on the scene features while training, times each "
+        "frame's spread over its numbers",
+    )
     parser.add_argument("--pos-weight-cap", type=float, default=10.0)
     parser.add_argument("--component-weight", type=float, default=COMPONENT_WEIGHT)
     parser.add_argument(
@@ -657,7 +689,7 @@ def main() -> None:
     model.to(device)
     trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"trainable parameters: {trainable / 1e6:.1f}M (frame encoder frozen)")
-    optimizer = make_optimizer(model, args.lr, args.lr)
+    optimizer = make_optimizer(model, args.lr, args.lr, args.weight_decay)
     head, extra = None, {}
     if future:
         head = FutureHead(model.config.d_model, future, model.config.hidden)
@@ -680,7 +712,7 @@ def main() -> None:
                     "params": params,
                     "lr": args.lr,
                     "base_lr": args.lr,
-                    "weight_decay": WEIGHT_DECAY if decay else 0.0,
+                    "weight_decay": args.weight_decay if decay else 0.0,
                 }
             )
         print(
@@ -723,6 +755,10 @@ def main() -> None:
         batch = to_device(batch, device)
         if args.stream:
             batch = to_float(batch)
+        if "scene" in batch and (args.scene_dropout or args.scene_noise):
+            batch["scene"] = augment_scene(
+                batch["scene"], args.scene_dropout, args.scene_noise
+            )
         for group in optimizer.param_groups:
             group["lr"] = group["base_lr"] * lr_factor(
                 step - 1, args.steps, args.warmup

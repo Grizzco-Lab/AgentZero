@@ -52,11 +52,12 @@ from agentzero.policy.model import (
     init_from_idm,
     rotate,
 )
-from agentzero.policy.scene import EVERY, SCENE_DIM, scene_file
+from agentzero.policy.scene import EVERY, SCENE_DIM, scene_file, scene_index
 from agentzero.policy.stream import StreamWindows, pack, to_float
 from agentzero.policy.tokens import (
     FutureHead,
     TokenWindows,
+    augment_scene,
     calibrated,
     corpus_tracks,
 )
@@ -196,6 +197,41 @@ def test_scene_features_start_silent_and_stay_causal():
     for key in a:
         torch.testing.assert_close(a[key][:, :5], b[key][:, :5])
         assert not torch.allclose(a[key][:, 5], b[key][:, 5])
+
+
+@pytest.mark.parametrize("rope", [False, True])
+@torch.no_grad()
+def test_stream_reads_the_scene_as_training_did(rope):
+    torch.manual_seed(0)
+    model = Policy(replace(TINY, scene=12, rope=rope), pretrained=False).eval()
+    torch.nn.init.normal_(model.scene_proj[1].weight)
+    frames = random_frames(1, 8, seed=4)
+
+    def describe(x):  # a stand-in for SigLIP: any function of the frame
+        return x.float().mean((2, 3)).repeat(1, 4)
+
+    stream = Stream(model, scene=describe)
+    steps = [stream.step(frame) for frame in frames[0]]
+    # Training's windows: every EVERY-th frame sampled, the newest one read
+    samples = describe(frames[0, ::EVERY]).half()
+    scene = samples[scene_index(torch.arange(8))][None]
+    whole = model.temporal(model.tokens(frames), scene)
+    for i in range(8):
+        for key in whole:
+            torch.testing.assert_close(
+                steps[i][key][:, 0], whole[key][:, i], atol=1e-4, rtol=1e-4
+            )
+
+
+def test_augment_scene_disturbs_only_when_asked():
+    g = torch.Generator().manual_seed(0)
+    scene = torch.randn(2, 6, 400, generator=g)
+    torch.testing.assert_close(augment_scene(scene, 0.0, 0.0), scene)
+    torch.manual_seed(0)
+    noise = augment_scene(scene, 0.0, 0.5) - scene
+    assert 0.45 < (noise.std() / scene.std()).item() < 0.55
+    dropped = augment_scene(scene, 0.3, 0.0)
+    assert 0.25 < (dropped == 0).float().mean().item() < 0.35
 
 
 def test_scene_windows_hold_each_sample(tmp_path):
