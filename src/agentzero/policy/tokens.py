@@ -445,23 +445,43 @@ STICK_REST = int(STICK.encode(torch.tensor([STICK_CENTER]))[0])
 TURN_REST = int(TURN.encode(torch.tensor([0.0]))[0])
 
 
-def keyframes(target: dict[str, torch.Tensor], dilate: int = 2) -> torch.Tensor:
-    """bool ``[B, T]``: frames where the action changes from the frame before
-    (a button pressed or let go; the left stick, two bins or more off rest,
-    or the camera, turning by two bins or more, starting or stopping), and
-    the ``dilate`` frames each side: what repeating the last action misses
-    (the "copycat" a policy with a history falls into). ``target`` is
-    :func:`~agentzero.idm.actions.targets`' output; a window's first frame
-    has nothing before it and never counts."""
+def settled_changes(states: torch.Tensor, hold: int) -> torch.Tensor:
+    """bool ``[B, T, C]`` states -> bool ``[B, T]``: frames where one of
+    them changes and both the old state and the new one last ``hold``
+    frames (the labels' one-frame flicker is not a change); frames too near
+    either end of the window to tell are not."""
+    b, t = states.shape[:2]
+    out = torch.zeros(b, t, dtype=torch.bool, device=states.device)
+    if t <= 2 * hold:
+        return out
+    at = torch.arange(hold, t - hold + 1, device=states.device)
+    new, old = states[:, at], states[:, at - 1]
+    ok = new != old
+    for j in range(1, hold):
+        ok &= states[:, at + j] == new
+    for j in range(2, hold + 1):
+        ok &= states[:, at - j] == old
+    out[:, at] = ok.any(-1)
+    return out
+
+
+def keyframes(
+    target: dict[str, torch.Tensor], dilate: int = 1, hold: int = 3
+) -> torch.Tensor:
+    """bool ``[B, T]``: frames where the action changes and stays changed
+    (:func:`settled_changes`: a button pressed or let go; the left stick,
+    two bins or more off rest, or the camera, turning by two bins or more,
+    starting or stopping), and the ``dilate`` frames each side: what
+    repeating the last action misses (the "copycat" a policy with a history
+    falls into). ``target`` is :func:`~agentzero.idm.actions.targets`'
+    output. On Azu's labels about 14% of the frames change so (36% at any
+    flicker), 36% with a frame each side."""
     pressed = target["buttons"] > 0.5
     moving = ((target["sticks"][..., :2] - STICK_REST).abs() >= 2).any(-1)
-    change = torch.zeros(pressed.shape[:2], dtype=torch.bool, device=pressed.device)
-    change[:, 1:] = (pressed[:, 1:] != pressed[:, :-1]).any(-1) | (
-        moving[:, 1:] != moving[:, :-1]
-    )
+    parts = [pressed, moving[..., None]]
     if "turn" in target:
-        turning = ((target["turn"] - TURN_REST).abs() >= 2).any(-1)
-        change[:, 1:] |= turning[:, 1:] != turning[:, :-1]
+        parts.append(((target["turn"] - TURN_REST).abs() >= 2).any(-1)[..., None])
+    change = settled_changes(torch.cat(parts, -1), hold)
     if dilate > 0:
         pooled = nn.functional.max_pool1d(
             change.float()[:, None], 2 * dilate + 1, 1, dilate
@@ -574,7 +594,13 @@ def main() -> None:
         default=0.0,
         help="extra weight of the frames where the action changes (keyframes)",
     )
-    parser.add_argument("--keyframe-dilate", type=int, default=2)
+    parser.add_argument("--keyframe-dilate", type=int, default=1)
+    parser.add_argument(
+        "--keyframe-hold",
+        type=int,
+        default=3,
+        help="frames the old and the new action last for a change to count",
+    )
     parser.add_argument(
         "--chunk",
         type=int,
@@ -950,7 +976,7 @@ def main() -> None:
             mask = mask * batch["weight"]
         target = targets(batch)
         if args.keyframe_weight > 0:
-            key = keyframes(target, args.keyframe_dilate)
+            key = keyframes(target, args.keyframe_dilate, args.keyframe_hold)
             mask = mask * (1 + args.keyframe_weight * key)
             keyed[0] += (key & batch["mask"]).sum().item()
             keyed[1] += batch["mask"].sum().item()

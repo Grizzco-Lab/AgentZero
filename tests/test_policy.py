@@ -281,16 +281,17 @@ def test_value_samples_of_counted_waves():
 
 def test_keyframes_mark_where_the_action_changes():
     target = {
-        "buttons": torch.zeros(1, 8, 22),
-        "sticks": torch.full((1, 8, 4), STICK_REST),
-        "turn": torch.full((1, 8, 2), TURN_REST),
+        "buttons": torch.zeros(1, 12, 22),
+        "sticks": torch.full((1, 12, 4), STICK_REST),
+        "turn": torch.full((1, 12, 2), TURN_REST),
     }
     target["buttons"][0, 3:, 7] = 1  # ZR pressed from frame 3 on
-    assert keyframes(target, 0)[0].tolist() == [0, 0, 0, 1, 0, 0, 0, 0]
-    assert keyframes(target, 1)[0].tolist() == [0, 0, 1, 1, 1, 0, 0, 0]
+    target["buttons"][0, 9, 2] = 1  # B for one frame: flicker, not a change
+    assert torch.nonzero(keyframes(target, 0)[0]).flatten().tolist() == [3]
+    assert keyframes(target, 1)[0, 2:5].all() and keyframes(target, 1)[0].sum() == 3
     target["turn"][0, 6:, 0] = TURN_REST + 3  # the camera starts turning
     target["sticks"][0, 1:, 0] = STICK_REST + 1  # a nudge, not a move
-    assert keyframes(target, 0)[0].tolist() == [0, 0, 0, 1, 0, 0, 1, 0]
+    assert torch.nonzero(keyframes(target, 0)[0]).flatten().tolist() == [3, 6]
 
 
 def test_edge_head_learns_presses_and_releases():
