@@ -771,8 +771,9 @@
               little (button F1 ±2 0.44 and 0.55): the best offline policy yet
               (<code>runs/policy/f12-yes</code>), playable once the live loop
               runs SigLIP. A transformer four times as big (50M) scores as the
-              13M one and overfits sooner. IDM v5a (the effect-aware loss
-              options) scores as v4. On the Switch next:
+              13M one and overfits sooner. IDM v5a (all the effect-aware loss
+              options) scores as v4, v5b (the camera ones alone) a hair better
+              (merged presses 0.33 against 0.32). On the Switch next:
               <code>f12-no-s1</code> (rotary 8 s, no scene), with and without
               <code>--aim mode</code>. Section 11.
             </li>
@@ -977,8 +978,9 @@
               0.47，0.71 对 0.67），按键也略有提升（±2 帧按键 F1 0.44 和
               0.55）：这是目前离线最好的策略（<code>runs/policy/f12-yes</code>），等实时循环能跑
               SigLIP 才能上机。大四倍的 Transformer（50M）成绩与 13M
-              相当，而且更早过拟合。 IDM v5a（效果感知的损失选项）与 v4
-              持平。上机建议：<code>f12-no-s1</code>（旋转 8
+              相当，而且更早过拟合。 IDM v5a（全部效果感知的损失选项）与 v4
+              持平，v5b（只用镜头相关的选项）略好一点（合并按键 F1 0.33 对
+              0.32）。上机建议：<code>f12-no-s1</code>（旋转 8
               秒，无画面特征），分别用和不用 <code>--aim mode</code> 试。见第 11
               节。
             </li>
@@ -6126,47 +6128,55 @@
                 <th>Score, three validation sessions</th>
                 <th>v4</th>
                 <th>v5a</th>
+                <th>v5b</th>
               </tr>
             </thead>
             <tbody>
               <tr>
-                <th colspan="3">Every frame, as before</th>
+                <th colspan="4">Every frame, as before</th>
               </tr>
               <tr>
                 <td>Button F1 (mean over pressed buttons)</td>
                 <td class="num">0.41</td>
                 <td class="num">0.40</td>
+                <td class="num">0.41</td>
               </tr>
               <tr>
                 <td>Onset F1</td>
                 <td class="num">0.25</td>
                 <td class="num">0.24</td>
+                <td class="num">0.26</td>
               </tr>
               <tr>
                 <td>Camera turn r, x / y (turn head)</td>
                 <td class="num">0.84 / 0.71</td>
                 <td class="num">0.83 / 0.72</td>
+                <td class="num">0.84 / 0.72</td>
               </tr>
               <tr>
                 <td>Gyro r, pitch / yaw</td>
                 <td class="num">0.71 / 0.74</td>
                 <td class="num">0.72 / 0.73</td>
+                <td class="num">0.72 / 0.74</td>
               </tr>
               <tr>
                 <td>Right stick x r</td>
                 <td class="num">0.61</td>
                 <td class="num">0.58</td>
+                <td class="num">0.60</td>
               </tr>
               <tr>
                 <td>Left stick r, x / y</td>
                 <td class="num">0.69 / 0.66</td>
                 <td class="num">0.68 / 0.66</td>
+                <td class="num">0.68 / 0.67</td>
               </tr>
               <tr>
-                <th colspan="3">What the game shows (effect-aware)</th>
+                <th colspan="4">What the game shows (effect-aware)</th>
               </tr>
               <tr>
                 <td>Button F1, ±2 frames</td>
+                <td class="num">0.49</td>
                 <td class="num">0.49</td>
                 <td class="num">0.49</td>
               </tr>
@@ -6174,25 +6184,30 @@
                 <td>Onset F1, ±4 frames</td>
                 <td class="num">0.30</td>
                 <td class="num">0.29</td>
+                <td class="num">0.30</td>
               </tr>
               <tr>
                 <td>Merged presses F1</td>
                 <td class="num">0.32</td>
                 <td class="num">0.31</td>
+                <td class="num">0.33</td>
               </tr>
               <tr>
                 <td>Hold IoU, ZR and ZL</td>
                 <td class="num">0.58</td>
                 <td class="num">0.57</td>
+                <td class="num">0.58</td>
               </tr>
               <tr>
                 <td>Turn r over 0.5 s, x / y</td>
                 <td class="num">0.92 / 0.82</td>
                 <td class="num">0.92 / 0.84</td>
+                <td class="num">0.93 / 0.84</td>
               </tr>
               <tr>
                 <td>Turn error over 0.5 s, x / y</td>
                 <td class="num">0.38 / 0.51</td>
+                <td class="num">0.38 / 0.49</td>
                 <td class="num">0.38 / 0.49</td>
               </tr>
             </tbody>
@@ -6204,8 +6219,15 @@
           0.51), the buttons and the right stick a little worse (merged presses
           0.31 against 0.32, onset F1 ±4 0.29 against 0.30, right stick x r 0.58
           against 0.61), all within what another seed moves. Training towards
-          the scores does not move them: v4 stays the labeller. v5b (the camera
-          options alone) runs next.
+          the scores does not move them: v4 stays the labeller. v5b, the camera
+          options alone (the turn window, the camera resets and the component
+          weight; 2 h 9 min), edges v4 on every effect-aware score: merged
+          presses 0.33 against 0.32, button F1 ±2 0.49 both, turn r over 0.5 s
+          0.93 / 0.84 against 0.92 / 0.82, its error 0.38 / 0.49 against 0.38 /
+          0.51, and keeps v4's buttons (onset F1 0.26 against 0.25): the button
+          options cost what the camera options gain. One seed each and a
+          hundredth or two apart; if the corpus is labelled again, v5b is the
+          one to label it with, after a second seed agrees.
         </p>
         <h3>The night: the scene on every 6th job learns it by heart</h3>
         <p>
