@@ -771,13 +771,15 @@
               over 0.5 s 0.76 against 0.72; your jobs 0.48 against 0.47, 0.71
               against 0.68) and the buttons a little (button F1 ±2 0.44 and
               0.55): the best offline policy yet
-              (<code>runs/policy/f12-yes</code>), playable once the live loop
-              runs SigLIP. A transformer four times as big (50M) scores as the
-              13M one and overfits sooner. IDM v5a (all the effect-aware loss
-              options) scores as v4, v5b (the camera ones alone) a hair better
-              (merged presses 0.33 against 0.32). On the Switch next:
-              <code>f12-no-s1</code> (rotary 8 s, no scene), with and without
-              <code>--aim mode</code>. Section 11.
+              (<code>runs/policy/f12-yes</code>), which plays now that the live
+              loop runs SigLIP (1.9 ms a frame). A transformer four times as big
+              (50M) scores as the 13M one and overfits sooner. IDM v5a (all the
+              effect-aware loss options) scores as v4, v5b (the camera ones
+              alone) a hair better (merged presses 0.33 against 0.32). On the
+              Switch next: <code>f12-yes</code>, then
+              <code>f12-no-s1</code> (the same without the scene) as its
+              control, each with and without <code>--aim mode</code>. Section
+              11.
             </li>
             <!-- /day summary en -->
             <li>
@@ -980,13 +982,14 @@
               GB）：画面特征在两个测试集上、三个随机种子平均都提升了镜头（他的直播：转动
               r 0.57 对 0.53，0.5 秒内 0.76 对 0.72；你的对局：0.48 对
               0.47，0.71 对 0.68），按键也略有提升（±2 帧按键 F1 0.44 和
-              0.55）：这是目前离线最好的策略（<code>runs/policy/f12-yes</code>），等实时循环能跑
-              SigLIP 才能上机。大四倍的 Transformer（50M）成绩与 13M
-              相当，而且更早过拟合。 IDM v5a（全部效果感知的损失选项）与 v4
+              0.55）：这是目前离线最好的策略（<code>runs/policy/f12-yes</code>），实时循环现在已能运行
+              SigLIP（每帧 1.9 ms），可以上机。大四倍的 Transformer（50M）成绩与
+              13M 相当，而且更早过拟合。 IDM v5a（全部效果感知的损失选项）与 v4
               持平，v5b（只用镜头相关的选项）略好一点（合并按键 F1 0.33 对
-              0.32）。上机建议：<code>f12-no-s1</code>（旋转 8
-              秒，无画面特征），分别用和不用 <code>--aim mode</code> 试。见第 11
-              节。
+              0.32）。上机建议：先试 <code>f12-yes</code>，再以
+              <code>f12-no-s1</code
+              >（同样做法、无画面特征）作对照，各自分别用和不用
+              <code>--aim mode</code> 试。见第 11 节。
             </li>
             <!-- /day summary zh -->
             <li>
@@ -6970,7 +6973,7 @@
         <h3>What to try on the Switch next</h3>
         <div class="cards">
           <article class="card" style="--c: var(--video)">
-            <span class="tag">Playable today</span>
+            <span class="tag">Its control</span>
             <h3>Rotary 8 s without the scene</h3>
             <p>
               <code>runs/policy/f12-no-s1/best.pt</code> (or
@@ -6982,16 +6985,15 @@
             </p>
           </article>
           <article class="card" style="--c: var(--audio)">
-            <span class="tag">Best offline, not playable yet</span>
-            <h3>The scene policy needs SigLIP live</h3>
+            <span class="tag">Best offline, playable since the night</span>
+            <h3>The scene policy, SigLIP in the loop</h3>
             <p>
               <code>runs/policy/f12-yes/best.pt</code> scores best on both sets,
-              but live play raises NotImplementedError for scene features: the
-              loop has to run SigLIP 2 base on every third frame (256 × 256)
-              beside the frame encoder and hand the newest to the policy. It
-              fits: SigLIP takes 1.9 ms a frame (p95 2.5 ms) on the 4070 SUPER,
-              so about 7 ms with the policy's 4.7 on those frames, of the 33 ms
-              a frame. That is the next piece of code worth writing.
+              and since the night's <code>30427a3</code> the live
+              <code>Stream</code> runs SigLIP 2 base on every third frame
+              itself. It fits: 1.9 ms a frame (p95 2.5 ms) on the 4070 SUPER,
+              about 7 ms with the policy's 4.7 on those frames, of the 33 ms a
+              frame. Not tried on the Switch yet: the first thing to try.
             </p>
           </article>
           <article class="card" style="--c: var(--head)">
@@ -7936,9 +7938,9 @@
             <code>--truth SESSION</code> (with a session's video) prints your
             presses next to its; <code>--aim mode</code> reads the camera's bins
             by the most likely one, <code>--aim sample</code> by a draw (the
-            mean by default; <code>agentzero-predict --aim</code> too). A
-            policy that reads the scene runs SigLIP 2 on every third frame
-            itself. Sending needs
+            mean by default; <code>agentzero-predict --aim</code> too). A policy
+            that reads the scene runs SigLIP 2 on every third frame itself.
+            Sending needs
             <code>--send HOST:7332 --yes-control-the-switch</code>.
           </li>
           <li>
