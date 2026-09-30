@@ -9093,11 +9093,85 @@
           right; live, nothing is on screen until the bot fires, so it seldom
           starts. His stream shows the same shapes, and the IDM, which sees the
           future, peaks at the onset itself (A 0.88, ZR 0.77, B 0.88, R 0.80).
-          Six more checkpoints read the same (without the scene, 20 s of memory,
-          chunks, the hidden present, the adversary, planning heads): at an
-          isolated shot's start 0.22 to 0.33 from −8 to 0 on your jobs, 0.44 to
-          0.47 at +4, while each foresees throws (0.51 to 0.75 at the onset). No
-          recipe starts a shot.
+          Twelve more checkpoints read the same (without the scene, 20 s of
+          memory, chunks, the hidden present at 25 and 45%, the adversaries,
+          planning heads, keyframe weights, the edge head): at an isolated
+          shot's start 0.22 to 0.39 from −8 to 0 on your jobs, 0.44 to 0.51 at
+          +4, while each foresees throws (0.57 to 0.76 at the onset). No recipe
+          starts a shot.
+        </p>
+        <p>
+          <b>Nothing we have foretells a shot's start well.</b> On your jobs
+          (your true input, thousands of examples: fitted on six training jobs,
+          scored on the three held out, every third counted frame), whether a
+          press starts in the next 0.5 s after a second without it, read by the
+          policy itself and by linear probes on its state, its input token, the
+          scene vector, SigLIP 2's patch tokens (4 × 4 cells) and the IDM's
+          feature map before pooling (its 3 × 5 cells), all of frame t
+          (<code>onset_probe.py</code>):
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>AUC on your held-out jobs (r for the turn)</th>
+                <th>Policy</th>
+                <th>Its state</th>
+                <th>Its token</th>
+                <th>Scene vector</th>
+                <th>SigLIP cells</th>
+                <th>IDM map cells</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>A shot starts (5,184 frames, 15%)</td>
+                <td class="num">0.65</td>
+                <td class="num">0.71</td>
+                <td class="num">0.65</td>
+                <td class="num">0.64</td>
+                <td class="num">0.63</td>
+                <td class="num">0.67</td>
+              </tr>
+              <tr>
+                <td>A throw starts (10,307 frames, 4.7%)</td>
+                <td class="num">0.93</td>
+                <td class="num">0.93</td>
+                <td class="num">0.81</td>
+                <td class="num">0.90</td>
+                <td class="num">0.91</td>
+                <td class="num">0.86</td>
+              </tr>
+              <tr>
+                <td>The camera turns left next</td>
+                <td class="num"></td>
+                <td class="num">0.75</td>
+                <td class="num">0.69</td>
+                <td class="num">0.60</td>
+                <td class="num">0.60</td>
+                <td class="num">0.66</td>
+              </tr>
+              <tr>
+                <td>How far it turns (r)</td>
+                <td class="num"></td>
+                <td class="num">0.46</td>
+                <td class="num">0.34</td>
+                <td class="num">0.19</td>
+                <td class="num">0.19</td>
+                <td class="num">0.30</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          A throw is in the picture (an egg in hand at the basket) and every
+          input shows it; the policy has learnt it. A shot's start is barely in
+          any of them, and the richer spatial inputs read linearly do no better
+          than the policy's own: feeding them in as they are would not teach it
+          to start shooting. The next turn comes from the history (the state),
+          not the picture, as the ablation found. Still open: the crosshair's
+          region at full resolution read non-linearly, and object positions from
+          a detector once there are labels for one.
         </p>
         <p>
           <b>The buttons come from the picture, the camera from the motion.</b>
