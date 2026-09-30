@@ -8322,7 +8322,9 @@
           held), as when the bot stands still, and each policy's activity
           compared: the share of frames with ZR, ZL, B, A, R or Y pressed, with
           the left stick pushed (two bins or more), and the mean turn
-          (<code>freeze_test.py</code>).
+          (<code>freeze_test.py</code>, since renamed
+          <code>score_policies.py</code>
+          without these readings).
         </p>
         <div class="table-wrap">
           <table>
@@ -9762,6 +9764,19 @@
             <code>exp(A / &beta;)</code> for
             <code>agentzero-policy-tokens --frame-weights</code>, with the
             unweighted control and the jobs' list.
+          </li>
+          <li>
+            <code>agentzero-policy-score DECODE.json ...</code>: which
+            differences between policies noise cannot explain: each score's
+            paired difference from f12-yes per 30 s block of the held-out
+            targets with a 95% bootstrap interval, real only where the interval
+            excludes zero and the difference passes the gap between two seeds of
+            one recipe (<code>--json</code> writes the intervals). The scoring
+            files come from the night's <code>score_policies.py</code>
+            (<code>runs/night-scripts/</code>, with the debugging checks
+            <code>event_probs.py</code>, <code>ablate_inputs.py</code>,
+            <code>probes.py</code>, <code>probes2.py</code> and
+            <code>onset_probe.py</code>).
           </li>
         </ul>
         <p class="note">
