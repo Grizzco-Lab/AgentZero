@@ -783,6 +783,38 @@
               11.
             </li>
             <!-- /day summary en -->
+            <!-- night summary en -->
+            <li>
+              <b>The night and day of 2026-09-29/30 (measured):</b> against the
+              copycat, then debugging. The scene runs live (f12-yes at 8 ms a
+              frame). The policy copies the motion it sees: its turn matches
+              yours best at the frame it saw, not ahead. The remedies (keyframe
+              weights, an edge head, hiding the newest frames, action chunks, an
+              adversary on the present action, planning heads), scored per 30 s
+              block with bootstrap intervals and second seeds: on your jobs most
+              raise the keyframes (+0.02 to +0.05) and the left stick's
+              anticipation (+0.03 to +0.05) without costing F1 ±2 or presses; on
+              his stream all cost F1 ±2 (0.02 to 0.05); none raises F1 ±2; the
+              adversary on buttons and sticks (<code>advbs</code>) trades best
+              and holds on a second seed. Live on 30 September it still hardly
+              played: motion without purpose, no aimed shots, never A at the
+              basket. The standstill of 29 September was the screen (Grizzco's
+              training lessons, no wave HUD), not the live path (the runs
+              replayed offline give the same outputs, r 0.92 to 0.96). Debugging
+              since: the policy memorises what it is given (your two jobs to
+              button F1 1.000; his jobs to the floor of their soft targets), so
+              the gap is generalisation and what it sees, not a bug. It foresees
+              egg throws (72 to 84% pass the latch, rising before the throw) but
+              never starts a shot (at the start of an isolated burst P(ZR) stays
+              at 0.25 to 0.28 until the shot is on screen), and its camera
+              follows the screen's motion, not what is on it (without the
+              picture the turn barely changes; without the motion it falls from
+              r 0.48 to 0.31). Also: the stage of 1,264 of the 1,269 jobs from
+              the title cards and the weapon of 72% of waves from Grizzco's
+              banner; the corpus moved to v2 (the HUD fixes); planning heads
+              foresee 1 to 5 s but the action ignores them. Section 11.
+            </li>
+            <!-- /night summary en -->
             <li>
               <b>For you to decide:</b> which of v1 and v0.1 to test first, and
               whether presses up to 1.5× as often as yours are acceptable or the
@@ -994,6 +1026,33 @@
               <code>--aim mode</code> 试。见第 11 节。
             </li>
             <!-- /day summary zh -->
+            <!-- night summary zh -->
+            <li>
+              <b>2026-09-29/30 的夜间与白天（实测）：</b
+              >先对付复读机，然后排查问题。画面特征已能实时运行（f12-yes 每帧 8
+              ms）。策略像复读机一样照搬它看到的运动：它的转动与你在它看到的那一帧的转动最吻合，而不是提前。试过的对策（关键帧加权、边沿预测头、遮住最新几帧、动作分块、对"当前动作"的对抗损失、规划头）按
+              30
+              秒一段做自助法置信区间，并参考第二个随机种子的差异来判断：在你的对局上，多数对策让关键帧准确率提高
+              0.02–0.05、左摇杆的预判提高 0.03–0.05，而 ±2 帧按键 F1
+              和按压次数不变；在他的直播上都让 ±2 帧 F1 下降
+              0.02–0.05；没有一个能提高 ±2 帧 F1；只对按键和摇杆做对抗的
+              <code>advbs</code>
+              取舍最好，并在第二个种子上复现。9 月 30
+              日实机测试时它仍几乎不打：动作漫无目的，不瞄准开枪，拿着金鲑鱼卵到蛋筐前也从不按
+              A。9 月 29 日的原地不动来自画面（熊先生商会的打工研修，没有波次
+              HUD），而不是实时链路（把那几次运行离线重放，输出一致，r
+              0.92–0.96）。此后的排查：策略能把给它的数据背下来（你的两局，按键
+              F1 达到
+              1.000；他的几局降到软标签本身的下限），所以问题不在代码，而在泛化和它看到的东西。它能预见扔金鲑鱼卵（72–84%
+              的扔蛋能越过锁存阈值，而且在扔之前就开始上升），却从不主动开第一枪（在一段孤立射击的起点，P(ZR)
+              一直停在
+              0.25–0.28，直到开枪出现在画面上才上升）；它的镜头跟着画面的运动走，而不是画面里的内容（去掉画面，转动几乎不变；去掉运动，r
+              从 0.48 降到 0.31）。另外：1,269 局中 1,264
+              局的场地由开场标题卡识别，72%
+              的波次由熊先生的武器发放横幅识别出武器；语料已切换到 v2（HUD
+              修正）；规划头能预见 1–5 秒，但动作并不利用它。见第 11 节。
+            </li>
+            <!-- /night summary zh -->
             <li>
               <b>需要你决定：</b>先测试 v1 还是 v0.1；每分钟按下次数最多是你的
               1.5 倍是否可以接受，还是让锁存更接近 1
