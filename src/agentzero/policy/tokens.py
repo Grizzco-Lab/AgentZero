@@ -81,7 +81,7 @@ from agentzero.corpus.store import read_segments
 from agentzero.data.controller import BUTTON_NAMES
 from agentzero.data.dataset import exit_with
 from agentzero.data.session import find_sessions, load_session, skipped_sessions
-from agentzero.idm.actions import targets
+from agentzero.idm.actions import STICK, STICK_CENTER, TURN, targets
 from agentzero.idm.model import (
     COMPONENT_WEIGHT,
     button_pos_weight,
@@ -430,6 +430,58 @@ def augment_scene(scene: torch.Tensor, dropout: float, noise: float) -> torch.Te
     return scene
 
 
+STICK_REST = int(STICK.encode(torch.tensor([STICK_CENTER]))[0])
+TURN_REST = int(TURN.encode(torch.tensor([0.0]))[0])
+
+
+def keyframes(target: dict[str, torch.Tensor], dilate: int = 2) -> torch.Tensor:
+    """bool ``[B, T]``: frames where the action changes from the frame before
+    (a button pressed or let go; the left stick, two bins or more off rest,
+    or the camera, turning by two bins or more, starting or stopping), and
+    the ``dilate`` frames each side: what repeating the last action misses
+    (the "copycat" a policy with a history falls into). ``target`` is
+    :func:`~agentzero.idm.actions.targets`' output; a window's first frame
+    has nothing before it and never counts."""
+    pressed = target["buttons"] > 0.5
+    moving = ((target["sticks"][..., :2] - STICK_REST).abs() >= 2).any(-1)
+    change = torch.zeros(pressed.shape[:2], dtype=torch.bool, device=pressed.device)
+    change[:, 1:] = (pressed[:, 1:] != pressed[:, :-1]).any(-1) | (
+        moving[:, 1:] != moving[:, :-1]
+    )
+    if "turn" in target:
+        turning = ((target["turn"] - TURN_REST).abs() >= 2).any(-1)
+        change[:, 1:] |= turning[:, 1:] != turning[:, :-1]
+    if dilate > 0:
+        pooled = nn.functional.max_pool1d(
+            change.float()[:, None], 2 * dilate + 1, 1, dilate
+        )
+        change = pooled[:, 0] > 0
+    return change
+
+
+EDGE_POS_WEIGHT = 10.0
+"""Weight of a press's or release's frame in the edge loss (they are rare)."""
+
+
+def edge_loss(logits: torch.Tensor, target: dict, mask: torch.Tensor) -> torch.Tensor:
+    """The edge head's loss: binary cross-entropy of each button's onset
+    (pressed, not the frame before) and offset (let go) at every counted
+    frame after a window's first."""
+    pressed = target["buttons"] > 0.5
+    edges = torch.zeros_like(logits, dtype=torch.float32)
+    edges[:, 1:, 0] = (pressed[:, 1:] & ~pressed[:, :-1]).float()
+    edges[:, 1:, 1] = (~pressed[:, 1:] & pressed[:, :-1]).float()
+    weight = mask.float().clone()
+    weight[:, 0] = 0
+    bce = nn.functional.binary_cross_entropy_with_logits(
+        logits.float(),
+        edges,
+        reduction="none",
+        pos_weight=logits.new_tensor(EDGE_POS_WEIGHT, dtype=torch.float32),
+    )
+    return (bce.mean((-2, -1)) * weight).sum() / weight.sum().clamp(min=1.0)
+
+
 def token_rates(tracks: list[TokenTrack]) -> torch.Tensor:
     """float ``[22]``: each button's pressed share (mean probability) over
     the counted frames of the tracks' ranges."""
@@ -469,6 +521,19 @@ def main() -> None:
     parser.add_argument("--dropout", type=float, default=0.2)
     parser.add_argument("--token-dropout", type=float, default=0.1)
     parser.add_argument("--weight-decay", type=float, default=WEIGHT_DECAY)
+    parser.add_argument(
+        "--keyframe-weight",
+        type=float,
+        default=0.0,
+        help="extra weight of the frames where the action changes (keyframes)",
+    )
+    parser.add_argument("--keyframe-dilate", type=int, default=2)
+    parser.add_argument(
+        "--edge-weight",
+        type=float,
+        default=0.0,
+        help="an edge head (each button's press and release) and its loss's weight",
+    )
     parser.add_argument(
         "--scene-dropout",
         type=float,
@@ -589,6 +654,7 @@ def main() -> None:
             hidden=args.hidden,
             scene=SCENE_DIM if args.scene else 0,
             rope=args.rope,
+            edges=args.edge_weight > 0,
             **{k: v for k, v in idm["config"].items() if k in sizes}
             | {k: v for k, v in chosen.items() if v},
         )
@@ -607,6 +673,8 @@ def main() -> None:
         model = load_policy(args.init)
         if model.config.lead != args.lead:
             raise SystemExit(f"{args.init} predicts {model.config.lead} frames ahead")
+        if args.edge_weight > 0 and not model.config.edges:
+            raise SystemExit(f"{args.init} has no edge head (--edge-weight)")
         print(f"from {args.init} (step {saved['step']})")
     args.cache = args.cache or CACHE / run
     args.out.mkdir(parents=True, exist_ok=True)
@@ -778,6 +846,7 @@ def main() -> None:
     best, stale = math.inf, 0
     started = time.time()
     sums, timed = {}, 0
+    keyed = [0, 0]  # keyframes among the counted frames (--keyframe-weight)
     print(f"training {args.steps} steps, output in {args.out}", flush=True)
     for step, batch in enumerate(train_loader, 1):
         batch = to_device(batch, device)
@@ -803,15 +872,24 @@ def main() -> None:
         mask = batch["mask"]
         if "weight" in batch:  # --frame-weights
             mask = mask * batch["weight"]
+        target = targets(batch)
+        if args.keyframe_weight > 0:
+            key = keyframes(target, args.keyframe_dilate)
+            mask = mask * (1 + args.keyframe_weight * key)
+            keyed[0] += (key & batch["mask"]).sum().item()
+            keyed[1] += batch["mask"].sum().item()
         losses = idm_loss(
             outputs,
-            targets(batch),
+            target,
             mask,
             pos_weight,
             args.component_weight,
             consistency_weight=args.consistency_weight,
         )
         total = losses["total"]
+        if args.edge_weight > 0:
+            losses["edges"] = edge_loss(outputs["edges"], target, batch["mask"])
+            total = total + args.edge_weight * losses["edges"]
         if head is not None:
             losses["future"] = future_loss
             total = total + args.future_weight * future_loss
@@ -830,6 +908,7 @@ def main() -> None:
                 "lr": optimizer.param_groups[-1]["lr"],
                 "s_per_step": (time.time() - started) / timed,
                 "gpu_gib": torch.cuda.max_memory_reserved() / GIB if gpu else 0.0,
+                "keyframes": keyed[0] / max(keyed[1], 1),
             } | {f"loss_{k}": v / timed for k, v in sums.items()}
             log.write(json.dumps(record) + "\n")
             log.flush()

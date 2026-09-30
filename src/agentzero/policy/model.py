@@ -118,6 +118,10 @@ class PolicyConfig:
     ones (:class:`RotaryTransformer`): live, each layer keeps the keys and
     values of the frames seen (:class:`KeyValues`) instead of running over
     the whole window every frame."""
+    edges: bool = False
+    """An edge head: each button's press (onset) and release (offset) at the
+    target frame, ``edges`` ``[..., 2, 22]`` logits, trained as an extra
+    loss (``agentzero-policy-tokens --edge-weight``); play does not read it."""
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -351,6 +355,7 @@ class Policy(nn.Module):
                 else {}
             )
         )
+        self.edge_head = nn.Linear(width, 2 * len(BUTTON_NAMES)) if c.edges else None
         self.register_buffer(
             "button_thresholds", torch.full((len(BUTTON_NAMES),), BUTTON_THRESHOLD)
         )
@@ -426,6 +431,8 @@ class Policy(nn.Module):
         }
         if self.config.turn:
             outputs["turn"] = torch.stack([heads[n](x) for n in TURN_NAMES], -2)
+        if self.edge_head is not None:
+            outputs["edges"] = self.edge_head(x).unflatten(-1, (2, len(BUTTON_NAMES)))
         return outputs
 
     def forward(

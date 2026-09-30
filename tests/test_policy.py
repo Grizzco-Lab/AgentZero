@@ -56,11 +56,15 @@ from agentzero.policy.model import (
 from agentzero.policy.scene import EVERY, SCENE_DIM, scene_file, scene_index
 from agentzero.policy.stream import StreamWindows, pack, to_float
 from agentzero.policy.tokens import (
+    STICK_REST,
+    TURN_REST,
     FutureHead,
     TokenWindows,
     augment_scene,
     calibrated,
     corpus_tracks,
+    edge_loss,
+    keyframes,
 )
 from agentzero.policy.value import FEATURES, count_features, gae, job_waves
 
@@ -268,6 +272,33 @@ def test_value_samples_of_counted_waves():
     assert (
         x.shape == (200, FEATURES) and x[-1, 7] == 1 and x[0, 8] == 1 and x[0, 11] == 1
     )
+
+
+def test_keyframes_mark_where_the_action_changes():
+    target = {
+        "buttons": torch.zeros(1, 8, 22),
+        "sticks": torch.full((1, 8, 4), STICK_REST),
+        "turn": torch.full((1, 8, 2), TURN_REST),
+    }
+    target["buttons"][0, 3:, 7] = 1  # ZR pressed from frame 3 on
+    assert keyframes(target, 0)[0].tolist() == [0, 0, 0, 1, 0, 0, 0, 0]
+    assert keyframes(target, 1)[0].tolist() == [0, 0, 1, 1, 1, 0, 0, 0]
+    target["turn"][0, 6:, 0] = TURN_REST + 3  # the camera starts turning
+    target["sticks"][0, 1:, 0] = STICK_REST + 1  # a nudge, not a move
+    assert keyframes(target, 0)[0].tolist() == [0, 0, 0, 1, 0, 0, 1, 0]
+
+
+def test_edge_head_learns_presses_and_releases():
+    torch.manual_seed(0)
+    model = Policy(replace(TINY, edges=True), pretrained=False)
+    out = model.temporal(torch.randn(2, 8, 32))
+    assert out["edges"].shape == (2, 8, 2, 22)
+    target = {"buttons": torch.zeros(2, 8, 22)}
+    target["buttons"][:, 4:6, 2] = 1
+    loss = edge_loss(out["edges"], target, torch.ones(2, 8, dtype=torch.bool))
+    loss.backward()
+    assert model.edge_head.weight.grad.abs().sum() > 0
+    assert "edges" not in Policy(TINY, pretrained=False).temporal(torch.randn(1, 4, 32))
 
 
 def test_scene_windows_hold_each_sample(tmp_path):
