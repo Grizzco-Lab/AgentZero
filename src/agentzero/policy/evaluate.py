@@ -31,6 +31,17 @@ first two from the ``train`` part's job sessions
   is strong; a policy that beats it on onsets anticipates rather than
   copies.
 
+Each row also gets **copycat** scores in its summary
+(:func:`copycat_scores`): actions persist, and the policy's tokens hold the
+action the newest frames show (the IDM's features), so it can score well
+by carrying on whatever the player is doing and still never change on its
+own, which live play exposes (Wen et al. 2020, "Fighting Copycat Agents in
+Behavioral Cloning from Observation Histories"; de Haan et al. 2019,
+"Causal Confusion in Imitation Learning"): the share of the targets'
+button changes it gets right (``keyframe_button_acc``, 0 for repeat-last)
+and how much its left stick and camera turn say about the target beyond
+the frame seen's action (``anticipation_*``, 0 for a copy of the present).
+
 The policy's buttons are scored twice: ``per_frame``, each frame's
 probability against its threshold, and ``policy``, through the checkpoint's
 button latch (:class:`~agentzero.policy.actions.ButtonLatch`: press and
@@ -64,7 +75,7 @@ import torch
 from agentzero.data.controller import BUTTON_NAMES
 from agentzero.data.dataset import open_video_file
 from agentzero.data.session import load_session, skipped_sessions
-from agentzero.idm.actions import decode_probabilities, probabilities
+from agentzero.idm.actions import decode_probabilities, probabilities, turn
 from agentzero.idm.evaluate import evaluate
 from agentzero.idm.predict import FrameBuffer, ReadAhead
 from agentzero.idm.split import PARTS, read_splits
@@ -316,6 +327,75 @@ def save_latch(path: Path, params: dict[str, np.ndarray]) -> None:
     torch.save(saved, path)
 
 
+def partial_corr(guess: np.ndarray, target: np.ndarray, now: np.ndarray) -> float:
+    """The correlation of ``guess`` and ``target`` once what ``now``
+    linearly explains is taken out of both (0 where nothing is left of
+    either: a guess that is a function of ``now`` alone, or constant)."""
+    ok = ~(np.isnan(guess) | np.isnan(target) | np.isnan(now))
+    if ok.sum() < 3:
+        return 0.0
+    x = np.stack([np.ones(ok.sum()), now[ok]], 1).astype(np.float64)
+    rest = []
+    for v in (guess[ok], target[ok]):
+        v = v.astype(np.float64)
+        left = v - x @ np.linalg.lstsq(x, v, rcond=None)[0]
+        # Rounding leaves a little of a variable now explains fully
+        if np.linalg.norm(left) <= 1e-6 * max(np.linalg.norm(v - v.mean()), 1e-12):
+            return 0.0
+        rest.append(left)
+    return float(
+        rest[0] @ rest[1] / (np.linalg.norm(rest[0]) * np.linalg.norm(rest[1]))
+    )
+
+
+def copycat_scores(
+    truth: dict[str, np.ndarray],
+    now: dict[str, np.ndarray],
+    guess: dict[str, np.ndarray],
+    mask: np.ndarray,
+) -> dict[str, float]:
+    """How much of a guess is more than the present (see the module
+    docs), over the targets of ``mask``.
+
+    Args:
+        truth: the targets' ``buttons``, ``sticks``, ``gyro`` (bias
+            removed) and ``turn_coef``, as :func:`score` gathers them.
+        now: ``buttons``, ``sticks`` and ``gyro`` of the frames seen, ``lead``
+            frames before the targets.
+        guess: decoded ``buttons``, ``sticks``, ``gyro`` and optionally
+            ``turn`` (the turn head's, pixels per frame).
+
+    Returns:
+        ``keyframe_button_acc``: over the targets and buttons of
+        :data:`PRESS_BUTTONS` whose state differs from the frame seen's,
+        the share guessed right; ``anticipation_left_x``, ``_left_y``,
+        ``_turn_x``, ``_turn_y``: :func:`partial_corr` of the guessed left
+        stick and camera turn with the target's, given the frame seen's.
+    """
+    cols = [BUTTON_NAMES.index(name) for name in PRESS_BUTTONS]
+    target_b = truth["buttons"][:, cols].astype(bool)
+    changed = (target_b != now["buttons"][:, cols].astype(bool)) & mask[:, None]
+    right = guess["buttons"][:, cols].astype(bool) == target_b
+    coef = truth["turn_coef"]
+    turns = [
+        turn(guess["gyro"], guess["sticks"], coef)
+        if guess.get("turn") is None
+        else guess["turn"],
+        turn(truth["gyro"], truth["sticks"], coef),
+        turn(now["gyro"], now["sticks"], coef),
+    ]
+    scores = {
+        "keyframe_button_acc": float(right[changed].mean()) if changed.any() else 0.0
+    }
+    for i, axis in enumerate("xy"):
+        scores[f"anticipation_left_{axis}"] = partial_corr(
+            guess["sticks"][mask, i], truth["sticks"][mask, i], now["sticks"][mask, i]
+        )
+    for i, axis in enumerate("xy"):
+        scores[f"anticipation_turn_{axis}"] = partial_corr(*(t[mask, i] for t in turns))
+    return scores
+
+
 CV_FOLDS = 3
 """Folds of tracks ``latch_cv`` tunes and scores the latch in (one track a
 fold up to that many)."""
@@ -356,7 +436,7 @@ def score(
     """
     rng = np.random.default_rng(0)
     rows = {"per_frame": [], "majority": [], "prior": [], "repeat_last": []}
-    truth, masks, probs, starts, owners = [], [], [], [], []
+    truth, now, masks, probs, starts, owners = [], [], [], [], [], []
     for k, (track, predicted) in enumerate(zip(tracks, predictions)):
         predicted = dict(predicted)
         target = predicted.pop("target")
@@ -371,11 +451,20 @@ def score(
                 "turn_coef": np.tile(track.turn_coef, (len(target), 1)),
             }
         )
+        seen = target - lead
+        now.append(
+            {
+                "buttons": track.buttons[seen],
+                "sticks": track.sticks[seen],
+                "gyro": track.gyro[seen],
+            }
+        )
         masks.append(track.mask[target])
         probs.append(predicted["button_probs"])
         starts.append(sequence_starts(target))
         owners.append(np.full(len(target), k))
     truth = {k: np.concatenate([t[k] for t in truth]) for k in truth[0]}
+    now = {k: np.concatenate([t[k] for t in now]) for k in now[0]}
     mask = np.concatenate(masks)
     probs, starts = np.concatenate(probs), np.concatenate(starts)
     owners = np.concatenate(owners)
@@ -424,6 +513,7 @@ def score(
         } | {"buttons": pressed}
     for name, guess in guesses.items():
         results[name] = evaluate(truth, guess, mask, effect=effect)
+        results[name]["summary"] |= copycat_scores(truth, now, guess, mask)
         results[name]["presses"] = press_rates(guess["buttons"], mask, starts)
     results["truth"] = {"presses": press_rates(truth["buttons"], mask, starts)}
     return results, params

@@ -38,6 +38,7 @@ from agentzero.policy.actions import (
 from agentzero.policy.corpus import policy_tokens
 from agentzero.policy.data import PolicyWindows, Track, action_prior
 from agentzero.policy.evaluate import (
+    copycat_scores,
     predict_track,
     predict_track_live,
     references,
@@ -968,3 +969,31 @@ def test_yuyv_to_rgb_as_training_saw_frames():
     ramp = torch.linspace(16, 235, 1080).round()[:, None]
     out = play.yuyv_to_rgb(yuyv(1920, 1080, ramp, 128, 128))[0, :, 320].int()
     assert (out.diff() >= 0).all() and out[0] <= 2 and out[-1] >= 253
+
+
+def test_copycat_scores_tell_a_copy_from_foresight():
+    """Carrying on the frame seen's action scores 0 on the targets' changes
+    and 0 anticipation; knowing the target scores 1 on both."""
+    rng = np.random.default_rng(0)
+    n = 400
+    now = {
+        "buttons": rng.random((n, len(BUTTON_NAMES))) < 0.3,
+        "sticks": rng.normal(STICK_CENTER, 500, (n, 4)).astype(np.float32),
+        "gyro": rng.normal(0, 1, (n, 3)).astype(np.float32),
+    }
+    # Targets: mostly the same action, some changed
+    flip = rng.random((n, len(BUTTON_NAMES))) < 0.2
+    truth = {
+        "buttons": now["buttons"] ^ flip,
+        "sticks": now["sticks"] + rng.normal(0, 300, (n, 4)).astype(np.float32),
+        "gyro": now["gyro"] + rng.normal(0, 0.5, (n, 3)).astype(np.float32),
+        "turn_coef": np.tile(np.array([1.0, 0.002, 1.0], np.float32), (n, 1)),
+    }
+    mask = np.ones(n, bool)
+    copy = copycat_scores(truth, now, dict(now), mask)
+    assert copy["keyframe_button_acc"] == 0.0
+    assert all(abs(v) < 1e-6 for k, v in copy.items() if k.startswith("anticipation"))
+    oracle = {k: truth[k] for k in ("buttons", "sticks", "gyro")}
+    seen = copycat_scores(truth, now, oracle, mask)
+    assert seen["keyframe_button_acc"] == 1.0
+    assert all(v > 0.99 for k, v in seen.items() if k.startswith("anticipation"))
