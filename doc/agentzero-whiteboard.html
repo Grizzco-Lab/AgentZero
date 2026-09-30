@@ -8633,6 +8633,313 @@
           pdhz as pd25 (0.41 / 0.45, 0.043 / 0.189, 0.45 / 0.55). A plan learnt
           beside the action is not a plan the action follows.
         </p>
+        <h3>Noise, measured: 30 s blocks and second seeds</h3>
+        <p>
+          Each remedy's scores against f12-yes's on the same targets, cut into
+          blocks of 30 s (the units a bootstrap resamples, 2,000 times: 44
+          blocks on your three jobs, 189 on his stream), with the difference's
+          95% interval; counted as real (bold) only where the interval excludes
+          zero and the difference also passes the largest gap between two seeds
+          of one recipe (f12-yes three times, pd25, adv3 and advbs twice), since
+          seeds differ by chance alone (<code>agentzero-policy-score</code>).
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Your jobs (44 blocks of 30 s): against f12-yes</th>
+                <th>F1 ±2</th>
+                <th>Presses</th>
+                <th>Keyframes</th>
+                <th>Anticipation x</th>
+                <th>Anticipation y</th>
+                <th>Turn over 0.5 s</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Seed spread (f12-yes ×3)</td>
+                <td class="num">0.017</td>
+                <td class="num">0.014</td>
+                <td class="num">0.012</td>
+                <td class="num">0.019</td>
+                <td class="num">0.012</td>
+                <td class="num">0.013</td>
+              </tr>
+              <tr>
+                <td>advbs</td>
+                <td class="num">−0.005 [−0.018, +0.010]</td>
+                <td class="num">+0.018 [−0.007, +0.046]</td>
+                <td class="num"><b>+0.024 [+0.016, +0.031]</b></td>
+                <td class="num"><b>+0.052 [+0.032, +0.077]</b></td>
+                <td class="num"><b>+0.037 [+0.023, +0.051]</b></td>
+                <td class="num">−0.012 [−0.020, −0.004]</td>
+              </tr>
+              <tr>
+                <td>advbs-s1</td>
+                <td class="num">+0.007 [−0.012, +0.028]</td>
+                <td class="num">+0.014 [−0.010, +0.042]</td>
+                <td class="num"><b>+0.033 [+0.026, +0.041]</b></td>
+                <td class="num"><b>+0.054 [+0.031, +0.080]</b></td>
+                <td class="num"><b>+0.033 [+0.017, +0.048]</b></td>
+                <td class="num">−0.011 [−0.021, −0.000]</td>
+              </tr>
+              <tr>
+                <td>pd25</td>
+                <td class="num">+0.010 [−0.007, +0.029]</td>
+                <td class="num">+0.008 [−0.021, +0.037]</td>
+                <td class="num"><b>+0.028 [+0.020, +0.036]</b></td>
+                <td class="num"><b>+0.040 [+0.016, +0.068]</b></td>
+                <td class="num"><b>+0.029 [+0.008, +0.053]</b></td>
+                <td class="num"><b>−0.017 [−0.027, −0.006]</b></td>
+              </tr>
+              <tr>
+                <td>pd25-s1</td>
+                <td class="num">+0.011 [−0.007, +0.030]</td>
+                <td class="num">+0.001 [−0.025, +0.029]</td>
+                <td class="num"><b>+0.034 [+0.025, +0.045]</b></td>
+                <td class="num"><b>+0.029 [+0.010, +0.049]</b></td>
+                <td class="num"><b>+0.017 [+0.003, +0.031]</b></td>
+                <td class="num"><b>−0.029 [−0.041, −0.017]</b></td>
+              </tr>
+              <tr>
+                <td>adv3</td>
+                <td class="num">+0.002 [−0.014, +0.019]</td>
+                <td class="num">−0.001 [−0.028, +0.027]</td>
+                <td class="num"><b>+0.053 [+0.044, +0.062]</b></td>
+                <td class="num"><b>+0.029 [+0.013, +0.045]</b></td>
+                <td class="num"><b>+0.049 [+0.037, +0.061]</b></td>
+                <td class="num"><b>−0.150 [−0.169, −0.130]</b></td>
+              </tr>
+              <tr>
+                <td>adv3-s1</td>
+                <td class="num">−0.015 [−0.036, +0.009]</td>
+                <td class="num">+0.002 [−0.024, +0.031]</td>
+                <td class="num"><b>+0.041 [+0.034, +0.050]</b></td>
+                <td class="num"><b>+0.048 [+0.026, +0.072]</b></td>
+                <td class="num"><b>+0.042 [+0.028, +0.055]</b></td>
+                <td class="num"><b>−0.144 [−0.164, −0.124]</b></td>
+              </tr>
+              <tr>
+                <td>pdk</td>
+                <td class="num">+0.005 [−0.012, +0.023]</td>
+                <td class="num">+0.002 [−0.024, +0.028]</td>
+                <td class="num"><b>+0.053 [+0.043, +0.064]</b></td>
+                <td class="num"><b>+0.043 [+0.016, +0.072]</b></td>
+                <td class="num"><b>+0.028 [+0.009, +0.045]</b></td>
+                <td class="num"><b>−0.029 [−0.042, −0.014]</b></td>
+              </tr>
+              <tr>
+                <td>ch15</td>
+                <td class="num">+0.001 [−0.016, +0.017]</td>
+                <td class="num">+0.001 [−0.025, +0.027]</td>
+                <td class="num"><b>+0.040 [+0.030, +0.052]</b></td>
+                <td class="num"><b>+0.036 [+0.015, +0.062]</b></td>
+                <td class="num"><b>+0.039 [+0.018, +0.061]</b></td>
+                <td class="num"><b>−0.024 [−0.036, −0.012]</b></td>
+              </tr>
+              <tr>
+                <td>pdadv</td>
+                <td class="num">−0.008 [−0.026, +0.013]</td>
+                <td class="num">−0.014 [−0.043, +0.015]</td>
+                <td class="num"><b>+0.049 [+0.040, +0.058]</b></td>
+                <td class="num"><b>+0.028 [+0.008, +0.048]</b></td>
+                <td class="num"><b>+0.024 [+0.009, +0.038]</b></td>
+                <td class="num"><b>−0.148 [−0.166, −0.130]</b></td>
+              </tr>
+              <tr>
+                <td>pdl25</td>
+                <td class="num">+0.008 [−0.008, +0.024]</td>
+                <td class="num">+0.004 [−0.019, +0.028]</td>
+                <td class="num"><b>+0.040 [+0.031, +0.049]</b></td>
+                <td class="num"><b>+0.030 [+0.011, +0.050]</b></td>
+                <td class="num"><b>+0.029 [+0.011, +0.048]</b></td>
+                <td class="num"><b>−0.017 [−0.030, −0.004]</b></td>
+              </tr>
+              <tr>
+                <td>advbs6</td>
+                <td class="num">−0.007 [−0.023, +0.009]</td>
+                <td class="num">+0.001 [−0.022, +0.025]</td>
+                <td class="num"><b>+0.056 [+0.047, +0.066]</b></td>
+                <td class="num"><b>+0.073 [+0.048, +0.104]</b></td>
+                <td class="num"><b>+0.039 [+0.019, +0.057]</b></td>
+                <td class="num"><b>−0.028 [−0.040, −0.016]</b></td>
+              </tr>
+              <tr>
+                <td>pdadvbs</td>
+                <td class="num">−0.009 [−0.025, +0.006]</td>
+                <td class="num">−0.007 [−0.031, +0.016]</td>
+                <td class="num"><b>+0.044 [+0.035, +0.053]</b></td>
+                <td class="num"><b>+0.039 [+0.024, +0.056]</b></td>
+                <td class="num"><b>+0.028 [+0.014, +0.043]</b></td>
+                <td class="num"><b>−0.023 [−0.033, −0.011]</b></td>
+              </tr>
+              <tr>
+                <td>adv1</td>
+                <td class="num">−0.003 [−0.018, +0.010]</td>
+                <td class="num">−0.019 [−0.043, +0.006]</td>
+                <td class="num"><b>+0.014 [+0.008, +0.021]</b></td>
+                <td class="num">+0.013 [+0.004, +0.023]</td>
+                <td class="num">+0.009 [−0.002, +0.021]</td>
+                <td class="num"><b>−0.041 [−0.050, −0.032]</b></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>His stream (189 blocks of 30 s): against f12-yes</th>
+                <th>F1 ±2</th>
+                <th>Presses</th>
+                <th>Keyframes</th>
+                <th>Anticipation x</th>
+                <th>Anticipation y</th>
+                <th>Turn over 0.5 s</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Seed spread (f12-yes ×3)</td>
+                <td class="num">0.012</td>
+                <td class="num">0.007</td>
+                <td class="num">0.015</td>
+                <td class="num">0.008</td>
+                <td class="num">0.008</td>
+                <td class="num">0.016</td>
+              </tr>
+              <tr>
+                <td>advbs</td>
+                <td class="num"><b>−0.021 [−0.027, −0.015]</b></td>
+                <td class="num">−0.005 [−0.014, +0.004]</td>
+                <td class="num"><b>+0.044 [+0.039, +0.048]</b></td>
+                <td class="num"><b>+0.042 [+0.035, +0.050]</b></td>
+                <td class="num">+0.007 [−0.000, +0.015]</td>
+                <td class="num"><b>−0.020 [−0.025, −0.015]</b></td>
+              </tr>
+              <tr>
+                <td>advbs-s1</td>
+                <td class="num"><b>−0.017 [−0.022, −0.012]</b></td>
+                <td class="num">−0.002 [−0.012, +0.007]</td>
+                <td class="num"><b>+0.052 [+0.048, +0.057]</b></td>
+                <td class="num"><b>+0.042 [+0.031, +0.052]</b></td>
+                <td class="num"><b>+0.012 [+0.005, +0.019]</b></td>
+                <td class="num">−0.011 [−0.017, −0.004]</td>
+              </tr>
+              <tr>
+                <td>pd25</td>
+                <td class="num"><b>−0.023 [−0.030, −0.016]</b></td>
+                <td class="num">−0.004 [−0.014, +0.007]</td>
+                <td class="num">+0.014 [+0.009, +0.018]</td>
+                <td class="num">+0.004 [−0.004, +0.012]</td>
+                <td class="num">+0.006 [−0.002, +0.013]</td>
+                <td class="num"><b>−0.031 [−0.038, −0.024]</b></td>
+              </tr>
+              <tr>
+                <td>pd25-s1</td>
+                <td class="num"><b>−0.020 [−0.026, −0.014]</b></td>
+                <td class="num">−0.001 [−0.010, +0.009]</td>
+                <td class="num"><b>+0.028 [+0.024, +0.033]</b></td>
+                <td class="num">+0.007 [−0.001, +0.016]</td>
+                <td class="num">−0.003 [−0.010, +0.004]</td>
+                <td class="num"><b>−0.043 [−0.051, −0.035]</b></td>
+              </tr>
+              <tr>
+                <td>adv3</td>
+                <td class="num"><b>−0.036 [−0.042, −0.031]</b></td>
+                <td class="num"><b>−0.020 [−0.028, −0.012]</b></td>
+                <td class="num"><b>+0.054 [+0.049, +0.058]</b></td>
+                <td class="num"><b>+0.034 [+0.023, +0.044]</b></td>
+                <td class="num">+0.000 [−0.007, +0.008]</td>
+                <td class="num"><b>−0.150 [−0.164, −0.137]</b></td>
+              </tr>
+              <tr>
+                <td>adv3-s1</td>
+                <td class="num"><b>−0.030 [−0.036, −0.023]</b></td>
+                <td class="num"><b>−0.013 [−0.022, −0.004]</b></td>
+                <td class="num"><b>+0.054 [+0.049, +0.060]</b></td>
+                <td class="num"><b>+0.041 [+0.031, +0.052]</b></td>
+                <td class="num">−0.001 [−0.009, +0.008]</td>
+                <td class="num"><b>−0.135 [−0.148, −0.122]</b></td>
+              </tr>
+              <tr>
+                <td>pdk</td>
+                <td class="num"><b>−0.051 [−0.058, −0.044]</b></td>
+                <td class="num"><b>−0.020 [−0.030, −0.009]</b></td>
+                <td class="num"><b>+0.031 [+0.026, +0.036]</b></td>
+                <td class="num"><b>+0.012 [+0.002, +0.022]</b></td>
+                <td class="num">+0.000 [−0.008, +0.009]</td>
+                <td class="num"><b>−0.052 [−0.063, −0.041]</b></td>
+              </tr>
+              <tr>
+                <td>ch15</td>
+                <td class="num"><b>−0.041 [−0.049, −0.033]</b></td>
+                <td class="num"><b>−0.024 [−0.034, −0.014]</b></td>
+                <td class="num"><b>+0.032 [+0.027, +0.038]</b></td>
+                <td class="num"><b>+0.019 [+0.010, +0.028]</b></td>
+                <td class="num">−0.000 [−0.009, +0.008]</td>
+                <td class="num"><b>−0.065 [−0.074, −0.055]</b></td>
+              </tr>
+              <tr>
+                <td>pdadv</td>
+                <td class="num"><b>−0.038 [−0.045, −0.031]</b></td>
+                <td class="num"><b>−0.016 [−0.026, −0.006]</b></td>
+                <td class="num"><b>+0.051 [+0.047, +0.057]</b></td>
+                <td class="num"><b>+0.029 [+0.017, +0.040]</b></td>
+                <td class="num">+0.007 [−0.001, +0.014]</td>
+                <td class="num"><b>−0.149 [−0.161, −0.137]</b></td>
+              </tr>
+              <tr>
+                <td>pdl25</td>
+                <td class="num"><b>−0.028 [−0.034, −0.022]</b></td>
+                <td class="num"><b>−0.010 [−0.019, −0.002]</b></td>
+                <td class="num"><b>+0.019 [+0.015, +0.024]</b></td>
+                <td class="num">+0.007 [−0.001, +0.016]</td>
+                <td class="num">−0.001 [−0.008, +0.007]</td>
+                <td class="num"><b>−0.045 [−0.053, −0.037]</b></td>
+              </tr>
+              <tr>
+                <td>advbs6</td>
+                <td class="num"><b>−0.036 [−0.043, −0.030]</b></td>
+                <td class="num">−0.005 [−0.014, +0.005]</td>
+                <td class="num"><b>+0.069 [+0.063, +0.075]</b></td>
+                <td class="num"><b>+0.037 [+0.027, +0.048]</b></td>
+                <td class="num"><b>−0.021 [−0.031, −0.011]</b></td>
+                <td class="num"><b>−0.037 [−0.044, −0.031]</b></td>
+              </tr>
+              <tr>
+                <td>pdadvbs</td>
+                <td class="num"><b>−0.029 [−0.034, −0.023]</b></td>
+                <td class="num">−0.008 [−0.017, +0.002]</td>
+                <td class="num"><b>+0.045 [+0.041, +0.049]</b></td>
+                <td class="num"><b>+0.038 [+0.029, +0.046]</b></td>
+                <td class="num"><b>+0.014 [+0.006, +0.021]</b></td>
+                <td class="num"><b>−0.031 [−0.037, −0.025]</b></td>
+              </tr>
+              <tr>
+                <td>adv1</td>
+                <td class="num"><b>−0.019 [−0.024, −0.014]</b></td>
+                <td class="num"><b>−0.013 [−0.021, −0.005]</b></td>
+                <td class="num"><b>+0.020 [+0.016, +0.024]</b></td>
+                <td class="num"><b>+0.021 [+0.014, +0.027]</b></td>
+                <td class="num">+0.003 [−0.002, +0.009]</td>
+                <td class="num"><b>−0.036 [−0.041, −0.031]</b></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          On your jobs every remedy but the lightest adversary (adv1) lifts the
+          keyframes and the left stick's anticipation past the noise and costs
+          neither F1 ±2 nor presses; on his stream every one costs F1 ±2 (0.017
+          to 0.051), and the adversaries on the turn (adv3, pdadv) cost the
+          camera 0.14 to 0.15 over 0.5 s. None raises F1 ±2. The adversary on
+          buttons and sticks alone (advbs) trades best and holds on its second
+          seed (keyframes +0.024 and +0.033 on yours, +0.044 and +0.052 on his;
+          F1 −0.021 and −0.017 on his). None of them made the bot play on 30
+          September; they are parked while the debugging below runs.
+        </p>
         <h3>The corpus moved to v2</h3>
         <p>
           The HUD fixes of 30 September (the job boundaries and the egg counter;
