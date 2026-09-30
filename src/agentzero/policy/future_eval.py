@@ -547,6 +547,12 @@ def main() -> None:
     results: dict = {}
     per_row: dict[str, dict[str, list[dict]]] = {part: {} for part in parts}
     policies = {path.parent.name: load_policy(path, device) for path in args.policy}
+    for name, policy in policies.items():  # every row is scored at one lead
+        if policy.config.lead != model.config.lead:
+            raise SystemExit(
+                f"{name} predicts {policy.config.lead} frames ahead, the rows "
+                f"here {model.config.lead}: score it with agentzero-policy-eval"
+            )
     for part, part_tracks in parts.items() if not args.no_score else ():
         for track in part_tracks:
             target, probs = track_rows(
