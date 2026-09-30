@@ -8572,6 +8572,167 @@
           pdhz as pd25 (0.41 / 0.45, 0.043 / 0.189, 0.45 / 0.55). A plan learnt
           beside the action is not a plan the action follows.
         </p>
+        <h3>Debugging: what the policy has learnt</h3>
+        <p>
+          Your verdict after the live test of 30 September: nothing has been
+          learnt; debug first. The remedy variants stopped there (the queue
+          keeps them, moved down and paused), and the GPUs went to checks of
+          what the policy can and does do, all offline on the held-out sets,
+          none scored against f12-yes.
+        </p>
+        <p>
+          <b>It can learn what it is given.</b> The policy's transformer, fresh
+          on the frozen IDM encoder, trained on two of your jobs (24,000 frames;
+          no dropout, no weight decay) and validated on the same two jobs:
+          button F1 0.96 after 500 steps, 0.995 after 750, 1.000 from 2,000
+          (onsets 1.000, stick bins 1.000, turn r 0.99 on both axes, button loss
+          0.000). Training, targets and the loss fit what they are given; a
+          constant misalignment of targets and frames would be memorised as
+          well, so this does not clear the alignment. Held out, the same recipe
+          scores F1 0.45: it learns the frames, not the game.
+        </p>
+        <p>
+          <b
+            >It copies presses once they are on screen, but throws eggs on its
+            own.</b
+          >
+          Around every true press onset, the policy's probability of the button
+          for the targets from 8 frames before to 8 after (a target at +k is
+          read from frames up to k − 4), with the true history
+          (<code>event_probs.py</code>). "Isolated": no press of the button in
+          the second before, so nothing on screen shows it coming:
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>f12-yes, your jobs</th>
+                <th>Onsets</th>
+                <th>−8</th>
+                <th>−4</th>
+                <th>0</th>
+                <th>+4</th>
+                <th>+8</th>
+                <th>Base rate</th>
+                <th>Passes its threshold within ±4</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>A (egg throw)</td>
+                <td class="num">186</td>
+                <td class="num">0.35</td>
+                <td class="num">0.46</td>
+                <td class="num">0.63</td>
+                <td class="num">0.67</td>
+                <td class="num">0.35</td>
+                <td class="num">0.08</td>
+                <td class="num">74% (0.75)</td>
+              </tr>
+              <tr>
+                <td>A, isolated</td>
+                <td class="num">107</td>
+                <td class="num">0.29</td>
+                <td class="num">0.43</td>
+                <td class="num">0.62</td>
+                <td class="num">0.70</td>
+                <td class="num">0.28</td>
+                <td class="num">0.08</td>
+                <td class="num">72%</td>
+              </tr>
+              <tr>
+                <td>ZR (shot), isolated</td>
+                <td class="num">186</td>
+                <td class="num">0.25</td>
+                <td class="num">0.25</td>
+                <td class="num">0.28</td>
+                <td class="num">0.45</td>
+                <td class="num">0.59</td>
+                <td class="num">0.41</td>
+                <td class="num">46% (0.55)</td>
+              </tr>
+              <tr>
+                <td>ZL (swim), isolated</td>
+                <td class="num">171</td>
+                <td class="num">0.16</td>
+                <td class="num">0.20</td>
+                <td class="num">0.23</td>
+                <td class="num">0.38</td>
+                <td class="num">0.73</td>
+                <td class="num">0.42</td>
+                <td class="num">40% (0.50)</td>
+              </tr>
+              <tr>
+                <td>B (jump), isolated</td>
+                <td class="num">243</td>
+                <td class="num">0.33</td>
+                <td class="num">0.36</td>
+                <td class="num">0.48</td>
+                <td class="num">0.62</td>
+                <td class="num">0.78</td>
+                <td class="num">0.35</td>
+                <td class="num">51% (0.70)</td>
+              </tr>
+              <tr>
+                <td>R (sub weapon), isolated</td>
+                <td class="num">143</td>
+                <td class="num">0.34</td>
+                <td class="num">0.33</td>
+                <td class="num">0.36</td>
+                <td class="num">0.45</td>
+                <td class="num">0.55</td>
+                <td class="num">0.21</td>
+                <td class="num">32% (0.70)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          Egg throws are foreseen: before an isolated throw the probability is
+          already 3.5 times its base rate 8 frames out and 0.62 at the onset,
+          read from frames that end 4 before it, and it passes the latch at 72
+          to 84% of throws (advbs 80%; on his stream 77% and 84%), as the
+          analysis of your deliveries found. Shots are not: at the start of an
+          isolated burst the probability stays at 0.25 to 0.28, below its base
+          rate, until the first target whose frames include the shot (0.45 at
+          +4, 0.59 at +8); swims and the sub weapon the same. Inside a burst,
+          with the shooting on screen, it keeps shooting, so offline it looks
+          right; live, nothing is on screen until the bot fires, so it seldom
+          starts. His stream shows the same shapes, and the IDM, which sees the
+          future, peaks at the onset itself (A 0.88, ZR 0.77, B 0.88, R 0.80).
+        </p>
+        <p>
+          <b>The buttons come from the picture, the camera from the motion.</b>
+          The held-out sets read again with one input taken away
+          (<code>ablate_inputs.py</code>): the picture (every frame vector
+          replaced by the mean), the motion (the cell motion zeroed) or the
+          scene (SigLIP's vector replaced by the mean). On your jobs, f12-yes:
+          without the picture button F1 ±2 falls from 0.45 to 0.25 and presses
+          from 0.21 to 0.09 (the button probabilities move by 0.15 on average),
+          while the turn keeps r 0.43 of 0.48 across (0.67 of 0.71 over 0.5 s);
+          without the motion the buttons hardly move (F1 0.43, probabilities
+          0.05) and the turn falls to r 0.31 (0.48 over 0.5 s); without the
+          scene F1 0.36, the turn nearly as before. On his stream the same
+          (without the picture F1 0.55 to 0.36, turn 0.57 to 0.40; without the
+          motion turn 0.38). The camera follows how the screen moves, not what
+          is on it: it has nothing to aim with.
+        </p>
+        <p>
+          <b>What is on screen: the labels are too few to say.</b> Linear probes
+          on the frames people labelled in the Inkspector (481 frames with their
+          boxes; 437 of them 30 s of one session, a Salmonid in view on 94%) for
+          a Salmonid in view, under the crosshair, left or right of centre, its
+          position, their number and a golden egg in view, on the policy's
+          state, its input token, the scene vector, the IDM's feature map before
+          pooling (12 × 20 cells) and SigLIP 2's patch tokens (16 × 16): every
+          one near chance (AUC 0.3 to 0.6), and the controls too (your ZR held:
+          0.64; your turn: r 0.44 in blocks, 0.20 across the sessions). The
+          frames were checked (the boxes sit on the decoded pictures): the
+          probes lack power, they do not show absence. Checks with thousands of
+          examples instead: what foretells the start of a shot on your jobs
+          (your true input), and the detector trained on one labelled session
+          and scored on the other.
+        </p>
         <!-- night results -->
         <!-- /night 2026-09-29 -->
       </section>
