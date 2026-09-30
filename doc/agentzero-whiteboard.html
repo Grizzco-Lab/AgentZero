@@ -8229,26 +8229,30 @@
           Every job starts with Grizzco's title card, the SALMON RUN logo and
           the stage's name under it (bottom left, 16 to 30 s before wave 1's
           countdown). Found by matching the logo, its name strip is cut out and
-          matched against the strips named by eye: 19 groups, one per stage and
-          language (Japanese on most streams, Traditional Chinese on 神人87's,
-          English on ずけ's). Read on three jobs of every stream (first, middle,
-          last) and on every job of the two multi-site Big Runs: 165 cards, all
-          three agreeing on every stream but those Big Runs, and on the 28
-          streams whose title also names the stage, card and title agree on all
-          28. The stage of every one of the corpus's 1,269 jobs: its own card
-          (124), its stream's (1,017), the title's (92), or a linear probe on
-          the SigLIP embedding of its waves trained on the card-named jobs (36;
-          75% right leaving one stream out, so it only fills gaps). In waves:
-          Spawning Grounds 17.3 h, Bonerattle Arena 14.9, Barnacle &amp; Dime (a
-          Big Run) 12.7, Salmonid Smokeyard 11.8, Marooner's Bay 10.5, Jammin'
-          Salmon Junction 9.7, Sockeye Station 9.7, Gone Fission Hydroplant 8.2,
-          and 7.2 h of Big Run stages. Your 15 job sessions all look like
-          Marooner's Bay to the probe (0.68 to 0.99; their cards are in
-          Simplified Chinese, a language the groups lack). Saved as
-          <code>v2-ladder/stages.json</code>; the per-map hold-out
-          (<code>maps-held-out.txt</code>: the last 8 jobs of one of his streams
-          for each of 8 maps, and his held-out stream) is what the per-map
-          scores below use.
+          matched by its text against the strips named by eye, whatever the
+          logo's score: 19 groups, one per stage and language (Japanese on most
+          streams, Traditional Chinese on 神人87's, English on ずけ's), and
+          Simplified Chinese for your sessions. Looked for on three jobs of
+          every stream (first, middle, last) and on every job of the two
+          multi-site Big Runs: 165 jobs, 146 cards named, the three agreeing on
+          every stream but those Big Runs, and on the 28 streams whose title
+          also names the stage, card and title agree on all 28. The stage of
+          every one of the corpus's 1,269 jobs: its own card (146), its stream's
+          (1,117), the title's (1), unknown (5). A linear probe on the SigLIP
+          embedding of the waves, meant to fill the gaps, was sure and wrong (it
+          put all your sessions on Marooner's Bay, and a stream of gungee's
+          elsewhere too) and is dropped. In waves: Spawning Grounds 17.1 h,
+          Bonerattle Arena 14.9, Barnacle &amp; Dime (a Big Run) 12.4, Salmonid
+          Smokeyard 12.1, Marooner's Bay 10.5, Jammin' Salmon Junction 9.7,
+          Sockeye Station 9.6, Gone Fission Hydroplant 8.2, and 7.1 h of other
+          Big Run stages (Wahoo World 4.1, Undertow Spillway 1.4, Eeltail Alley
+          0.9, Um'ami Ruins 0.7). Your 15 job sessions: 13 on Salmonid Smokeyard
+          (27 September), 2 on Spawning Grounds (25 September), 11 by their own
+          card and 4 by the same day's. Saved as
+          <code>v2-ladder/stages.json</code> (the sessions too); the per-map
+          hold-out (<code>maps-held-out.txt</code>: the last 8 jobs of one of
+          his streams for each of 8 maps, and his held-out stream) is what the
+          per-map scores below use.
         </p>
         <h3>The idle fixed point, offline: freezing the picture</h3>
         <p>
@@ -8324,6 +8328,249 @@
           turn, f12-yes the most. The adversary keeps the stick best, the chunks
           the turn. The live fixed point is the whole 8 s still; the scorings
           from here freeze that too.
+        </p>
+        <h3>Which weapon: Grizzco's banner before each wave</h3>
+        <p>
+          Before each wave Grizzco shows the weapon he hands out (a banner right
+          of centre, 7 to 9 s before the countdown). Its icon is matched by
+          normalised correlation, over a few sizes and positions, against the
+          icons of Lean's 71 Salmon Run weapons (the lab's cache of his
+          pictures), the best of three frames (<code>weapons.py</code>). Of the
+          3,606 waves of the corpus's 1,269 jobs, 2,600 (72%) match at 0.8 or
+          better, 56 different weapons among them; eight drawn at random and
+          checked by eye were all right. By class, at 0.8 or better: shooters
+          697, stringers 316, blasters 305, dualies 271, sloshers 246,
+          splatlings 242, splatanas 181, brushes 139, rollers 108, brellas 64,
+          chargers 31. Saved as <code>weapons.jsonl</code> (job, wave, weapon,
+          score); with the stage, it is what experts routed by map and weapon
+          would be routed on.
+        </p>
+        <h3>
+          The standstill, diagnosed: the bot's runs replayed, and a still start
+        </h3>
+        <p>
+          Two checks of what the bot did alone on 29 September (diagnostics
+          only: nothing trains or scores on those runs). Each of the six runs
+          replayed offline, the same checkpoint on the frames the live policy
+          saw, as it saw them (<code>bot_replay.py</code>, after 300 rows of
+          warm-up); and a start from stillness: at every 10 s of the held-out
+          jobs, a context of k copies of one frame (its picture's vector with no
+          motion, the scene held) and nothing before it, k = 1, 30, 90 and 240
+          (<code>still_start.py</code>).
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Run, 29 September</th>
+                <th>Checkpoint</th>
+                <th>On screen</th>
+                <th>Stick pushed, live / replayed</th>
+                <th>Turn, px a frame, live / replayed</th>
+                <th>Button probabilities, r (median)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>21:19:51</td>
+                <td>f12-yes-s1</td>
+                <td>wave 1</td>
+                <td class="num">0.85 / 0.86</td>
+                <td class="num">1.61 / 1.65</td>
+                <td class="num">0.95</td>
+              </tr>
+              <tr>
+                <td>21:25:47</td>
+                <td>f12-yes-s1</td>
+                <td>extra wave</td>
+                <td class="num">0.72 / 0.73</td>
+                <td class="num">0.98 / 1.00</td>
+                <td class="num">0.94</td>
+              </tr>
+              <tr>
+                <td>21:29:25</td>
+                <td>f12-yes-s1</td>
+                <td>a training lesson</td>
+                <td class="num">0.03 / 0.03</td>
+                <td class="num">0.45 / 0.47</td>
+                <td class="num">0.96</td>
+              </tr>
+              <tr>
+                <td>21:30:50</td>
+                <td>f12-no-s2-azu</td>
+                <td>a training lesson</td>
+                <td class="num">0.07 / 0.07</td>
+                <td class="num">0.06 / 0.06</td>
+                <td class="num">0.96</td>
+              </tr>
+              <tr>
+                <td>21:32:31</td>
+                <td>f12-no-s2</td>
+                <td>a training lesson</td>
+                <td class="num">0.11 / 0.12</td>
+                <td class="num">0.22 / 0.21</td>
+                <td class="num">0.93</td>
+              </tr>
+              <tr>
+                <td>21:46:23</td>
+                <td>f12-no-s1</td>
+                <td>a training lesson, mostly</td>
+                <td class="num">0.12 / 0.12</td>
+                <td class="num">0.29 / 0.29</td>
+                <td class="num">0.92</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>From one still frame (any k): yours / his</th>
+                <th>Buttons pressed</th>
+                <th>Stick pushed</th>
+                <th>Turn, px a frame</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>f12-yes</td>
+                <td class="num">0.78 / 0.80</td>
+                <td class="num">0.63 / 0.61</td>
+                <td class="num">1.40 / 1.57</td>
+              </tr>
+              <tr>
+                <td>f12-yes-s1</td>
+                <td class="num">0.75 / 0.78</td>
+                <td class="num">0.58 / 0.63</td>
+                <td class="num">1.65 / 1.63</td>
+              </tr>
+              <tr>
+                <td>f12-no-s1</td>
+                <td class="num">0.66 / 0.79</td>
+                <td class="num">0.44 / 0.47</td>
+                <td class="num">1.59 / 1.38</td>
+              </tr>
+              <tr>
+                <td>pd25</td>
+                <td class="num">0.76 / 0.81</td>
+                <td class="num">0.58 / 0.55</td>
+                <td class="num">1.70 / 1.79</td>
+              </tr>
+              <tr>
+                <td>ch15</td>
+                <td class="num">0.68 / 0.80</td>
+                <td class="num">0.63 / 0.66</td>
+                <td class="num">1.90 / 1.99</td>
+              </tr>
+              <tr>
+                <td>adv3</td>
+                <td class="num">0.78 / 0.78</td>
+                <td class="num">0.66 / 0.69</td>
+                <td class="num">1.64 / 1.83</td>
+              </tr>
+              <tr>
+                <td>advbs</td>
+                <td class="num">0.78 / 0.80</td>
+                <td class="num">0.64 / 0.68</td>
+                <td class="num">1.42 / 1.62</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          The live path changes nothing: replayed on the frames it saw, each
+          checkpoint does what it did live, the stick and the turn within a few
+          percent. A still picture alone does not stop it either: from one still
+          frame every policy presses a main button at 66 to 81% of the points
+          and pushes the stick at 44 to 69%, near what it does in real play
+          (f12-yes on your jobs: 0.84 and 0.76), with half the turn. The length
+          of the still context changes nothing, as it cannot: over identical
+          tokens attention returns the same value whatever its weights. What
+          stopped the bot on 29 September was the screen. The four runs where it
+          barely moved were in Grizzco's training lessons (no wave HUD, Mr.
+          Grizz's text box across the bottom), a screen no training window
+          shows, since every window lies inside a wave; in the two runs inside
+          real waves, the same f12-yes-s1 pushed the stick 72 and 85% of the
+          time (you: 81%). The idle fixed point above is not what happened. On
+          30 September, in real shifts, you saw motion without purpose: no
+          aiming at Salmonids, and never A at the basket with an egg; those runs
+          are analysed apart. Offline the key is learned: the policies press A
+          about as often as the truth on his stream (f12-yes 11.6 a minute
+          against 11.0) and about half as often to as often on your jobs
+          (f12-yes 5.2, pd25 9.3, against 9.4), with onset F1 0.35 to 0.41.
+        </p>
+        <h3>Planning heads: what the next 1, 2 and 5 s hold</h3>
+        <p>
+          Beside the lead-4 action, a head summarises the next 1, 2 and 5 s from
+          the target on: each main button pressed at least once and the share of
+          the time it is held, the mean left stick and the total turn (<code
+            >--horizons 30,60,150</code
+          >, weight 0.5; <code>hz</code>, and <code>pdhz</code> with 25% of the
+          present hidden too), f12-yes's recipe otherwise. Against persistence
+          (the same span up to the frame seen, repeated), on your jobs / his
+          stream (<code>horizon_eval.py</code>; the AUC ranks ties fairly, as
+          persistence is 0 or 1):
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>hz: head (persistence)</th>
+                <th>Each main button pressed, AUC</th>
+                <th>Share held, r</th>
+                <th>Left stick x / y, r</th>
+                <th>Turn x / y, r</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>1 s, yours</td>
+                <td class="num">0.84 (0.70)</td>
+                <td class="num">0.53 (0.41)</td>
+                <td class="num">0.38 / 0.47 (0.30 / 0.32)</td>
+                <td class="num">0.36 / 0.46 (−0.12 / −0.22)</td>
+              </tr>
+              <tr>
+                <td>2 s, yours</td>
+                <td class="num">0.82 (0.66)</td>
+                <td class="num">0.51 (0.34)</td>
+                <td class="num">0.29 / 0.38 (0.19 / 0.19)</td>
+                <td class="num">0.35 / 0.54 (−0.18 / −0.36)</td>
+              </tr>
+              <tr>
+                <td>5 s, yours</td>
+                <td class="num">0.78 (0.61)</td>
+                <td class="num">0.46 (0.27)</td>
+                <td class="num">0.13 / 0.28 (0.12 / 0.04)</td>
+                <td class="num">0.28 / 0.51 (−0.13 / −0.44)</td>
+              </tr>
+              <tr>
+                <td>1 s, his</td>
+                <td class="num">0.84 (0.68)</td>
+                <td class="num">0.55 (0.39)</td>
+                <td class="num">0.41 / 0.48 (0.27 / 0.39)</td>
+                <td class="num">0.35 / 0.46 (−0.01 / −0.21)</td>
+              </tr>
+              <tr>
+                <td>5 s, his</td>
+                <td class="num">0.75 (0.62)</td>
+                <td class="num">0.41 (0.22)</td>
+                <td class="num">0.15 / 0.29 (0.06 / 0.12)</td>
+                <td class="num">0.16 / 0.39 (0.04 / −0.11)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          The state holds a plan beyond the present: 5 s ahead the heads still
+          tell which buttons come (AUC 0.78 against 0.61) and which way the
+          camera goes (r 0.28 / 0.51, where repeating the last seconds is
+          negative: you turn back). pdhz reads the same within 0.03. The lead-4
+          action does not use it: hz scores as f12-yes (keyframes 0.37 / 0.43,
+          anticipation of the left stick x 0.011 / 0.174, F1 ±2 0.44 / 0.56),
+          pdhz as pd25 (0.41 / 0.45, 0.043 / 0.189, 0.45 / 0.55). A plan learnt
+          beside the action is not a plan the action follows.
         </p>
         <!-- night results -->
         <!-- /night 2026-09-29 -->
