@@ -84,6 +84,7 @@ from agentzero.data.session import find_sessions, load_session, skipped_sessions
 from agentzero.idm.actions import STICK, STICK_CENTER, TURN, targets
 from agentzero.idm.model import (
     COMPONENT_WEIGHT,
+    LOSS_WEIGHTS,
     button_pos_weight,
     idm_loss,
     load_checkpoint,
@@ -477,14 +478,18 @@ def adversary_loss(
         "turn_coef": batch["turn_coef"]
     }
     mask = batch["mask"][:, lead:] & batch["mask"][:, :-lead]
-    return idm_loss(
+    losses = idm_loss(
         outputs,
         targets(present),
         mask,
         pos_weight,
         args.component_weight,
         consistency_weight=args.consistency_weight,
-    )["total"]
+    )
+    parts = args.adversary_parts.split(",")
+    if "all" in parts:
+        return losses["total"]
+    return sum(LOSS_WEIGHTS[k] * losses[k] for k in parts)
 
 
 SPAN = (4, 12)
@@ -670,6 +675,12 @@ def main() -> None:
         default=0.0,
         help="adversary heads read the present action through a gradient "
         "reversed by this weight (against the copycat)",
+    )
+    parser.add_argument(
+        "--adversary-parts",
+        default="all",
+        help="which of the present action the adversary reads: all, or some of "
+        "buttons,sticks,gyro,turn (the camera's own continuity is no copy)",
     )
     parser.add_argument(
         "--present-dropout",

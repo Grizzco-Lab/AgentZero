@@ -370,7 +370,10 @@ def test_adversary_reads_the_present_through_a_reversed_gradient():
     for weight in (0.0, 1.0):
         model.zero_grad()
         args = argparse.Namespace(
-            adversary_weight=weight, component_weight=0.25, consistency_weight=1.0
+            adversary_weight=weight,
+            component_weight=0.25,
+            consistency_weight=1.0,
+            adversary_parts="all" if weight == 0 else "buttons,sticks",
         )
         states = model.states(torch.randn(2, 8, 32))
         adversary_loss(model, states, batch, args, None).backward()
