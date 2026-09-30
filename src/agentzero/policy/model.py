@@ -124,6 +124,10 @@ class PolicyConfig:
     """An edge head: each button's press (onset) and release (offset) at the
     target frame, ``edges`` ``[..., 2, 22]`` logits, trained as an extra
     loss (``agentzero-policy-tokens --edge-weight``); play does not read it."""
+    mask_token: bool = False
+    """A learned token (``mask_token``) that stands in for the frames of
+    training's masked spans (``agentzero-policy-tokens --present-dropout``);
+    never used live."""
     chunk: int = 1
     """Target frames predicted at each position (action chunking, as ACT):
     the action ``lead`` frames later and the ``chunk - 1`` after it, the
@@ -401,6 +405,7 @@ class Policy(nn.Module):
             if c.chunk > 1
             else None
         )
+        self.mask_token = nn.Parameter(torch.zeros(c.d_model)) if c.mask_token else None
         self.register_buffer(
             "button_thresholds", torch.full((len(BUTTON_NAMES),), BUTTON_THRESHOLD)
         )

@@ -70,6 +70,7 @@ from agentzero.policy.tokens import (
     corpus_tracks,
     edge_loss,
     keyframes,
+    present_spans,
 )
 from agentzero.policy.value import FEATURES, count_features, gae, job_waves
 
@@ -342,6 +343,16 @@ def test_chunking_policy_learns_later_offsets():
     loss = chunk_loss(model, out["chunk"], batch, args, None)
     loss.backward()
     assert torch.isfinite(loss) and model.chunk_head.weight.grad.abs().sum() > 0
+
+
+def test_present_spans_hide_runs_of_frames():
+    spans = present_spans(16, 240, 0.25, np.random.default_rng(0)).numpy()
+    assert 0.25 <= spans.mean() < 0.35
+    for row in spans:  # runs of 4 frames or more (touching spans merge)
+        edges = np.flatnonzero(np.diff(np.r_[0, row.astype(int), 0]))
+        assert (np.diff(edges)[::2] >= 4).all()
+    model = Policy(replace(TINY, mask_token=True), pretrained=False)
+    assert model.mask_token.shape == (32,)
 
 
 def test_scene_windows_hold_each_sample(tmp_path):

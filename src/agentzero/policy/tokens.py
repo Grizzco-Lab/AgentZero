@@ -445,6 +445,27 @@ STICK_REST = int(STICK.encode(torch.tensor([STICK_CENTER]))[0])
 TURN_REST = int(TURN.encode(torch.tensor([0.0]))[0])
 
 
+SPAN = (4, 12)
+"""Shortest and longest span of frames ``--present-dropout`` masks."""
+
+
+def present_spans(
+    b: int, t: int, share: float, rng: np.random.Generator, span=SPAN
+) -> torch.Tensor:
+    """bool ``[b, t]``: random runs of ``span`` frames in each window,
+    about ``share`` of its positions (history dropout, as Wen et al. 2020):
+    a position inside one sees neither its own frame's token (the motion of
+    the action being done, which a policy copies) nor the span's before it,
+    only older ones and the scene."""
+    out = np.zeros((b, t), bool)
+    for i in range(b):
+        while out[i].mean() < share:
+            length = int(rng.integers(span[0], span[1] + 1))
+            first = int(rng.integers(0, max(1, t - length + 1)))
+            out[i, first : first + length] = True
+    return torch.from_numpy(out)
+
+
 def settled_changes(states: torch.Tensor, hold: int) -> torch.Tensor:
     """bool ``[B, T, C]`` states -> bool ``[B, T]``: frames where one of
     them changes and both the old state and the new one last ``hold``
@@ -602,6 +623,13 @@ def main() -> None:
         help="frames the old and the new action last for a change to count",
     )
     parser.add_argument(
+        "--present-dropout",
+        type=float,
+        default=0.0,
+        help="share of positions whose tokens a learned mask token replaces, "
+        "in spans of 4 to 12 frames (the scene kept)",
+    )
+    parser.add_argument(
         "--chunk",
         type=int,
         default=1,
@@ -741,6 +769,7 @@ def main() -> None:
             rope=args.rope,
             edges=args.edge_weight > 0,
             chunk=args.chunk,
+            mask_token=args.present_dropout > 0,
             **{k: v for k, v in idm["config"].items() if k in sizes}
             | {k: v for k, v in chosen.items() if v},
         )
@@ -761,6 +790,8 @@ def main() -> None:
             raise SystemExit(f"{args.init} predicts {model.config.lead} frames ahead")
         if args.edge_weight > 0 and not model.config.edges:
             raise SystemExit(f"{args.init} has no edge head (--edge-weight)")
+        if args.present_dropout > 0 and not model.config.mask_token:
+            raise SystemExit(f"{args.init} has no mask token (--present-dropout)")
         print(f"from {args.init} (step {saved['step']})")
     args.cache = args.cache or CACHE / run
     args.out.mkdir(parents=True, exist_ok=True)
@@ -940,6 +971,7 @@ def main() -> None:
     started = time.time()
     sums, timed = {}, 0
     keyed = [0, 0]  # keyframes among the counted frames (--keyframe-weight)
+    span_rng = np.random.default_rng(args.seed)  # --present-dropout's spans
     print(f"training {args.steps} steps, output in {args.out}", flush=True)
     for step, batch in enumerate(train_loader, 1):
         batch = to_device(batch, device)
@@ -948,6 +980,12 @@ def main() -> None:
         if "scene" in batch and (args.scene_dropout or args.scene_noise):
             batch["scene"] = augment_scene(
                 batch["scene"], args.scene_dropout, args.scene_noise
+            )
+        if args.present_dropout > 0:  # spans of tokens hidden, the scene kept
+            tokens = batch["tokens"].float()
+            spans = present_spans(*tokens.shape[:2], args.present_dropout, span_rng)
+            batch["tokens"] = torch.where(
+                spans.to(device)[..., None], model.mask_token.to(tokens.dtype), tokens
             )
         for group in optimizer.param_groups:
             group["lr"] = group["base_lr"] * lr_factor(
