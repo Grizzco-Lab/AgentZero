@@ -25,7 +25,9 @@ from agentzero.policy import play
 from agentzero.policy.actions import (
     GYRO_DPS_PER_LSB,
     LEAD_FRAMES,
+    STICK_SMOOTH,
     ButtonLatch,
+    StickSmoother,
     camera_as_gyro,
     from_replay,
     latch,
@@ -558,6 +560,47 @@ def test_button_latch():
     # Live, frame by frame, the same
     buttons = ButtonLatch([0.5], [0.3], [3])
     assert [bool(buttons.step(p)[0]) for p in probs] == long.tolist()
+
+
+def test_stick_smoother():
+    right = np.array([STICK_CENTER + 1700, STICK_CENTER, 1000, 3000])
+    left = np.array([STICK_CENTER - 1700, STICK_CENTER, 1000, 3000])
+    rest = np.array([STICK_CENTER, STICK_CENTER, 1000, 3000])
+    smoother = StickSmoother()
+    # A push is reached gradually, the right stick left as it is
+    pushes = [smoother.step(right) for _ in range(20)]
+    assert pushes[0][0] == pytest.approx(STICK_CENTER + STICK_SMOOTH * 1700)
+    assert pushes[-1][0] == pytest.approx(STICK_CENTER + 1700, abs=1)
+    assert all(p[2] == 1000 and p[3] == 3000 for p in pushes)
+    # Letting go rests at once, and the average starts again from rest
+    assert smoother.step(rest)[:2].tolist() == [STICK_CENTER, STICK_CENTER]
+    assert smoother.step(right)[0] == pytest.approx(pushes[0][0])
+    # Flipping left and right every frame no longer counts as pushed
+    smoother.reset()
+    flips = [smoother.step(right if i % 2 else left)[0] for i in range(40)]
+    assert max(abs(x - STICK_CENTER) for x in flips[10:]) < 600
+    # A corner stays within the 12 bits; weight 0 changes nothing
+    corner = np.array([4095.0, 0.0, STICK_CENTER, STICK_CENTER])
+    smoother.reset()
+    for _ in range(50):
+        out = smoother.step(corner)
+    assert 0 <= out.min() and out.max() <= 4095
+    np.testing.assert_array_equal(StickSmoother(0).step(left), left)
+
+
+@torch.no_grad()
+def test_play_smooths_the_left_stick():
+    model = tiny_policy()
+    torch.nn.init.zeros_(model.heads["lx"].weight)
+    torch.nn.init.zeros_(model.heads["lx"].bias)
+    model.heads["lx"].bias[-1] = 50.0  # pushed all the way right
+    frames = [(f, time.monotonic(), i) for i, f in enumerate(random_frames(1, 3)[0])]
+    raw = play.run(model, iter(frames), log=io.StringIO(), stick_smooth=0)
+    smooth = play.run(model, iter(frames), log=io.StringIO())
+    assert [a["left_stick"][0] for a in raw["actions"]] == [3800] * 3
+    lx = [a["left_stick"][0] for a in smooth["actions"]]
+    assert lx[0] == round(STICK_CENTER + STICK_SMOOTH * 1700)
+    assert lx[0] < lx[1] < lx[2] < 3800
 
 
 def test_tune_latch_stops_the_flicker():

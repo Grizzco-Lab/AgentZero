@@ -37,6 +37,15 @@ probability rises above its press threshold and stays pressed until it
 falls below its release threshold, and for at least its minimum hold.
 :func:`tune_latch` picks the three per button on held-out play.
 
+**The left stick's direction.** Each frame's stick takes its most likely
+bin on its own, so where the model is torn between directions the stick
+jumps between them: open loop on the player's held-out sessions it
+reversed (turned by more than 90 degrees from one frame to the next while
+pushed) 0.84 times a second, live in real waves 1.23, the player 0.03. A
+causal moving average of the stick's vector (:class:`StickSmoother`,
+:data:`STICK_SMOOTH`) takes that to none, live runs' sent sticks too, with
+the same agreement with the player's stick.
+
 **The camera as gyro alone.** Players turn sideways with gyro yaw and the
 right stick's x together, because a wrist cannot keep twisting one way; the
 bot can. So by default the camera turn the policy predicts (its turn head,
@@ -202,6 +211,50 @@ tune its latch; the others keep their threshold for both and no minimum."""
 
 PRESS_BAND = (0.5, 1.5)
 """How many presses a tuned latch may make, as shares of the player's."""
+
+
+STICK_SMOOTH = 0.35
+"""Weight of the newest frame in :class:`StickSmoother`'s average (about
+60 ms at 30 fps). Open loop on the player's held-out sessions (policy
+advbs-s1, in waves) it took the left stick's reversals from 0.84 to 0.00 a
+second (the player's: 0.03) and its correlation with the player's stick
+from 0.52 to 0.54; 0.5 left 0.03, 0.2 lowered the correlation again. The
+camera turn is left alone: read by its bins' mean it reverses less than the
+player's already (0.37 against 0.79 a second above 1 px per frame), and the
+same average lowered its correlation with the player's (0.50 to 0.46)."""
+
+
+class StickSmoother:
+    """The left stick through an exponential moving average of its vector
+    from the centre (see the module docs), frame by frame as live play needs
+    it: ``smooth = weight * stick + (1 - weight) * smooth``. A stick the
+    model rests (its centre bin on both axes) rests at once and the average
+    starts again from there, as a player lets go; the average of sticks
+    within the 12-bit range stays in it. ``weight`` 0 (or 1) leaves the
+    stick as it is.
+    """
+
+    def __init__(self, weight: float = STICK_SMOOTH):
+        self.weight = float(weight)
+        self.reset()
+
+    def reset(self) -> None:
+        """At rest, as at the start of play."""
+        self.vector = np.zeros(2)
+
+    def step(self, sticks: np.ndarray) -> np.ndarray:
+        """float32 ``[4]``: raw sticks ``[4]`` (lx, ly, rx, ry) with the left
+        stick smoothed; the right stick as it is."""
+        sticks = np.array(sticks, np.float32)
+        if not 0 < self.weight < 1:
+            return sticks
+        vector = sticks[:2].astype(np.float64) - STICK_CENTER
+        if not vector.any():
+            self.reset()
+            return sticks
+        self.vector = self.weight * vector + (1 - self.weight) * self.vector
+        sticks[:2] = self.vector + STICK_CENTER
+        return sticks
 
 
 class ButtonLatch:

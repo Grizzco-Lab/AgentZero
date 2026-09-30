@@ -44,7 +44,10 @@ checkpoint's button latch (press and release thresholds, minimum hold;
 alone unless ``--camera components``, its bins read by their mean unless
 ``--aim mode`` (the most likely bin) or ``--aim sample`` (a draw; the
 sticks drawn too); ``--buttons sample`` draws each button every frame
-from its probability instead of the latch. The action is the one to
+from its probability instead of the latch. The left stick goes through a
+moving average of its vector (:class:`~agentzero.policy.actions.StickSmoother`,
+``--stick-smooth``, 0 for none), so a model torn between directions does
+not jitter between them. The action is the one to
 apply ``lead`` frames after the frame (see :mod:`agentzero.policy.actions`).
 
 **Output.** A summary line per second (``--print`` prints every action),
@@ -139,7 +142,9 @@ from agentzero.idm.predict import FPS, sample_times
 from agentzero.policy.actions import (
     FRAME_MS,
     GYRO_DPS_PER_LSB,
+    STICK_SMOOTH,
     VIDEO_DELAY_MS,
+    StickSmoother,
     camera_as_gyro,
     neutral_action,
     replay_action,
@@ -695,6 +700,7 @@ def run(
     aim: str = "mean",
     stream=None,
     button_mode: str = "latch",
+    stick_smooth: float = STICK_SMOOTH,
 ) -> dict[str, list[float]]:
     """Feed frames through the policy and send, print or record each
     action. ``frames`` yields ``(frame, arrived, index)``: the frame, when
@@ -709,6 +715,8 @@ def run(
     by their mean, mode or a draw (:data:`~agentzero.idm.actions.AIMS`).
     ``button_mode`` ``sample`` presses each button by a draw from its
     probability every frame instead of the latch (:data:`BUTTON_MODES`).
+    ``stick_smooth``, the newest frame's weight in the left stick's moving
+    average (:class:`~agentzero.policy.actions.StickSmoother`; 0 for none).
     ``stream``: the policy's :func:`~agentzero.policy.future.stream_for`,
     made here unless given (``main`` makes it before announcing the start:
     a scene policy loads its image model then).
@@ -724,6 +732,7 @@ def run(
     as_gyro = camera == "gyro" and model.config.turn and not np.isnan(coef).any()
     lead = model.config.lead
     buttons = button_latch(model)
+    smoother = StickSmoother(stick_smooth)
     rng = np.random.default_rng()
     stream = stream_for(model) if stream is None else stream
     chunk = getattr(model.config, "chunk", 1)
@@ -751,6 +760,7 @@ def run(
             decoded["buttons"] = rng.random(len(probs["buttons"])) < probs["buttons"]
         else:
             decoded["buttons"] = buttons.step(probs["buttons"])
+        decoded["sticks"] = smoother.step(decoded["sticks"])
         gyro, sticks = decoded["gyro"], decoded["sticks"]
         if as_gyro:
             gyro, sticks = camera_as_gyro(decoded["turn"], sticks, coef, bias)
@@ -847,6 +857,14 @@ def main() -> None:
         help="press each button through the latch (default) or by a draw from "
         "its probability every frame (the studio's limits hold its rate)",
     )
+    parser.add_argument(
+        "--stick-smooth",
+        type=float,
+        default=STICK_SMOOTH,
+        metavar="WEIGHT",
+        help="the newest frame's weight in the left stick's moving average "
+        f"(default {STICK_SMOOTH}, about 60 ms; 0 turns it off)",
+    )
     parser.add_argument("--record", type=Path, help="actions as a replayable .jsonl")
     parser.add_argument("--timings", type=Path, help="per-frame timings (.jsonl)")
     parser.add_argument("--print", action="store_true", help="print every action")
@@ -862,6 +880,8 @@ def main() -> None:
     args = parser.parse_args()
     if refusal := send_refusal(args):
         parser.error(refusal)
+    if not 0 <= args.stick_smooth <= 1:
+        parser.error("--stick-smooth takes a weight from 0 to 1")
     # With --json, stdout is for a program; people read stderr
     log = sys.stderr if args.json else sys.stdout
 
@@ -931,6 +951,7 @@ def main() -> None:
             aim=args.aim,
             stream=stream,
             button_mode=args.buttons,
+            stick_smooth=args.stick_smooth,
             paced=live or args.realtime,
             events=events,
             log=log,
