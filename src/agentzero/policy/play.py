@@ -145,7 +145,12 @@ from agentzero.policy.actions import (
     replay_line,
 )
 from agentzero.policy.future import load_any_policy, stream_for
-from agentzero.policy.model import Policy, button_latch
+from agentzero.policy.model import (
+    ChunkEnsemble,
+    Policy,
+    button_latch,
+    chunk_probabilities,
+)
 
 MAX_SEND_S = 60.0
 """Longest the policy controls the Switch unless ``--max-seconds`` says
@@ -711,6 +716,8 @@ def run(
     buttons = button_latch(model)
     rng = np.random.default_rng()
     stream = stream_for(model) if stream is None else stream
+    chunk = getattr(model.config, "chunk", 1)
+    ensemble = ChunkEnsemble(chunk) if chunk > 1 else None
     # A source may put its frames on the device itself (converting them)
     place = getattr(frames, "place", None)
     model_ms, age_ms, actions = [], [], []
@@ -724,7 +731,11 @@ def run(
         placed = time.monotonic()
         with torch.autocast(device.type, torch.bfloat16):
             outputs = stream.step(frame)
-        probs = {k: v[0, 0] for k, v in probabilities(outputs).items()}
+        if ensemble is not None:  # a chunking policy: temporal ensembling
+            chunked = chunk_probabilities(outputs, model.config.turn)
+            probs = ensemble({k: v[0, 0] for k, v in chunked.items()})
+        else:
+            probs = {k: v[0, 0] for k, v in probabilities(outputs).items()}
         decoded = decode_probabilities(probs, thresholds, bias, aim=aim, rng=rng)
         decoded["buttons"] = buttons.step(probs["buttons"])
         gyro, sticks = decoded["gyro"], decoded["sticks"]

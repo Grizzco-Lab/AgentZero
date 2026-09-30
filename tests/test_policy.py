@@ -47,11 +47,15 @@ from agentzero.policy.evaluate import (
 from agentzero.policy.inventory import press_counts
 from agentzero.policy.model import (
     HISTORY,
+    ChunkEnsemble,
     Policy,
     PolicyConfig,
     Stream,
+    chunk_probabilities,
     init_from_idm,
     rotate,
+    split_chunk,
+    temporal_ensemble,
 )
 from agentzero.policy.scene import EVERY, SCENE_DIM, scene_file, scene_index
 from agentzero.policy.stream import StreamWindows, pack, to_float
@@ -62,6 +66,7 @@ from agentzero.policy.tokens import (
     TokenWindows,
     augment_scene,
     calibrated,
+    chunk_loss,
     corpus_tracks,
     edge_loss,
     keyframes,
@@ -299,6 +304,43 @@ def test_edge_head_learns_presses_and_releases():
     loss.backward()
     assert model.edge_head.weight.grad.abs().sum() > 0
     assert "edges" not in Policy(TINY, pretrained=False).temporal(torch.randn(1, 4, 32))
+
+
+def test_temporal_ensemble_averages_what_was_predicted_for_each_frame():
+    # frame i predicts i + 10 * k for offset k: the target of frame i is
+    # offset 0 of i, offset 1 of i - 1, offset 2 of i - 2
+    probs = np.array([[i + 10 * k for k in range(3)] for i in range(5)], np.float32)
+    got = temporal_ensemble(probs[..., None], decay=0.0)[:, 0]
+    np.testing.assert_allclose(got, [0, 5.5, 11, 12, 13], rtol=1e-6)
+    live = ChunkEnsemble(3, decay=0.0)
+    for i in range(5):
+        now = live({"buttons": probs[i][:, None]})["buttons"][0]
+    np.testing.assert_allclose(now, got[-1], rtol=1e-6)
+
+
+def test_chunking_policy_learns_later_offsets():
+    torch.manual_seed(0)
+    model = Policy(replace(TINY, chunk=3), pretrained=False)
+    out = model.temporal(torch.randn(2, 8, 32))
+    later = split_chunk(out["chunk"], True)
+    assert later["buttons"].shape == (2, 8, 2, 22)
+    assert later["sticks"].shape == (2, 8, 2, 4, 11)
+    assert later["turn"].shape == (2, 8, 2, 2, 21)
+    probs = chunk_probabilities({k: v.detach() for k, v in out.items()}, True)
+    assert probs["gyro"].shape == (2, 8, 3, 3, 21)
+    batch = {
+        "buttons": torch.rand(2, 10, 22),
+        "sticks": torch.full((2, 10, 4), STICK_CENTER),
+        "gyro": torch.zeros(2, 10, 3),
+        "turn_coef": torch.tensor([[7.7, -0.01, -4.9]] * 2),
+        "mask": torch.ones(2, 10, dtype=torch.bool),
+    }
+    args = argparse.Namespace(
+        context=8, min_context=2, component_weight=0.25, consistency_weight=1.0
+    )
+    loss = chunk_loss(model, out["chunk"], batch, args, None)
+    loss.backward()
+    assert torch.isfinite(loss) and model.chunk_head.weight.grad.abs().sum() > 0
 
 
 def test_scene_windows_hold_each_sample(tmp_path):

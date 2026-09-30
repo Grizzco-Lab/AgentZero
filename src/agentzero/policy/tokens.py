@@ -100,7 +100,13 @@ from agentzero.idm.train import (
 from agentzero.policy.actions import LEAD_FRAMES
 from agentzero.policy.corpus import CACHE, CORPUS
 from agentzero.policy.data import session_tracks, window_starts
-from agentzero.policy.model import Policy, PolicyConfig, init_from_idm, load_policy
+from agentzero.policy.model import (
+    Policy,
+    PolicyConfig,
+    init_from_idm,
+    load_policy,
+    split_chunk,
+)
 from agentzero.policy.scene import SCENE_DIM, load_scene, scene_index
 from agentzero.policy.train import (
     MIN_CONTEXT,
@@ -302,7 +308,8 @@ class TokenWindows(Dataset):
     :class:`~agentzero.policy.data.PolicyWindows` gives frames; with
     ``future``, also the tokens of the ``future`` frames after the window
     (``ahead``, zeros past the video's end; ``ahead_count`` of them are
-    real), for :class:`FutureHead`."""
+    real), for :class:`FutureHead`; with ``extra``, the targets run
+    ``extra`` frames past the window (``--chunk``)."""
 
     def __init__(
         self,
@@ -312,6 +319,7 @@ class TokenWindows(Dataset):
         stride: int = 1,
         min_context: int = 0,
         future: int = 0,
+        extra: int = 0,
     ):
         if lead < 1:
             raise ValueError("lead must be at least 1: the frames would show it")
@@ -320,6 +328,7 @@ class TokenWindows(Dataset):
         self.lead = lead
         self.min_context = min_context
         self.future = future
+        self.extra = extra
         self.windows = [
             (k, start)
             for k, track in enumerate(tracks)
@@ -332,8 +341,10 @@ class TokenWindows(Dataset):
     def __getitem__(self, index: int) -> dict[str, torch.Tensor]:
         k, start = self.windows[index]
         track = self.tracks[k]
-        target = np.arange(start, start + self.length) + self.lead
-        mask = track.mask[target].copy()
+        target = np.arange(start, start + self.length + self.extra) + self.lead
+        inside = target < len(track.mask)  # --chunk's targets past the end
+        target = np.minimum(target, len(track.mask) - 1)
+        mask = track.mask[target] & inside
         mask[: max(0, self.min_context - 1)] = False
         stop = start + self.length
         item = {}
@@ -459,6 +470,42 @@ def keyframes(target: dict[str, torch.Tensor], dilate: int = 2) -> torch.Tensor:
     return change
 
 
+def chunk_loss(
+    model: Policy,
+    logits: torch.Tensor,
+    batch: dict,
+    args: argparse.Namespace,
+    pos_weight: torch.Tensor | None,
+) -> torch.Tensor:
+    """The later offsets' loss (``--chunk``): offset ``k``'s heads against
+    the targets ``k`` frames after each position's own, the IDM's loss
+    averaged over the offsets; ``batch`` holds the window's targets and the
+    ``chunk - 1`` after it."""
+    t = args.context
+    later = split_chunk(logits, model.config.turn)
+    losses = []
+    for k in range(1, model.config.chunk):
+        shifted = {
+            key: batch[key][:, k : k + t] for key in ("buttons", "sticks", "gyro")
+        } | {"turn_coef": batch["turn_coef"]}
+        mask = batch["mask"][:, k : k + t].clone()
+        mask[:, : max(0, args.min_context - 1)] = False
+        if "weight" in batch:
+            mask = mask * batch["weight"][:, k : k + t]
+        outputs = {key: value[:, :, k - 1] for key, value in later.items()}
+        losses.append(
+            idm_loss(
+                outputs,
+                targets(shifted),
+                mask,
+                pos_weight,
+                args.component_weight,
+                consistency_weight=args.consistency_weight,
+            )["total"]
+        )
+    return torch.stack(losses).mean()
+
+
 EDGE_POS_WEIGHT = 10.0
 """Weight of a press's or release's frame in the edge loss (they are rare)."""
 
@@ -528,6 +575,18 @@ def main() -> None:
         help="extra weight of the frames where the action changes (keyframes)",
     )
     parser.add_argument("--keyframe-dilate", type=int, default=2)
+    parser.add_argument(
+        "--chunk",
+        type=int,
+        default=1,
+        help="target frames predicted at once (action chunking; --init-idm)",
+    )
+    parser.add_argument(
+        "--chunk-weight",
+        type=float,
+        default=1.0,
+        help="weight of the later offsets' loss (their mean)",
+    )
     parser.add_argument(
         "--edge-weight",
         type=float,
@@ -655,6 +714,7 @@ def main() -> None:
             scene=SCENE_DIM if args.scene else 0,
             rope=args.rope,
             edges=args.edge_weight > 0,
+            chunk=args.chunk,
             **{k: v for k, v in idm["config"].items() if k in sizes}
             | {k: v for k, v in chosen.items() if v},
         )
@@ -738,6 +798,7 @@ def main() -> None:
                 args.min_context,
                 scene is not None,
                 weights,
+                model.config.chunk - 1,
             )
             train_tracks = train_set.names
         else:
@@ -757,7 +818,13 @@ def main() -> None:
         counted, rates = train_set.counted, train_set.rates()
     else:
         train_set = TokenWindows(
-            train_tracks, args.context, args.lead, 1, args.min_context, future
+            train_tracks,
+            args.context,
+            args.lead,
+            1,
+            args.min_context,
+            future,
+            model.config.chunk - 1,
         )
         counted = sum(int(t.mask.sum()) for t in train_tracks)
         rates = token_rates(train_tracks)
@@ -869,6 +936,15 @@ def main() -> None:
                 states = model.states(batch["tokens"].float(), features)
                 outputs = model.read(states)
                 future_loss = head.loss(states, batch)
+        chunked = None
+        if model.config.chunk > 1:  # the window's targets, then --chunk's after
+            t = args.context
+            chunked = batch
+            batch = batch | {
+                k: batch[k][:, :t] for k in ("mask", "buttons", "sticks", "gyro")
+            }
+            if "weight" in chunked:
+                batch["weight"] = chunked["weight"][:, :t]
         mask = batch["mask"]
         if "weight" in batch:  # --frame-weights
             mask = mask * batch["weight"]
@@ -887,6 +963,11 @@ def main() -> None:
             consistency_weight=args.consistency_weight,
         )
         total = losses["total"]
+        if chunked is not None:
+            losses["chunk"] = chunk_loss(
+                model, outputs["chunk"], chunked, args, pos_weight
+            )
+            total = total + args.chunk_weight * losses["chunk"]
         if args.edge_weight > 0:
             losses["edges"] = edge_loss(outputs["edges"], target, batch["mask"])
             total = total + args.edge_weight * losses["edges"]

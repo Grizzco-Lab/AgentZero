@@ -37,6 +37,7 @@ tokens, and the transformer runs over those; the newest position's logits
 are the action to send.
 """
 
+import math
 from collections import deque
 from dataclasses import asdict, dataclass
 
@@ -55,6 +56,7 @@ from agentzero.idm.actions import (
     STICK_BINS,
     TURN_BINS,
     TURN_NAMES,
+    probabilities,
 )
 from agentzero.idm.model import (
     CHUNK_FRAMES,
@@ -122,6 +124,13 @@ class PolicyConfig:
     """An edge head: each button's press (onset) and release (offset) at the
     target frame, ``edges`` ``[..., 2, 22]`` logits, trained as an extra
     loss (``agentzero-policy-tokens --edge-weight``); play does not read it."""
+    chunk: int = 1
+    """Target frames predicted at each position (action chunking, as ACT):
+    the action ``lead`` frames later and the ``chunk - 1`` after it, the
+    later ones as ``chunk`` ``[..., chunk - 1, chunk_width]`` logits
+    (:func:`split_chunk`). Live, each frame's action averages what was
+    predicted for it at the last ``chunk`` frames
+    (:func:`~agentzero.policy.actions.temporal_ensemble`)."""
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -305,6 +314,37 @@ def pad_history(frames: torch.Tensor, history: int) -> torch.Tensor:
     return frames[:, history - HISTORY :]
 
 
+CHUNK_PARTS = (
+    ("buttons", (len(BUTTON_NAMES),)),
+    ("sticks", (len(STICK_NAMES), STICK_BINS)),
+    ("gyro", (len(GYRO_NAMES), GYRO_BINS)),
+    ("turn", (len(TURN_NAMES), TURN_BINS)),
+)
+"""The heads' logits in a chunk offset's row, in order (``turn`` only with
+turn heads)."""
+
+
+def chunk_width(turn: bool) -> int:
+    """Logits a chunk offset's row holds."""
+    return sum(
+        math.prod(shape) for name, shape in CHUNK_PARTS if turn or name != "turn"
+    )
+
+
+def split_chunk(chunk: torch.Tensor, turn: bool) -> dict[str, torch.Tensor]:
+    """``[..., chunk - 1, chunk_width]`` logits -> the heads' logits of each
+    later offset: ``buttons`` ``[..., chunk - 1, 22]``, ``sticks`` ``[...,
+    chunk - 1, 4, STICK_BINS]``, ``gyro`` and ``turn`` alike."""
+    out, first = {}, 0
+    for name, shape in CHUNK_PARTS:
+        if name == "turn" and not turn:
+            continue
+        size = math.prod(shape)
+        out[name] = chunk[..., first : first + size].unflatten(-1, shape)
+        first += size
+    return out
+
+
 class Policy(nn.Module):
     """The policy network (see the module docs)."""
 
@@ -356,6 +396,11 @@ class Policy(nn.Module):
             )
         )
         self.edge_head = nn.Linear(width, 2 * len(BUTTON_NAMES)) if c.edges else None
+        self.chunk_head = (
+            nn.Linear(width, (c.chunk - 1) * chunk_width(c.turn))
+            if c.chunk > 1
+            else None
+        )
         self.register_buffer(
             "button_thresholds", torch.full((len(BUTTON_NAMES),), BUTTON_THRESHOLD)
         )
@@ -433,6 +478,10 @@ class Policy(nn.Module):
             outputs["turn"] = torch.stack([heads[n](x) for n in TURN_NAMES], -2)
         if self.edge_head is not None:
             outputs["edges"] = self.edge_head(x).unflatten(-1, (2, len(BUTTON_NAMES)))
+        if self.chunk_head is not None:
+            outputs["chunk"] = self.chunk_head(x).unflatten(
+                -1, (self.config.chunk - 1, -1)
+            )
         return outputs
 
     def forward(
@@ -453,6 +502,62 @@ class Policy(nn.Module):
             frames up to its own only.
         """
         return self.temporal(self.tokens(frames, history))
+
+
+CHUNK_DECAY = 0.1
+"""Temporal ensembling's ``m``: a prediction made ``age`` frames before
+weighs ``exp(-m * age)``, the newest (which saw the latest frame) most (ACT
+weighs its oldest most; a game moves faster than a robot arm)."""
+
+
+def chunk_probabilities(outputs: dict, turn: bool) -> dict[str, np.ndarray]:
+    """A chunking policy's probabilities of every offset, ``[..., chunk,
+    ...]`` per head (offset 0 from the heads, the later ones from
+    ``chunk``)."""
+    now = probabilities(outputs)
+    later = probabilities(split_chunk(outputs["chunk"], turn))
+    out = {}
+    for name, shape in CHUNK_PARTS:
+        if name in later:
+            axis = now[name].ndim - len(shape)
+            out[name] = np.concatenate(
+                [np.expand_dims(now[name], axis), later[name]], axis
+            )
+    return out
+
+
+def temporal_ensemble(probs: np.ndarray, decay: float = CHUNK_DECAY) -> np.ndarray:
+    """``[n, chunk, ...]`` probabilities of each offset, predicted at ``n``
+    consecutive frames -> ``[n, ...]``: each frame's target averaged over
+    the predictions made for it (offset ``age`` of the frame ``age``
+    before), weighted ``exp(-decay * age)``, those that exist."""
+    n, chunk = probs.shape[:2]
+    total = np.zeros((n, *probs.shape[2:]), np.float32)
+    weight = np.zeros(n, np.float32)
+    for age in range(min(chunk, n)):
+        w = math.exp(-decay * age)
+        total[age:] += w * probs[: n - age, age]
+        weight[age:] += w
+    return total / weight.reshape(n, *([1] * (total.ndim - 1)))
+
+
+class ChunkEnsemble:
+    """Live temporal ensembling of a chunking policy: each frame's
+    probabilities of every offset in, the newest target frame's out."""
+
+    def __init__(self, chunk: int, decay: float = CHUNK_DECAY):
+        self.recent: deque[dict[str, np.ndarray]] = deque(maxlen=chunk)
+        self.decay = decay
+
+    def __call__(self, probs: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+        """``probs``: each head's ``[chunk, ...]`` predicted now."""
+        self.recent.append(probs)
+        return {
+            key: temporal_ensemble(np.stack([p[key] for p in self.recent]), self.decay)[
+                -1
+            ]
+            for key in probs
+        }
 
 
 class Stream:

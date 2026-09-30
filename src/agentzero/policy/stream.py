@@ -197,7 +197,10 @@ class StreamWindows(Dataset):
     :class:`~agentzero.policy.tokens.TokenWindows` gives them, a batch an
     item: indexed with a list of window numbers (a ``BatchSampler`` as the
     DataLoader's sampler, ``batch_size=None``). The tokens stay int8 with
-    each window's steps (``token_scale``), and with ``scene`` the scene
+    each window's steps (``token_scale``); with ``extra``, the targets
+    (``mask``, ``buttons``, ``sticks``, ``gyro``, ``weight``) run ``extra``
+    frames past the window (``--chunk``; none past the job's end); with
+    ``scene`` the scene
     samples the window's frames read (``scene``, int8, with
     ``scene_scale``) and which one each frame reads (``scene_index``):
     :func:`to_float` makes them what ``TokenWindows`` gives. With
@@ -215,6 +218,7 @@ class StreamWindows(Dataset):
         min_context: int = 0,
         scene: bool = False,
         weights: dict[str, np.ndarray] | None = None,
+        extra: int = 0,
     ):
         if lead < 1:
             raise ValueError("lead must be at least 1: the frames would show it")
@@ -244,6 +248,8 @@ class StreamWindows(Dataset):
         self.counted = sum(meta["tracks"][k]["counted"] for k in chosen)
         self.pressed = np.sum([meta["tracks"][k]["pressed"] for k in chosen], 0)
         self.weights = [weights.get(n) for n in self.names] if weights else None
+        self.frames = frames[chosen]
+        self.extra = extra
         self.files = None
 
     def __len__(self) -> int:
@@ -272,23 +278,26 @@ class StreamWindows(Dataset):
         start = self.first[k] + index - (self.ends[k] - self.counts[k])
         b, t = len(index), self.length
         tokens = np.empty((b, t, self.width), np.int8)
-        record = np.empty((b, t), FRAME)
+        record = np.zeros((b, t + self.extra), FRAME)
         for i in range(b):
             frame = int(self.offset[k[i]] + start[i])
             read_into(self.files["tokens.i8"], tokens[i], frame * self.width)
+            # (the targets after the window, --chunk's, stop at the job's end)
+            count = min(t + self.extra, int(self.frames[k[i]] - start[i] - self.lead))
             read_into(
                 self.files["frames.bin"],
-                record[i],
+                record[i, :count],
                 (frame + self.lead) * FRAME.itemsize,
             )
         mask = record["mask"].copy()
         mask[:, : max(0, self.min_context - 1)] = False
         weight = None
         if self.weights is not None:
-            weight = np.ones((b, t), np.float32)
+            weight = np.ones((b, t + self.extra), np.float32)
             for i in range(b):
                 if (w := self.weights[k[i]]) is not None:
-                    part = w[start[i] + self.lead : start[i] + self.lead + t]
+                    first = start[i] + self.lead
+                    part = w[first : first + t + self.extra]
                     weight[i, : len(part)] = part
         batch = {
             "tokens": torch.from_numpy(tokens),
