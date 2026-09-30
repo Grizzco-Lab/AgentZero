@@ -759,16 +759,18 @@
               0.91 / 0.86). Training without the loss on the mean changes
               nothing; reading the policy's aim by the most likely bin turns 11
               to 14% faster at the same aim over 0.5 s, a draw as fast as you
-              but at half the correlation; a policy trained on labels read by
-              the mode (1.3 to 1.4 times faster) turns no faster: the slow
-              camera is the policy's own doubt 4 frames ahead. All of his jobs
-              at 8 s (rotary, 12,000 steps; 30,000 learn his jobs by heart), the
-              scene now streamed from disk (<code>--stream</code>: int8, 16.6
-              GB, as fast as the loader that keeps it on the GPU, 5.3 GB of
-              RAM): the scene lifts the camera on both sets and both seeds (his
-              stream turn r 0.57 against 0.52, over 0.5 s 0.75 against 0.70;
-              your jobs 0.48 against 0.47, 0.71 against 0.67) and the buttons a
-              little (button F1 ±2 0.44 and 0.55): the best offline policy yet
+              but at half the correlation; labels read by the mode (1.3 to 1.4
+              times faster) speed up the policy trained on his play (0.59 / 0.39
+              against 0.52 / 0.33) but not after the fine-tuning on your jobs
+              (0.62 / 0.46): the slow camera is the policy's own doubt 4 frames
+              ahead. All of his jobs at 8 s (rotary, 12,000 steps; 30,000 learn
+              his jobs by heart), the scene now streamed from disk
+              (<code>--stream</code>: int8, 16.6 GB, as fast as the loader that
+              keeps it on the GPU, 5.3 GB of RAM): the scene lifts the camera on
+              both sets over three seeds (his stream turn r 0.57 against 0.53,
+              over 0.5 s 0.76 against 0.72; your jobs 0.48 against 0.47, 0.71
+              against 0.68) and the buttons a little (button F1 ±2 0.44 and
+              0.55): the best offline policy yet
               (<code>runs/policy/f12-yes</code>), playable once the live loop
               runs SigLIP. A transformer four times as big (50M) scores as the
               13M one and overfits sooner. IDM v5a (all the effect-aware loss
@@ -967,15 +969,17 @@
               的标签本身只有你实际速度的 0.73 / 0.68（按最可能的分箱读是 0.91 /
               0.86）。去掉对均值的损失毫无变化；按最可能的分箱读策略的镜头快
               11–14%，0.5
-              秒内的总转动一样准；随机抽样逐帧和你一样快，但相关系数减半；用按众数重读的标签（速度是原标签的
-              1.3–1.4 倍）训练，策略也没有转得更快：镜头慢的根源是策略对 4
+              秒内的总转动一样准；随机抽样逐帧和你一样快，但相关系数减半；按众数重读的标签（速度是原标签的
+              1.3–1.4 倍）能让只学他对局的策略转得更快（0.59 / 0.39 对 0.52 /
+              0.33），但用你的对局微调之后就没有差别了（0.62 /
+              0.46）：镜头慢的根源是策略对 4
               帧之后你往哪转没有把握。用他的全部对局训练 8
               秒（旋转位置编码，12,000 步；30,000
               步会把他的对局背下来），画面特征改为从磁盘流式读取（<code>--stream</code>：int8，16.6
               GB，速度与放在显存里相同，内存 5.3
-              GB）：画面特征在两个测试集、两个随机种子上都提升了镜头（他的直播：转动
-              r 0.57 对 0.52，0.5 秒内 0.75 对 0.70；你的对局：0.48 对
-              0.47，0.71 对 0.67），按键也略有提升（±2 帧按键 F1 0.44 和
+              GB）：画面特征在两个测试集上、三个随机种子平均都提升了镜头（他的直播：转动
+              r 0.57 对 0.53，0.5 秒内 0.76 对 0.72；你的对局：0.48 对
+              0.47，0.71 对 0.68），按键也略有提升（±2 帧按键 F1 0.44 和
               0.55）：这是目前离线最好的策略（<code>runs/policy/f12-yes</code>），等实时循环能跑
               SigLIP 才能上机。大四倍的 Transformer（50M）成绩与 13M
               相当，而且更早过拟合。 IDM v5a（全部效果感知的损失选项）与 v4
@@ -6104,10 +6108,15 @@
           faster, 0.62 / 0.46 of your speed against the control's 0.62 / 0.44
           (0.90 / 0.86 of his mean labels against 0.89 / 0.83), at the same
           correlation (0.46 / 0.35), and merges presses a little worse (0.14
-          against 0.17). Faster labels widen the policy's guess, not its mean:
-          what keeps the camera slow is its doubt about where you will turn 4
-          frames from now. Only more to go on narrows that (the scene, below:
-          turn r +0.02 to 0.05; the true future, section 10: 0.83 / 0.70).
+          against 0.17). Straight after stage 2 (his labels only) the mode's
+          labels did make it faster, 0.59 / 0.39 of your speed against 0.52 /
+          0.33, at the same correlation (0.43 / 0.32; the bins' cross-entropy
+          alone 0.52 / 0.33); stage 3 on your jobs then brings both to 0.62 /
+          0.45: your true input already sets the speed as far as the policy can
+          foresee your turns. What keeps the camera slow is its doubt about
+          where you will turn 4 frames from now; only more to go on narrows that
+          (the scene, below: turn r +0.02 to 0.05; the true future, section 10:
+          0.83 / 0.70).
         </p>
         <h3>IDM v5: a loss for what the game shows</h3>
         <p>
@@ -6334,12 +6343,12 @@
           Rotary 8 s (240 frames) from scratch over IDM v4's frozen frame
           encoder, the int8 tokens streamed, on all 842 of his labelled jobs but
           the held-out stream (65.1 h of waves), then your jobs; the scene off
-          and on, two seeds each. The loss curves set how long: over a
+          and on, three seeds each. The loss curves set how long: over a
           30,000-step schedule his held-out stream's loss is lowest at 9,000
           steps without the scene (3.006) and at 5,000 with it (2.978), then
           rises (3.06 and 3.21 at 30,000) while the training loss keeps falling,
           and the 12,000-step schedule, annealed sooner, ends lower (2.99
-          without, 2.96 and 2.95 with). At 65 h, 12,000 steps of 32 windows are
+          without, 2.95 to 2.96 with). At 65 h, 12,000 steps of 32 windows are
           enough, longer windows or not; the table compares at 12,000 (seed 0
           without the scene is <code>s13m-8s-rope</code>, the same recipe as
           yesterday) and shows the 50M run and the 30,000-step pair beside
@@ -6351,8 +6360,8 @@
             <thead>
               <tr>
                 <th>Score</th>
-                <th>8 s, no scene (2 seeds)</th>
-                <th>8 s, scene (2 seeds)</th>
+                <th>8 s, no scene (3 seeds)</th>
+                <th>8 s, scene (3 seeds)</th>
                 <th>8 s, scene, 50M</th>
                 <th>8 s, no scene, 30,000 steps</th>
                 <th>8 s, scene, 30,000 steps</th>
@@ -6376,8 +6385,8 @@
               </tr>
               <tr>
                 <td>Merged presses F1</td>
+                <td class="num">0.18</td>
                 <td class="num">0.19</td>
-                <td class="num">0.20</td>
                 <td class="num">0.18</td>
                 <td class="num">0.18</td>
                 <td class="num">0.17</td>
@@ -6385,8 +6394,8 @@
               </tr>
               <tr>
                 <td>Hold IoU, ZR and ZL</td>
-                <td class="num">0.40</td>
-                <td class="num">0.38</td>
+                <td class="num">0.39</td>
+                <td class="num">0.37</td>
                 <td class="num">0.39</td>
                 <td class="num">0.41</td>
                 <td class="num">0.37</td>
@@ -6394,7 +6403,7 @@
               </tr>
               <tr>
                 <td>Camera turn r, x / y</td>
-                <td class="num">0.46 / 0.36</td>
+                <td class="num">0.47 / 0.36</td>
                 <td class="num">0.48 / 0.38</td>
                 <td class="num">0.49 / 0.39</td>
                 <td class="num">0.46 / 0.35</td>
@@ -6403,8 +6412,8 @@
               </tr>
               <tr>
                 <td>Turn r over 0.5 s, x / y</td>
-                <td class="num">0.67 / 0.49</td>
-                <td class="num">0.71 / 0.53</td>
+                <td class="num">0.68 / 0.49</td>
+                <td class="num">0.71 / 0.54</td>
                 <td class="num">0.70 / 0.53</td>
                 <td class="num">0.66 / 0.45</td>
                 <td class="num">0.69 / 0.50</td>
@@ -6421,8 +6430,8 @@
               </tr>
               <tr>
                 <td>Presses a minute, ZR ZL B A R (yours 94)</td>
-                <td class="num">126 (1.3×)</td>
-                <td class="num">122 (1.3×)</td>
+                <td class="num">127 (1.4×)</td>
+                <td class="num">120 (1.3×)</td>
                 <td class="num">121 (1.3×)</td>
                 <td class="num">126 (1.3×)</td>
                 <td class="num">122 (1.3×)</td>
@@ -6462,7 +6471,7 @@
               </tr>
               <tr>
                 <td>Camera turn r, x / y</td>
-                <td class="num">0.52 / 0.39</td>
+                <td class="num">0.53 / 0.39</td>
                 <td class="num">0.57 / 0.43</td>
                 <td class="num">0.55 / 0.41</td>
                 <td class="num">0.51 / 0.37</td>
@@ -6471,7 +6480,7 @@
               </tr>
               <tr>
                 <td>Turn r over 0.5 s, x / y</td>
-                <td class="num">0.70 / 0.54</td>
+                <td class="num">0.72 / 0.55</td>
                 <td class="num">0.75 / 0.55</td>
                 <td class="num">0.73 / 0.54</td>
                 <td class="num">0.67 / 0.48</td>
@@ -6480,7 +6489,7 @@
               </tr>
               <tr>
                 <td>Left stick r, x / y</td>
-                <td class="num">0.59 / 0.54</td>
+                <td class="num">0.60 / 0.54</td>
                 <td class="num">0.61 / 0.55</td>
                 <td class="num">0.61 / 0.56</td>
                 <td class="num">0.59 / 0.54</td>
@@ -6490,7 +6499,7 @@
               <tr>
                 <td>Special onsets, AUC (81)</td>
                 <td class="num">0.90</td>
-                <td class="num">0.91</td>
+                <td class="num">0.92</td>
                 <td class="num">0.93</td>
                 <td class="num">0.91</td>
                 <td class="num">0.92</td>
@@ -6498,8 +6507,8 @@
               </tr>
               <tr>
                 <td>Presses a minute, ZR ZL B A R (his 154)</td>
-                <td class="num">189 (1.2×)</td>
-                <td class="num">179 (1.2×)</td>
+                <td class="num">190 (1.2×)</td>
+                <td class="num">177 (1.1×)</td>
                 <td class="num">172 (1.1×)</td>
                 <td class="num">176 (1.1×)</td>
                 <td class="num">163 (1.1×)</td>
@@ -6612,6 +6621,17 @@
                   <title>no scene, 12,000 steps, seed 1</title>
                 </path>
                 <path
+                  d="M58.7 115.2 L71.5 131.0 L84.2 139.2 L96.9 150.6 L109.7 156.8 L122.4 162.4 L135.1 165.3 L147.9 165.7 L160.6 168.4 L173.3 171.2 L186.1 170.7 L198.8 171.1"
+                  fill="none"
+                  stroke="var(--video)"
+                  stroke-width="2"
+                  stroke-dasharray="5 4"
+                  stroke-linejoin="round"
+                  stroke-linecap="round"
+                >
+                  <title>no scene, 12,000 steps, seed 2</title>
+                </path>
+                <path
                   d="M58.7 118.2 L71.5 131.7 L84.2 149.8 L96.9 146.5 L109.7 155.2 L122.4 156.4 L135.1 157.9 L147.9 161.6 L160.6 162.2 L173.3 161.9 L186.1 161.5 L198.8 160.1 L211.5 160.9 L224.3 157.7 L237.0 154.2 L249.7 151.8 L262.5 149.4 L275.2 151.5 L287.9 148.9 L300.7 146.4 L313.4 141.0 L326.1 142.4 L338.9 139.1 L351.6 141.4 L364.3 139.9 L377.1 138.4 L389.8 137.6 L402.5 136.5 L415.3 135.8 L428.0 136.2"
                   fill="none"
                   stroke="var(--video)"
@@ -6642,6 +6662,17 @@
                   stroke-linecap="round"
                 >
                   <title>scene, 12,000 steps, seed 1</title>
+                </path>
+                <path
+                  d="M58.7 123.4 L71.5 151.8 L84.2 157.4 L96.9 166.3 L109.7 173.3 L122.4 178.2 L135.1 178.0 L147.9 180.9 L160.6 178.8 L173.3 182.6 L186.1 182.2 L198.8 182.9"
+                  fill="none"
+                  stroke="var(--audio)"
+                  stroke-width="2"
+                  stroke-dasharray="5 4"
+                  stroke-linejoin="round"
+                  stroke-linecap="round"
+                >
+                  <title>scene, 12,000 steps, seed 2</title>
                 </path>
                 <path
                   d="M58.7 132.4 L71.5 151.1 L84.2 160.5 L96.9 165.5 L109.7 175.1 L122.4 173.7 L135.1 173.3 L147.9 174.3 L160.6 173.2 L173.3 171.6 L186.1 166.8 L198.8 160.3 L211.5 155.3 L224.3 146.9 L237.0 137.5 L249.7 136.4 L262.5 125.5 L275.2 124.3 L287.9 114.3 L300.7 103.3 L313.4 98.7 L326.1 86.1 L338.9 83.7 L351.6 81.1 L364.3 80.6 L377.1 78.2 L389.8 77.0 L402.5 73.3 L415.3 72.0 L428.0 72.3"
@@ -6762,6 +6793,17 @@
                   <title>no scene, 12,000 steps, seed 1</title>
                 </path>
                 <path
+                  d="M58.7 30.0 L71.5 49.1 L84.2 58.3 L96.9 63.7 L109.7 69.3 L122.4 71.8 L135.1 76.7 L147.9 79.8 L160.6 82.7 L173.3 83.7 L186.1 85.3 L198.8 85.1"
+                  fill="none"
+                  stroke="var(--video)"
+                  stroke-width="2"
+                  stroke-dasharray="5 4"
+                  stroke-linejoin="round"
+                  stroke-linecap="round"
+                >
+                  <title>no scene, 12,000 steps, seed 2</title>
+                </path>
+                <path
                   d="M58.7 30.0 L71.5 48.6 L84.2 57.6 L96.9 63.2 L109.7 66.8 L122.4 71.4 L135.1 73.6 L147.9 78.0 L160.6 81.4 L173.3 82.9 L186.1 85.6 L198.8 88.4 L211.5 89.6 L224.3 93.5 L237.0 95.0 L249.7 97.6 L262.5 99.9 L275.2 101.9 L287.9 104.3 L300.7 106.0 L313.4 106.7 L326.1 109.2 L338.9 110.6 L351.6 111.9 L364.3 111.7 L377.1 113.1 L389.8 113.1 L402.5 113.9 L415.3 114.0 L428.0 113.8"
                   fill="none"
                   stroke="var(--video)"
@@ -6792,6 +6834,17 @@
                   stroke-linecap="round"
                 >
                   <title>scene, 12,000 steps, seed 1</title>
+                </path>
+                <path
+                  d="M58.7 30.0 L71.5 58.8 L84.2 69.9 L96.9 77.3 L109.7 84.4 L122.4 88.7 L135.1 95.0 L147.9 99.6 L160.6 103.6 L173.3 105.6 L186.1 107.8 L198.8 107.9"
+                  fill="none"
+                  stroke="var(--audio)"
+                  stroke-width="2"
+                  stroke-dasharray="5 4"
+                  stroke-linejoin="round"
+                  stroke-linecap="round"
+                >
+                  <title>scene, 12,000 steps, seed 2</title>
                 </path>
                 <path
                   d="M58.7 30.0 L71.5 58.1 L84.2 69.3 L96.9 76.3 L109.7 81.7 L122.4 87.8 L135.1 91.8 L147.9 97.4 L160.6 102.3 L173.3 105.6 L186.1 110.1 L198.8 114.9 L211.5 117.8 L224.3 123.5 L237.0 127.1 L249.7 131.3 L262.5 135.6 L275.2 139.3 L287.9 143.0 L300.7 146.2 L313.4 148.4 L326.1 152.0 L338.9 154.1 L351.6 156.3 L364.3 157.0 L377.1 158.6 L389.8 159.2 L402.5 159.9 L415.3 160.3 L428.0 160.1"
@@ -6863,13 +6916,14 @@
             <h3>Now the camera sees it too</h3>
             <p>
               On 7 h the scene helped the buttons only; on 65 h it helps the
-              camera on both sets, in both seeds: on his stream turn r 0.57 /
-              0.43 against 0.52 / 0.39 (0.567 for either seed), over 0.5 s 0.75
-              against 0.70; on your jobs 0.48 / 0.38 against 0.47 / 0.36, over
-              0.5 s 0.71 / 0.54 against 0.67 / 0.49. Buttons gain 0.01 to 0.02
-              (button F1 ±2 0.44 and 0.55), presses a minute come closer to his
-              (179 against 189; his 154), the left stick holds, and the special
-              does not move (AUC 0.91).
+              camera on both sets: on his stream turn r 0.57 / 0.43 against 0.53
+              / 0.39 (every seed with it above every seed without), over 0.5 s
+              0.76 against 0.72; on your jobs 0.48 / 0.38 against 0.47 / 0.36
+              (x: every seed above), over 0.5 s 0.71 / 0.54 against 0.68 / 0.50.
+              Button F1 ±2 gains 0.01 to 0.02 (0.44 and 0.55), merged presses do
+              not move (0.19 and 0.23 against 0.18 and 0.23), presses a minute
+              come closer to his (177 against 190; his 154), the left stick
+              holds, and the special hardly moves (AUC 0.92 against 0.90).
             </p>
           </article>
           <article class="card" style="--c: var(--time)">
@@ -6890,7 +6944,7 @@
             <p>
               8 s with the scene against v1c-all (2 s, learned positions, the
               IDM's layers): on your jobs button F1 ±2 0.44 against 0.41, merged
-              presses 0.20 against 0.17, turn r 0.48 / 0.38 against 0.45 / 0.35,
+              presses 0.19 against 0.17, turn r 0.48 / 0.38 against 0.45 / 0.35,
               left stick 0.52 / 0.54 against 0.49 / 0.50; on his stream turn r
               0.57 / 0.43 against 0.52 / 0.34. Its aim reads as slowly as the
               others' (0.59 / 0.49 of your speed on your jobs by the mean,
@@ -6905,11 +6959,11 @@
           14.7M), one seed (<code>runs/policy/f12-yes-50m</code>; 108 ms a step,
           23 min; the last column above). It learns his jobs by heart sooner:
           his held-out stream's loss is lowest at 5,000 steps (2.97) and back to
-          3.00 at 12,000, above the 13M runs' 2.96 and 2.95. Its scores sit with
+          3.00 at 12,000, above the 13M runs' 2.95 to 2.96. Its scores sit with
           theirs: on your jobs button F1 ±2 0.46 against 0.44 and turn r 0.49 /
-          0.39 against 0.48 / 0.38, merged presses 0.18 against 0.20; on his
+          0.39 against 0.48 / 0.38, merged presses 0.18 against 0.19; on his
           stream merged presses 0.25 against 0.23, turn r 0.55 / 0.41 against
-          0.57 / 0.43, the special's AUC 0.93 against 0.91. At 65 h the size is
+          0.57 / 0.43, the special's AUC 0.93 against 0.92. At 65 h the size is
           not what limits it: more data, or a stronger dropout, before a bigger
           model.
         </p>
@@ -6923,7 +6977,8 @@
               <code>s13m-8s-rope</code>): 8 s of memory with kept keys and
               values live, better presses than v1 and v1c-all, the camera as
               theirs. Try it with <code>--aim mode</code> as well as the
-              default: 11 to 14% more camera, the same aim summed over 0.5 s.
+              default: a little more camera (0.70 / 0.61 of your speed against
+              0.65 / 0.52), the same aim summed over 0.5 s across (0.67).
             </p>
           </article>
           <article class="card" style="--c: var(--audio)">
@@ -6933,8 +6988,10 @@
               <code>runs/policy/f12-yes/best.pt</code> scores best on both sets,
               but live play raises NotImplementedError for scene features: the
               loop has to run SigLIP 2 base on every third frame (256 × 256)
-              beside the frame encoder and hand the newest to the policy. That
-              is the next piece of code worth writing.
+              beside the frame encoder and hand the newest to the policy. It
+              fits: SigLIP takes 1.9 ms a frame (p95 2.5 ms) on the 4070 SUPER,
+              so about 7 ms with the policy's 4.7 on those frames, of the 33 ms
+              a frame. That is the next piece of code worth writing.
             </p>
           </article>
           <article class="card" style="--c: var(--head)">
