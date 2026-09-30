@@ -902,9 +902,13 @@ the same places here (the Pipeline's card reads them as for a local run;
 folders whole and marks the entry done (the trainer's `done;` lines) or failed
 (the exit code and the last error). Every 10 s it writes the VM's GPU to
 **`runs/win11/gpu.json`** (`ok`, `gpu`: name, `utilization_percent`,
-`memory_used_mib`, `memory_total_mib`, `temperature_c`, `power_w`;
-`processes`; `disk`: the VM's `C:` as `free` and `total` bytes; `job`;
-`runner`, whose `space` says why storage holds it), which the Pipeline reads for win11 and
+`memory_used_mib`, `memory_total_mib`, `temperature_c`, `power_w`,
+`power_limit_w`, `fan_percent`, `sm_clock_mhz`, `pstate`; `processes`;
+`cpu`: `percent` busy over the last second and `cores`, its logical
+processors; `memory`: `used` and `total` bytes; `disk`: the VM's `C:` as
+`free` and `total` bytes; `job`; `runner`, whose `space` says why storage
+holds it; the CPU and memory cost the reading about a second, the load's
+own sampling), which the Pipeline reads for win11 and
 `agentzero-queue list` shows in its last line. The studio's recording watchdog
 does not apply: the VM's GPU is not the studio's, and the runner's own work
 here is ssh and tar at nice 10.

@@ -37,10 +37,14 @@ trainer's ``done;`` lines as the result) or ``failed`` (the exit code and
 the log's last error). One job at a time.
 
 **The runner** (``agentzero-win11 run``) loops: every 10 s it writes the
-VM's GPU (``nvidia-smi``) and its ``C:`` to ``runs/win11/gpu.json``
-(:func:`gpu_status`, what the Pipeline reads for win11: name, utilization,
-memory, temperature, power, its processes, ``disk`` (``free`` and
-``total`` bytes), the job and the runner); every minute it syncs the
+VM's GPU (``nvidia-smi``), its CPU, memory and ``C:`` to
+``runs/win11/gpu.json`` (:func:`gpu_status`, what the Pipeline reads for
+win11: name, utilization, memory, temperature, power and its limit, fan,
+SM clock, P-state, its processes, ``cpu`` (``percent`` busy over the last
+second, ``cores``: logical processors), ``memory`` (``used`` and
+``total`` bytes), ``disk`` (``free`` and ``total`` bytes), the job and the
+runner; the CPU and memory come from the same PowerShell as the disk,
+about a second more, the load's own sampling); every minute it syncs the
 running job or, idle, takes the next entry (``next --device gpu:win11
 --take --host win11``: an entry with a ``command`` tagged ``gpu:win11`` or
 ``gpu``, in the user's order, marked running under the queue's lock so the
@@ -58,7 +62,7 @@ the 4070 SUPER), and the runner's own work here is ssh and tar, niced.
 Usage::
 
     agentzero-win11 run [--queue FILE] [--owner NAME] [--once] [--code DIR]
-    agentzero-win11 gpu                       nvidia-smi's fields, and runs/win11/gpu.json
+    agentzero-win11 gpu                       the VM's GPU, CPU, memory and C:, and runs/win11/gpu.json
     agentzero-win11 push-code                 this checkout's HEAD onto the VM
     agentzero-win11 push PATH...              files or folders, the missing or changed ones
     agentzero-win11 pull DIR...               folders of the VM's checkout back here
@@ -556,12 +560,16 @@ def inputs_of(command: str, base: Path | None = None) -> list[Path]:
 
 def parse_gpu(output: str) -> dict:
     """nvidia-smi's two CSV parts (the GPU, then ``--apps--`` and its
-    compute processes) as the ``gpu`` and ``processes`` of gpu.json (the
-    python processes, and any whose memory is known)."""
+    compute processes), then PowerShell's (``--disk--``, ``--cpu--``,
+    ``--memory--``), as the ``gpu``, ``processes`` (the python processes,
+    and any whose memory is known), ``disk``, ``cpu`` and ``memory`` of
+    gpu.json; a part missing is None (an older answer)."""
     gpu_part, _, apps_part = output.partition("--apps--")
     rows = gpu_part.strip().splitlines()
     fields = [f.strip() for f in rows[-1].split(",")] if rows else []
-    name, util, used, total, temp, power = (fields + [""] * 6)[:6]
+    name, util, used, total, temp, power, limit, fan, clock, pstate = (
+        fields + [""] * 10
+    )[:10]
 
     def number(text: str) -> float | None:
         try:
@@ -569,7 +577,9 @@ def parse_gpu(output: str) -> dict:
         except ValueError:
             return None
 
-    apps_part, _, disk_part = apps_part.partition("--disk--")
+    apps_part, _, host_part = apps_part.partition("--disk--")
+    disk_part, _, host_part = host_part.partition("--cpu--")
+    cpu_part, _, memory_part = host_part.partition("--memory--")
     processes = []
     for line in apps_part.strip().splitlines():
         parts = [p.strip() for p in line.split(",")]
@@ -588,9 +598,15 @@ def parse_gpu(output: str) -> dict:
             "memory_total_mib": number(total),
             "temperature_c": number(temp),
             "power_w": number(power),
+            "power_limit_w": number(limit),
+            "fan_percent": number(fan),
+            "sm_clock_mhz": number(clock),
+            "pstate": pstate if pstate.startswith("P") else None,
         },
         "processes": processes,
         "disk": parse_disk(disk_part),
+        "cpu": parse_cpu(cpu_part),
+        "memory": parse_memory(memory_part),
     }
 
 
@@ -605,16 +621,47 @@ def parse_disk(output: str) -> dict | None:
     return {"free": free, "total": free + used}
 
 
+def parse_cpu(output: str) -> dict | None:
+    """``Win32_Processor``'s load (%, over the last second, the mean of its
+    sockets) and logical processors (one line, space-separated) as
+    ``{percent, cores}``, or None (also when Windows gives no load)."""
+    fields = output.split()
+    if len(fields) != 2:
+        return None
+    try:
+        return {"percent": float(fields[0]), "cores": int(fields[1])}
+    except ValueError:
+        return None
+
+
+def parse_memory(output: str) -> dict | None:
+    """``Win32_OperatingSystem``'s visible and free physical memory, in KiB
+    (one line, space-separated), as ``{used, total}`` bytes, or None."""
+    fields = output.split()
+    try:
+        total, free = int(fields[0]) * 1024, int(fields[1]) * 1024
+    except IndexError, ValueError:
+        return None
+    return {"used": total - free, "total": total} if total > 0 else None
+
+
 def gpu_status() -> dict:
-    """The VM's GPU now, from nvidia-smi over ssh (``ok`` false with the
-    error when it cannot be asked)."""
+    """The VM's GPU, CPU, memory and ``C:`` now, from nvidia-smi and one
+    PowerShell over ssh (``ok`` false with the error when it cannot be
+    asked)."""
     query = (
         "nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total,"
-        "temperature.gpu,power.draw --format=csv,noheader,nounits"
+        "temperature.gpu,power.draw,power.limit,fan.speed,clocks.sm,pstate"
+        " --format=csv,noheader,nounits"
         " & echo --apps-- & nvidia-smi --query-compute-apps=pid,process_name,"
         "used_memory --format=csv,noheader,nounits"
         " & echo --disk-- & powershell -NoProfile -Command"
-        " \"$d = Get-PSDrive C; [string]$d.Free + ' ' + [string]$d.Used\""
+        " \"$d = Get-PSDrive C; [string]$d.Free + ' ' + [string]$d.Used;"
+        " '--cpu--'; $p = @(Get-CimInstance Win32_Processor);"
+        " [string]($p | Measure-Object LoadPercentage -Average).Average + ' '"
+        " + [string]($p | Measure-Object NumberOfLogicalProcessors -Sum).Sum;"
+        " '--memory--'; $o = Get-CimInstance Win32_OperatingSystem;"
+        " [string]$o.TotalVisibleMemorySize + ' ' + [string]$o.FreePhysicalMemory\""
     )
     try:
         doc = parse_gpu(remote(query))
@@ -941,7 +988,7 @@ def main(argv: list[str] | None = None) -> None:
     run.add_argument(
         "--code", type=Path, help="the checkout whose HEAD the VM runs (this one)"
     )
-    commands.add_parser("gpu", help="the VM's GPU now")
+    commands.add_parser("gpu", help="the VM's GPU, CPU, memory and C: now")
     commands.add_parser("push-code", help="this checkout's HEAD onto the VM")
     commands.add_parser("push", help="files or folders onto the VM").add_argument(
         "paths", nargs="+", type=Path, help="relative to the checkout, or absolute"

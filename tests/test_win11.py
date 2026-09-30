@@ -91,4 +91,37 @@ def test_what_the_vm_answers():
         {"pid": 5120, "name": "python.exe", "memory_mib": 7900},
         {"pid": 23272, "name": "python.exe", "memory_mib": None},
     ]
+    # That answer is an older runner's: no power limit, fan, clock, CPU,
+    # memory or disk
+    assert doc["gpu"]["power_limit_w"] is None and doc["gpu"]["pstate"] is None
+    assert doc["cpu"] is None and doc["memory"] is None and doc["disk"] is None
     assert win11.parse_gpu("--apps--\n")["gpu"]["name"] == ""
+
+
+def test_the_vm_reads_its_gpu_cpu_memory_and_disk_alike():
+    doc = win11.parse_gpu(
+        "NVIDIA GeForce RTX 4080 SUPER, 93, 4916, 16376, 89, 242.14, 320.00, 99,"
+        " 2580, P2\n--apps--\n"
+        "5120, C:\\Users\\cjr\\AgentZero\\.venv\\Scripts\\python.exe, [N/A]\n"
+        "--disk--\n360326991872 175611731968\n"
+        "--cpu--\n35 16\n"
+        "--memory--\n33516540 19389304\n"
+    )
+    gpu = doc["gpu"]
+    assert (gpu["power_w"], gpu["power_limit_w"]) == (242.14, 320)
+    assert (gpu["fan_percent"], gpu["sm_clock_mhz"], gpu["pstate"]) == (99, 2580, "P2")
+    assert doc["processes"] == [{"pid": 5120, "name": "python.exe", "memory_mib": None}]
+    assert doc["disk"] == {"free": 360326991872, "total": 535_938_723_840}
+    assert doc["cpu"] == {"percent": 35.0, "cores": 16}
+    assert doc["memory"] == {
+        "used": (33516540 - 19389304) * 1024,
+        "total": 33516540 * 1024,
+    }
+    # Fields nvidia-smi does not support, a VM that gives no load
+    unsupported = win11.parse_gpu("A, 1, 2, 3, 4, 5, [N/A], [N/A], 7, [N/A]\n")
+    assert unsupported["gpu"]["fan_percent"] is None
+    assert unsupported["gpu"]["pstate"] is None
+    assert win11.parse_cpu(" 16\n") is None
+    assert win11.parse_cpu("x 16") is None
+    assert win11.parse_memory("0 0") is None
+    assert win11.parse_memory("") is None
