@@ -7777,6 +7777,168 @@
           against 0.47 at the target, f12-yes 0.61 against 0.48). The one to try
           live next: whether, left alone, it starts acting.
         </p>
+        <h3>Action chunks: a better target, not a better reading</h3>
+        <p>
+          f12-yes's recipe predicting the next 15 targets at once at every
+          position (<code>--chunk 15</code>, 0.5 s, as ACT; the later offsets'
+          loss averaged beside the first's; trained on the win11 VM's 4080
+          SUPER, <code>runs/policy/ch15</code>), read two ways: its first offset
+          alone, as any policy, and as live play reads it with temporal
+          ensembling (each frame's action the mean of what the last 15 frames
+          predicted for it, weighted <code>exp(-0.1 age)</code>).
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Score</th>
+                <th>f12-yes</th>
+                <th>ch15, first offset</th>
+                <th>ch15, ensembled</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th colspan="4">Your three held-out jobs (your input)</th>
+              </tr>
+              <tr>
+                <td>Button F1, ±2 frames</td>
+                <td class="num">0.45</td>
+                <td class="num">0.47</td>
+                <td class="num">0.38</td>
+              </tr>
+              <tr>
+                <td>Merged presses F1</td>
+                <td class="num">0.21</td>
+                <td class="num">0.18</td>
+                <td class="num">0.11</td>
+              </tr>
+              <tr>
+                <td>Onset F1, ±4 frames</td>
+                <td class="num">0.22</td>
+                <td class="num">0.20</td>
+                <td class="num">0.13</td>
+              </tr>
+              <tr>
+                <td>Camera turn r, x / y</td>
+                <td class="num">0.48 / 0.38</td>
+                <td class="num">0.47 / 0.36</td>
+                <td class="num">0.37 / 0.32</td>
+              </tr>
+              <tr>
+                <td>Turn r over 0.5 s, x / y</td>
+                <td class="num">0.71 / 0.53</td>
+                <td class="num">0.68 / 0.47</td>
+                <td class="num">0.52 / 0.45</td>
+              </tr>
+              <tr>
+                <td>Keyframe buttons right (latch)</td>
+                <td class="num">0.36</td>
+                <td class="num">0.41</td>
+                <td class="num">0.41</td>
+              </tr>
+              <tr>
+                <td>Anticipation, left stick x / y</td>
+                <td class="num">0.007 / 0.020</td>
+                <td class="num">0.041 / 0.050</td>
+                <td class="num">0.008 / -0.002</td>
+              </tr>
+              <tr>
+                <td>Anticipation, turn x / y</td>
+                <td class="num">0.32 / 0.30</td>
+                <td class="num">0.31 / 0.30</td>
+                <td class="num">0.22 / 0.25</td>
+              </tr>
+              <tr>
+                <td>Turn speed against the truth's, x / y</td>
+                <td class="num">0.56 / 0.46</td>
+                <td class="num">0.64 / 0.54</td>
+                <td class="num">0.47 / 0.42</td>
+              </tr>
+              <tr>
+                <td>Truth's lag the turn x matches best (frames)</td>
+                <td class="num">4</td>
+                <td class="num">4</td>
+                <td class="num">4</td>
+              </tr>
+              <tr>
+                <th colspan="4">Azu's held-out stream (IDM v4's labels)</th>
+              </tr>
+              <tr>
+                <td>Button F1, ±2 frames</td>
+                <td class="num">0.55</td>
+                <td class="num">0.51</td>
+                <td class="num">0.46</td>
+              </tr>
+              <tr>
+                <td>Merged presses F1</td>
+                <td class="num">0.25</td>
+                <td class="num">0.20</td>
+                <td class="num">0.15</td>
+              </tr>
+              <tr>
+                <td>Onset F1, ±4 frames</td>
+                <td class="num">0.27</td>
+                <td class="num">0.22</td>
+                <td class="num">0.17</td>
+              </tr>
+              <tr>
+                <td>Camera turn r, x / y</td>
+                <td class="num">0.57 / 0.42</td>
+                <td class="num">0.51 / 0.40</td>
+                <td class="num">0.38 / 0.33</td>
+              </tr>
+              <tr>
+                <td>Turn r over 0.5 s, x / y</td>
+                <td class="num">0.75 / 0.55</td>
+                <td class="num">0.67 / 0.47</td>
+                <td class="num">0.48 / 0.43</td>
+              </tr>
+              <tr>
+                <td>Keyframe buttons right (latch)</td>
+                <td class="num">0.43</td>
+                <td class="num">0.46</td>
+                <td class="num">0.45</td>
+              </tr>
+              <tr>
+                <td>Anticipation, left stick x / y</td>
+                <td class="num">0.178 / 0.211</td>
+                <td class="num">0.193 / 0.211</td>
+                <td class="num">0.150 / 0.179</td>
+              </tr>
+              <tr>
+                <td>Anticipation, turn x / y</td>
+                <td class="num">0.37 / 0.35</td>
+                <td class="num">0.33 / 0.34</td>
+                <td class="num">0.22 / 0.27</td>
+              </tr>
+              <tr>
+                <td>Turn speed against the truth's, x / y</td>
+                <td class="num">1.00 / 0.99</td>
+                <td class="num">1.05 / 1.24</td>
+                <td class="num">0.94 / 1.01</td>
+              </tr>
+              <tr>
+                <td>Truth's lag the turn x matches best (frames)</td>
+                <td class="num">3</td>
+                <td class="num">2</td>
+                <td class="num">3</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          Trained on chunks and read at its first offset, the policy moves like
+          pd25: keyframe buttons 0.41 on your jobs and 0.46 on his (0.36 and
+          0.43), the left stick's anticipation 0.041 against 0.007, a faster
+          turn (0.64 / 0.54 of your speed), and on his stream the turn matches
+          the truth best 2 frames before the target rather than 3; button F1 ±2
+          rises on your jobs (0.47 against 0.45) and falls on his (0.51 against
+          0.55), merged presses fall on both (0.18 and 0.20 against 0.21 and
+          0.25). Ensembled it is worse on every score (merged presses 0.11): the
+          later offsets are guesses, and averaging them in blurs the present
+          one. The chunks are a training signal here, not a way to play.
+        </p>
         <!-- night results -->
         <!-- /night 2026-09-29 -->
       </section>
