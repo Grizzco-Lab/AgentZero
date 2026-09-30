@@ -125,3 +125,25 @@ def test_the_vm_reads_its_gpu_cpu_memory_and_disk_alike():
     assert win11.parse_cpu("x 16") is None
     assert win11.parse_memory("0 0") is None
     assert win11.parse_memory("") is None
+
+
+def test_runs_through_a_link(tmp_path, monkeypatch):
+    # runs/ may be a link out of the checkout (2026-09-30: out of /home's
+    # snapshots): paths resolved through it are mapped back under the
+    # checkout, for the VM's paths, the tar members and the inputs
+    checkout, elsewhere = tmp_path / "checkout", tmp_path / "nosnap"
+    (elsewhere / "policy/a").mkdir(parents=True)
+    (elsewhere / "policy/a/last.pt").write_bytes(b"x")
+    checkout.mkdir()
+    (checkout / "runs").symlink_to(elsewhere)
+    monkeypatch.setattr(win11, "root", lambda: checkout)
+    resolved = (checkout / "runs/win11/jobs/a.cmd").resolve()
+    assert not resolved.is_relative_to(checkout)
+    assert win11.unresolved(resolved) == checkout / "runs/win11/jobs/a.cmd"
+    assert (
+        win11.vm_path(resolved) == "C:\\Users\\cjr\\AgentZero\\runs\\win11\\jobs\\a.cmd"
+    )
+    assert win11.vm_relative(checkout / "runs/policy/a") == "runs/policy/a"
+    assert win11.inputs_of("python -m x --init runs/policy/a/last.pt") == [
+        checkout / "runs/policy/a/last.pt"
+    ]
