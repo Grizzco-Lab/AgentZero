@@ -9093,6 +9093,11 @@
           right; live, nothing is on screen until the bot fires, so it seldom
           starts. His stream shows the same shapes, and the IDM, which sees the
           future, peaks at the onset itself (A 0.88, ZR 0.77, B 0.88, R 0.80).
+          Six more checkpoints read the same (without the scene, 20 s of memory,
+          chunks, the hidden present, the adversary, planning heads): at an
+          isolated shot's start 0.22 to 0.33 from −8 to 0 on your jobs, 0.44 to
+          0.47 at +4, while each foresees throws (0.51 to 0.75 at the onset). No
+          recipe starts a shot.
         </p>
         <p>
           <b>The buttons come from the picture, the camera from the motion.</b>
@@ -9125,6 +9130,18 @@
           examples instead: what foretells the start of a shot on your jobs
           (your true input), and the detector trained on one labelled session
           and scored on the other.
+        </p>
+        <p>
+          <b>The labels do not make a detector yet.</b> AgentZero's D-FINE
+          trained on people's boxes of one session and scored on the other: on
+          15-20-03 (437 frames, 30 s of Salmonid Smokeyard) and scored on
+          13-06-16 (44 frames, Spawning Grounds) mAP50 0.023 (Chum 0.14 on 28
+          boxes, every other class 0.00 to 0.02); the other way round 0.004. Six
+          of the eleven classes reviewers name most have no box or one
+          (Steelhead, Flyfish, Big Shot, Steel Eel, the basket, a player down).
+          Kept as <code>runs/detect-debug-a</code> and <code>-b</code>, not as
+          the lab's detector. A detector needs labelled frames from many
+          sessions and stages first.
         </p>
         <!-- night results -->
         <!-- /night 2026-09-29 -->
