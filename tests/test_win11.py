@@ -1,0 +1,94 @@
+"""The win11 runner's pure parts: what a command reads and writes, the job
+script, and what the VM's answers mean."""
+
+from pathlib import Path
+
+from agentzero import win11
+
+
+def test_a_command_names_its_inputs_and_outputs(tmp_path, monkeypatch):
+    monkeypatch.setattr(win11, "root", lambda: tmp_path)
+    (tmp_path / ".cache/corpus/v4").mkdir(parents=True)
+    (tmp_path / ".cache/corpus/stream-v4").mkdir()
+    (tmp_path / "runs/v4").mkdir(parents=True)
+    (tmp_path / "runs/v4/best.pt").write_bytes(b"x")
+    (tmp_path / "runs/v4/args.json").write_text("{}")
+    (tmp_path / "runs/policy/old-azu").mkdir(parents=True)
+    (tmp_path / "runs/policy/old-azu/last.pt").write_bytes(b"y")
+    (tmp_path / "splits.json").write_text("{}")
+    command = (
+        "python -m agentzero.policy.tokens --splits splits.json"
+        " --cache .cache/corpus/v4 --out runs/policy/new-azu --init-idm runs/v4/best.pt"
+        " --stream --steps 12000 --seed 0 && python -m agentzero.policy.tokens"
+        f" --out {tmp_path}/runs/policy/new --init runs/policy/old-azu/last.pt"
+        " --context 240"
+    )
+    assert [p.relative_to(tmp_path).as_posix() for p in win11.inputs_of(command)] == [
+        "splits.json",
+        ".cache/corpus/v4",
+        "runs/v4/best.pt",
+        "runs/v4/args.json",
+        "runs/policy/old-azu/last.pt",
+        ".cache/corpus/stream-v4",
+    ]
+    assert win11.out_dirs_of(command) == [
+        tmp_path / "runs/policy/new-azu",
+        tmp_path / "runs/policy/new",
+    ]
+    # --out folders are outputs even when they exist; a missing path is
+    # not an input
+    (tmp_path / "runs/policy/new-azu").mkdir()
+    assert tmp_path / "runs/policy/new-azu" not in win11.inputs_of(command)
+    assert win11.inputs_of("python -m x --init runs/none.pt") == []
+
+
+def test_the_job_script_and_the_vm_paths(tmp_path, monkeypatch):
+    monkeypatch.setattr(win11, "root", lambda: tmp_path)
+    text = win11.job_script("python -m agentzero.policy.tokens --out runs/policy/a")
+    assert text.startswith("@echo off\r\n")
+    assert 'call "C:\\Users\\cjr\\AgentZero\\runs\\win11\\job-env.cmd"\r\n' in text
+    assert text.endswith(
+        "--out runs/policy/a\r\necho == exit %errorlevel% %date% %time%\r\n"
+    )
+    assert win11.vm_path(tmp_path) == "C:\\Users\\cjr\\AgentZero"
+    assert (
+        win11.vm_path(tmp_path / "runs/win11/jobs/a.cmd")
+        == "C:\\Users\\cjr\\AgentZero\\runs\\win11\\jobs\\a.cmd"
+    )
+    assert (
+        win11.vm_path(
+            Path("/home/cjr/DropboxRemote/SalmonRun/TopPlayers/segments.jsonl")
+        )
+        == "C:\\Users\\cjr\\agentzero-data\\SalmonRun\\TopPlayers\\segments.jsonl"
+    )
+    (tmp_path / "runs/policy/a").mkdir(parents=True)
+    assert win11.vm_relative(tmp_path / "runs/policy/a") == "runs/policy/a"
+
+
+def test_what_the_vm_answers():
+    alive, code, lines = win11.parse_state(
+        "step 250/300 loss 3.2\nstep 300/300 loss 3.1\n--alive--\nTrue\n"
+    )
+    assert (alive, code) == (True, None) and lines[-1] == "step 300/300 loss 3.1"
+    alive, code, lines = win11.parse_state(
+        "done; best validation loss 5.240 (step 150); runs\\policy\\s\n"
+        "== exit 0 Tue 09/29/2026 23:59:30.36\n--alive--\nFalse\n"
+    )
+    assert (alive, code) == (False, 0)
+    assert win11.results(lines) == ["s: best val loss 5.240 at step 150"]
+    assert (
+        win11.parse_state("Traceback\n== exit -1073741819 x\n--alive--\nFalse")[1] < 0
+    )
+    doc = win11.parse_gpu(
+        "NVIDIA GeForce RTX 4080 SUPER, 97, 8123, 16376, 61, 250.12\n"
+        "--apps--\n5120, C:\\Users\\cjr\\AgentZero\\.venv\\Scripts\\python.exe, 7900\n"
+        "1864, C:\\Windows\\System32\\dwm.exe, [N/A]\n"
+        "23272, C:\\Users\\cjr\\AgentZero\\.venv\\Scripts\\python.exe, [N/A]\n"
+    )
+    assert doc["gpu"]["name"] == "NVIDIA GeForce RTX 4080 SUPER"
+    assert doc["gpu"]["utilization_percent"] == 97 and doc["gpu"]["power_w"] == 250.12
+    assert doc["processes"] == [
+        {"pid": 5120, "name": "python.exe", "memory_mib": 7900},
+        {"pid": 23272, "name": "python.exe", "memory_mib": None},
+    ]
+    assert win11.parse_gpu("--apps--\n")["gpu"]["name"] == ""

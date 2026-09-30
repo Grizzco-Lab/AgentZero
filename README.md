@@ -725,10 +725,15 @@ order of your own.
 Every agent that runs experiments here:
 
 1. queues what it plans before it runs, with the question it answers
-   (`add`); the steps of one experiment share a `group`;
+   (`add`); the steps of one experiment share a `group`; a step that needs
+   another's output waits for it (`--after ID`);
 2. takes the next entry with `next` (`--owner`, `--device` to take only its
-   own), and marks it `start` with the process group it runs in (a job
-   started with `setsid` leads its own group) as it starts;
+   own: `gpu:linux`, or plain `gpu`, is the 4070 SUPER here, `gpu:win11` the
+   VM's 4080 SUPER, and either takes entries tagged `gpu`), and marks it
+   `start` with the process group it runs in (a job started with `setsid`
+   leads its own group) as it starts; `start` refuses an entry already
+   running, and `next --take` picks and starts in one step under the lock,
+   so two runners never share one;
 3. marks it `done` or `fail` with a one-line result, numbers included, and the
    next step, as soon as it ends; `note` for remarks on the way.
 
@@ -782,10 +787,19 @@ The file (`src/agentzero/queue.py` documents every field):
   `next` skips it). Waiting entries run highest `priority` first, ties in file
   order (none counts as 0); `add` puts a new entry last (`--first` ahead of the
   rest), and reordering numbers them from their count down to 1.
+- `device`: `cpu`, `gpu:linux` (the host's GPU: video decoding of Dropbox
+  files, the studio, SAM2), `gpu:win11` (the VM's, below) or `gpu` (either
+  GPU: token training on the cached tokens and scene packs). `after` lists
+  the ids it waits for (`next` skips it until they are done; a failed one
+  holds it back). `command` is the command line that runs it, in the
+  checkout with its venv on PATH, steps joined by `&&`, paths relative to
+  the checkout or Linux absolute ones; only entries with one can run on
+  another host. `host` is where it runs (`win11`; none is the Linux host)
+  and `host_pid` its process there.
 - `pgid`, `pid` or `match` (a piece of the command line, for a job whose pid
   is not known when it is queued) let the studio find its processes: their
   CPU, RSS and GPU memory, and that it runs even while the file still says
-  `queued`.
+  `queued`; a remote pid never goes in them.
 - `run_dir` holds `metrics.jsonl` (rows with `step` and `split`; `train` rows
   with `loss_total`, `lr` and `s_per_step`, `val*` rows with their scores) and
   `args.json` (`steps`): the progress, ETA and loss curves come from there.
@@ -799,7 +813,51 @@ Every write, the helper's and the studio's, holds `runs/queue.json.lock`
 the helper does not know are kept, and a file that does not parse is never
 overwritten.
 
-## Development
+### The second GPU: the win11 VM
+
+The RTX 4080 SUPER lives in a Windows 11 VM on the LAN (`ssh win11`;
+`src/agentzero/win11.py` documents the setup: native Windows and uv in the
+user's profile, the checkout `C:\Users\cjr\AgentZero`, the sessions in
+`C:\Users\cjr\agentzero-data\SalmonRun`, and `C:\home\cjr` junctions so a
+command with Linux paths runs there unchanged). Token training is 1.3x faster
+there than on the 4070 SUPER; whatever decodes video from Dropbox, drives the
+studio or SAM2 stays `gpu:linux`. `agentzero-win11 run` is the runner that
+feeds it from the queue, one job at a time:
+
+```bash
+nohup agentzero-win11 run > runs/win11/runner.out 2>&1 &   # takes gpu:win11 and gpu entries with a command
+agentzero-win11 run --code .worktrees/night                 # the VM runs that checkout's HEAD (default: the runner's own)
+touch runs/win11/HOLD                                       # pause taking new entries (the job goes on); rm to resume
+kill "$(cat runs/win11/runner.pid)"                         # stop it; the VM's job goes on, the next runner adopts it
+agentzero-win11 gpu | status ID | log ID [N] | cancel ID   # the VM's GPU, a job's state, its log, kill it
+agentzero-win11 push-code | push PATH... | pull DIR...     # by hand: the code, data, run folders
+```
+
+For each entry it takes (`next --device gpu:win11 --take --host win11`) it
+pushes the committed HEAD of the checkout it runs from, or of `--code` (a
+branch with what the queued commands need, on top of the Windows portability
+commits; a git bundle of what the VM lacks), and the data the `command` reads (every argument that is a file
+or folder here, an `args.json` beside a checkpoint, the stream pack beside
+`--cache` with `--stream`, the corpus index with `--corpus`; only what is
+missing there or differs in size or mtime), starts it detached
+(`scripts/win11/detach.ps1`, `scripts/win11/job-env.cmd`; script and log in
+`runs/win11/jobs/<id>.cmd|.log` on both machines), then every minute copies
+the log and each `--out` folder's `metrics.jsonl` and `args.json` back into
+the same places here (the Pipeline's card reads them as for a local run;
+`run_dir` follows the stage that runs), and when it ends pulls the `--out`
+folders whole and marks the entry done (the trainer's `done;` lines) or failed
+(the exit code and the last error). Every 10 s it writes the VM's GPU to
+**`runs/win11/gpu.json`** (`ok`, `gpu`: name, `utilization_percent`,
+`memory_used_mib`, `memory_total_mib`, `temperature_c`, `power_w`;
+`processes`; `job`; `runner`), which the Pipeline reads for win11 and
+`agentzero-queue list` shows in its last line. The studio's recording watchdog
+does not apply: the VM's GPU is not the studio's, and the runner's own work
+here is ssh and tar at nice 10.
+
+An experiment whose evaluation needs the Linux host is two entries: the
+training with a `command` on `gpu:win11` (or `gpu`), and the evaluation on
+`gpu:linux` with `--after` the training, whose job skips the stages it finds
+trained (the night agent's `stage2`/`stage3` do).
 
 ```bash
 uv run pytest            # tests on the real sessions use AGENTZERO_DATASET
