@@ -8572,6 +8572,26 @@
           pdhz as pd25 (0.41 / 0.45, 0.043 / 0.189, 0.45 / 0.55). A plan learnt
           beside the action is not a plan the action follows.
         </p>
+        <h3>The corpus moved to v2</h3>
+        <p>
+          The HUD fixes of 30 September (the job boundaries and the egg counter;
+          AgentZero <code>085ebe1</code>, procon-rs <code>5f563cd</code>) cut
+          the corpus again from its stored HUD files: 1,427 jobs where there
+          were 1,514, other jobs in 15 videos (105 merged, mostly Eggstra Work
+          jobs whose fifth wave the old cut had split off; 171 renumbered; 12
+          cut differently), and the eggs files now end as their jobs do in 706
+          of 710 clears (105 of 786 before); 19 of the 136 waves with 100 eggs
+          or more had a wrong total. Switched at 16:25 without reading video
+          where the frames stayed the same: 236 jobs' caches renamed or joined
+          from their parts, 24 labelled again (2.4 h of the two videos whose old
+          jobs overlapped the new ones, fqBnm-XyoSk and UJiNl9K7fjE), each of
+          the 260 checked against its new range; the stream pack (755 jobs, 16.5
+          GB) and V's dataset (1,919 waves, 380,673 samples) rebuilt; every v1
+          file kept as <code>.v1</code>. The copycat scores stay on a frozen v1
+          copy of the held-out sets (<code>.cache/eval-v1</code>): every policy
+          above trained on v1 and is compared on the same data; runs from 16:25
+          on train on v2.
+        </p>
         <h3>Debugging: what the policy has learnt</h3>
         <p>
           Your verdict after the live test of 30 September: nothing has been
@@ -8589,7 +8609,12 @@
           0.000). Training, targets and the loss fit what they are given; a
           constant misalignment of targets and frames would be memorised as
           well, so this does not clear the alignment. Held out, the same recipe
-          scores F1 0.45: it learns the frames, not the game.
+          scores F1 0.45: it learns the frames, not the game. Through the corpus
+          path (three of his jobs, IDM labels, the stream pack) sticks, gyro and
+          turn fit to 0.000 to 0.001 and the buttons stop at 0.097, exactly the
+          floor its soft targets set (the IDM's probabilities, calibrated, then
+          weighed by the policy's positive weights: 0.098 on the same frames);
+          only 5.6% of frame-button targets lie between 0.1 and 0.9.
         </p>
         <p>
           <b
