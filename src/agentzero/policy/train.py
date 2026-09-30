@@ -150,7 +150,10 @@ def validate(
     consistency_weight: float = 1.0,
 ) -> tuple[dict, dict[str, np.ndarray]]:
     """Loss per counted position and :func:`agentzero.idm.evaluate.evaluate`'s
-    headline metrics over ``loader``'s windows.
+    headline metrics over ``loader``'s windows, the effect-aware ones among
+    them (the windows' frames run on, so a press cut by a window's edge
+    counts twice), and the copycat scores (:func:`copycat_metrics`) of the
+    positions ``lead`` frames or more into their window.
 
     Returns:
         The metrics, and every position's ``button_probs``, true
@@ -158,12 +161,14 @@ def validate(
     """
     model.eval()
     thresholds = model.button_thresholds.cpu().numpy()
+    lead = model.config.lead
     sums, counted = {}, 0
     truth = {"buttons": [], "sticks": [], "gyro": [], "turn_coef": []}
     predicted = {"buttons": [], "sticks": [], "gyro": [], "button_probs": []}
     if model.config.turn:
         predicted["turn"] = []
-    masks = []
+    now = {"buttons": [], "sticks": [], "gyro": []}
+    masks, seen = [], []
     for batch in loader:
         batch = to_device(batch, device)
         outputs = forward(model, batch)
@@ -187,6 +192,14 @@ def validate(
         for key, rows in predicted.items():
             rows.append(decoded[key].reshape(-1, *decoded[key].shape[2:]))
         masks.append(batch["mask"].flatten().cpu().numpy())
+        # The action of the frame each position sees: its target lead
+        # frames before, in the same window
+        for key, rows in now.items():
+            shifted = torch.zeros_like(batch[key])
+            shifted[:, lead:] = batch[key][:, :-lead]
+            rows.append(shifted.flatten(0, 1).cpu().numpy())
+        known = torch.arange(t, device=device) >= lead
+        seen.append(known.expand(len(batch["mask"]), -1).flatten().cpu().numpy())
     model.train()
     truth = {k: np.concatenate(v) for k, v in truth.items()}
     # Soft targets (the IDM's probabilities on the corpus) count as pressed
@@ -194,14 +207,40 @@ def validate(
     truth["buttons"] = truth["buttons"] > 0.5
     predicted = {k: np.concatenate(v) for k, v in predicted.items()}
     mask = np.concatenate(masks)
-    metrics = evaluate(truth, predicted, mask)
+    metrics = evaluate(truth, predicted, mask, effect=True)
+    now = {k: np.concatenate(v) for k, v in now.items()}
+    now["buttons"] = now["buttons"] > 0.5  # (the corpus's are probabilities)
+    copycat = copycat_metrics(truth, now, predicted, mask & np.concatenate(seen))
     losses = {f"loss_{k}": v / max(counted, 1) for k, v in sums.items()}
     frames = {
         "button_probs": predicted["button_probs"],
         "buttons": truth["buttons"],
         "mask": mask,
     }
-    return losses | metrics["summary"] | {"frames": int(mask.sum())}, frames
+    summary = {k: v for k, v in metrics["summary"].items() if not isinstance(v, dict)}
+    return losses | summary | copycat | {"frames": int(mask.sum())}, frames
+
+
+def copycat_metrics(truth, now, predicted, mask) -> dict[str, float]:
+    """:func:`~agentzero.policy.evaluate.copycat_scores` (the buttons the
+    target changes from the frame seen, guessed right; the left stick's and
+    the turn's partial r with the target beyond the frame seen) and, among
+    those buttons, the share of presses (``keyframe_onset_recall``) and of
+    releases (``keyframe_release_recall``) guessed."""
+    from agentzero.policy.evaluate import PRESS_BUTTONS, copycat_scores
+
+    scores = copycat_scores(truth, now, predicted, mask)
+    cols = [BUTTON_NAMES.index(name) for name in PRESS_BUTTONS]
+    target = truth["buttons"][:, cols].astype(bool)
+    before = now["buttons"][:, cols] > 0.5
+    guess = predicted["buttons"][:, cols].astype(bool)
+    onset = target & ~before & mask[:, None]
+    release = ~target & before & mask[:, None]
+    scores["keyframe_onset_recall"] = float(guess[onset].mean()) if onset.any() else 0.0
+    scores["keyframe_release_recall"] = (
+        float((~guess[release]).mean()) if release.any() else 0.0
+    )
+    return scores
 
 
 def save(
