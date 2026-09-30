@@ -7308,6 +7308,278 @@
           it is how far his labelled play is from yours, which more of other
           players, or of you, may close.
         </p>
+        <h3>Against the copycat: keyframes and an edge head</h3>
+        <p>
+          Live, the scene policy copies: it carries on with the motion it sees
+          and stands still when the picture does (the evening's tests on the
+          Switch). Offline it shows two ways. The copycat scores
+          (<code>f9ff220</code>): of the buttons whose state at the target
+          differs from the frame seen's, the share guessed right (0 for
+          repeating the last action), and the anticipation, the partial r of the
+          guessed left stick and turn with the target's beyond the frame seen's.
+          And the lag at which the guessed turn matches the truth best (<code
+            >lag_corr</code
+          >
+          in the night's scoring): the target is lag 0, yet f12-yes's turn x
+          matches the truth 4 frames earlier best, the frame it sees (r 0.61
+          against 0.48 at the target on your jobs; on his stream 0.60 at lag 4,
+          0.62 at 2, 0.57 at 0): what it sends is mostly the turn it is shown.
+        </p>
+        <p>
+          Two changes to the loss, and both together, on f12-yes's recipe (seed
+          0, <code>runs/policy/cw-*</code>,
+          <code>v2-ladder/night-change.json</code>, f12-yes scored again beside
+          them): keyframes, where a button is pressed or let go or the left
+          stick or the camera starts or stops and the old and the new action
+          each last 3 frames, with a frame each side (31% of his labelled
+          frames), weigh 5 (<code>--keyframe-weight 4</code>); an edge head,
+          each button's press and release at the target, as a loss beside (<code
+            >--edge-weight 1</code
+          >).
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Score</th>
+                <th>f12-yes (seed 0)</th>
+                <th>Keyframes ×5</th>
+                <th>Edge head</th>
+                <th>Both</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th colspan="5">Your three held-out jobs (your input)</th>
+              </tr>
+              <tr>
+                <td>Button F1, ±2 frames</td>
+                <td class="num">0.45</td>
+                <td class="num">0.44</td>
+                <td class="num">0.44</td>
+                <td class="num">0.45</td>
+              </tr>
+              <tr>
+                <td>Merged presses F1</td>
+                <td class="num">0.21</td>
+                <td class="num">0.16</td>
+                <td class="num">0.18</td>
+                <td class="num">0.15</td>
+              </tr>
+              <tr>
+                <td>Onset F1, ±4 frames</td>
+                <td class="num">0.22</td>
+                <td class="num">0.20</td>
+                <td class="num">0.21</td>
+                <td class="num">0.19</td>
+              </tr>
+              <tr>
+                <td>Hold IoU, ZR and ZL</td>
+                <td class="num">0.38</td>
+                <td class="num">0.38</td>
+                <td class="num">0.38</td>
+                <td class="num">0.37</td>
+              </tr>
+              <tr>
+                <td>Camera turn r, x / y</td>
+                <td class="num">0.48 / 0.38</td>
+                <td class="num">0.47 / 0.37</td>
+                <td class="num">0.48 / 0.39</td>
+                <td class="num">0.47 / 0.38</td>
+              </tr>
+              <tr>
+                <td>Turn r over 0.5 s, x / y</td>
+                <td class="num">0.71 / 0.53</td>
+                <td class="num">0.70 / 0.50</td>
+                <td class="num">0.71 / 0.54</td>
+                <td class="num">0.71 / 0.52</td>
+              </tr>
+              <tr>
+                <td>Left stick r, x / y</td>
+                <td class="num">0.53 / 0.54</td>
+                <td class="num">0.52 / 0.53</td>
+                <td class="num">0.52 / 0.54</td>
+                <td class="num">0.52 / 0.53</td>
+              </tr>
+              <tr>
+                <td>Presses a minute, ZR ZL B A R</td>
+                <td class="num">119</td>
+                <td class="num">120</td>
+                <td class="num">122</td>
+                <td class="num">124</td>
+              </tr>
+              <tr>
+                <td>Keyframe buttons right (latch / policy)</td>
+                <td class="num">0.36 / 0.38</td>
+                <td class="num">0.39 / 0.40</td>
+                <td class="num">0.36 / 0.37</td>
+                <td class="num">0.40 / 0.40</td>
+              </tr>
+              <tr>
+                <td>Anticipation, left stick x / y</td>
+                <td class="num">0.007 / 0.020</td>
+                <td class="num">0.021 / 0.023</td>
+                <td class="num">0.009 / 0.017</td>
+                <td class="num">0.020 / 0.023</td>
+              </tr>
+              <tr>
+                <td>Anticipation, turn x / y</td>
+                <td class="num">0.316 / 0.302</td>
+                <td class="num">0.300 / 0.301</td>
+                <td class="num">0.312 / 0.308</td>
+                <td class="num">0.301 / 0.305</td>
+              </tr>
+              <tr>
+                <th colspan="5">Azu's held-out stream (IDM v4's labels)</th>
+              </tr>
+              <tr>
+                <td>Button F1, ±2 frames</td>
+                <td class="num">0.55</td>
+                <td class="num">0.53</td>
+                <td class="num">0.56</td>
+                <td class="num">0.54</td>
+              </tr>
+              <tr>
+                <td>Merged presses F1</td>
+                <td class="num">0.25</td>
+                <td class="num">0.22</td>
+                <td class="num">0.24</td>
+                <td class="num">0.22</td>
+              </tr>
+              <tr>
+                <td>Onset F1, ±4 frames</td>
+                <td class="num">0.27</td>
+                <td class="num">0.25</td>
+                <td class="num">0.27</td>
+                <td class="num">0.24</td>
+              </tr>
+              <tr>
+                <td>Hold IoU, ZR and ZL</td>
+                <td class="num">0.40</td>
+                <td class="num">0.37</td>
+                <td class="num">0.41</td>
+                <td class="num">0.37</td>
+              </tr>
+              <tr>
+                <td>Camera turn r, x / y</td>
+                <td class="num">0.57 / 0.42</td>
+                <td class="num">0.56 / 0.42</td>
+                <td class="num">0.57 / 0.43</td>
+                <td class="num">0.56 / 0.42</td>
+              </tr>
+              <tr>
+                <td>Turn r over 0.5 s, x / y</td>
+                <td class="num">0.75 / 0.55</td>
+                <td class="num">0.74 / 0.51</td>
+                <td class="num">0.75 / 0.54</td>
+                <td class="num">0.74 / 0.51</td>
+              </tr>
+              <tr>
+                <td>Left stick r, x / y</td>
+                <td class="num">0.61 / 0.55</td>
+                <td class="num">0.60 / 0.52</td>
+                <td class="num">0.61 / 0.54</td>
+                <td class="num">0.60 / 0.52</td>
+              </tr>
+              <tr>
+                <td>Presses a minute, ZR ZL B A R</td>
+                <td class="num">182</td>
+                <td class="num">176</td>
+                <td class="num">184</td>
+                <td class="num">187</td>
+              </tr>
+              <tr>
+                <td>Keyframe buttons right (latch / policy)</td>
+                <td class="num">0.43 / 0.43</td>
+                <td class="num">0.44 / 0.44</td>
+                <td class="num">0.42 / 0.42</td>
+                <td class="num">0.44 / 0.44</td>
+              </tr>
+              <tr>
+                <td>Anticipation, left stick x / y</td>
+                <td class="num">0.178 / 0.211</td>
+                <td class="num">0.185 / 0.203</td>
+                <td class="num">0.181 / 0.207</td>
+                <td class="num">0.191 / 0.205</td>
+              </tr>
+              <tr>
+                <td>Anticipation, turn x / y</td>
+                <td class="num">0.374 / 0.351</td>
+                <td class="num">0.362 / 0.354</td>
+                <td class="num">0.376 / 0.357</td>
+                <td class="num">0.361 / 0.352</td>
+              </tr>
+              <tr>
+                <th colspan="5">The aim, read by the mean (yours)</th>
+              </tr>
+              <tr>
+                <td>Turn speed against the truth's, x / y</td>
+                <td class="num">0.56 / 0.46</td>
+                <td class="num">0.55 / 0.48</td>
+                <td class="num">0.56 / 0.45</td>
+                <td class="num">0.55 / 0.48</td>
+              </tr>
+              <tr>
+                <td>Truth's lag the turn x matches best (frames)</td>
+                <td class="num">4</td>
+                <td class="num">4</td>
+                <td class="num">4</td>
+                <td class="num">4</td>
+              </tr>
+              <tr>
+                <th colspan="5">The aim, read by the mean (his labels')</th>
+              </tr>
+              <tr>
+                <td>Turn speed against the truth's, x / y</td>
+                <td class="num">1.00 / 0.99</td>
+                <td class="num">0.95 / 1.06</td>
+                <td class="num">1.00 / 1.01</td>
+                <td class="num">0.96 / 1.06</td>
+              </tr>
+              <tr>
+                <td>Truth's lag the turn x matches best (frames)</td>
+                <td class="num">3</td>
+                <td class="num">3</td>
+                <td class="num">3</td>
+                <td class="num">3</td>
+              </tr>
+              <tr>
+                <th colspan="5">Stage 2 (all of Azu, 12,000 steps)</th>
+              </tr>
+              <tr>
+                <td>Held-out stream loss at 12,000 (lowest, step)</td>
+                <td class="num">2.959 (2.959, 12k)</td>
+                <td class="num">3.006 (3.003, 10k)</td>
+                <td class="num">2.960 (2.958, 8k)</td>
+                <td class="num">3.013 (3.010, 11k)</td>
+              </tr>
+              <tr>
+                <td>Training loss at 12,000</td>
+                <td class="num">3.04</td>
+                <td class="num">3.18</td>
+                <td class="num">3.04</td>
+                <td class="num">3.18</td>
+              </tr>
+              <tr>
+                <td>Your jobs' loss: lowest at step</td>
+                <td class="num">1k</td>
+                <td class="num">2k</td>
+                <td class="num">1k</td>
+                <td class="num">2k</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          The keyframes move the copycat scores a little and cost the presses:
+          keyframe buttons 0.39 against 0.36 on your jobs (0.44 against 0.43 on
+          his stream), the left stick's anticipation 0.021 against 0.007, while
+          merged presses fall from 0.21 to 0.16 (his: 0.25 to 0.22) and onsets
+          with them; the turn still matches the frame seen best and is no
+          faster. The edge head changes nothing. Weighing the changes more does
+          not tell the policy what causes them: what it copies is in its input,
+          the newest tokens (the next two items).
+        </p>
         <!-- night results -->
         <!-- /night 2026-09-29 -->
       </section>
