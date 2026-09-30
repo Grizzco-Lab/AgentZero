@@ -630,6 +630,14 @@ def main() -> None:
         "in spans of 4 to 12 frames (the scene kept)",
     )
     parser.add_argument(
+        "--present-span",
+        type=int,
+        nargs=2,
+        default=SPAN,
+        metavar=("SHORTEST", "LONGEST"),
+        help="frames a --present-dropout span lasts",
+    )
+    parser.add_argument(
         "--chunk",
         type=int,
         default=1,
@@ -983,7 +991,9 @@ def main() -> None:
             )
         if args.present_dropout > 0:  # spans of tokens hidden, the scene kept
             tokens = batch["tokens"].float()
-            spans = present_spans(*tokens.shape[:2], args.present_dropout, span_rng)
+            spans = present_spans(
+                *tokens.shape[:2], args.present_dropout, span_rng, args.present_span
+            )
             batch["tokens"] = torch.where(
                 spans.to(device)[..., None], model.mask_token.to(tokens.dtype), tokens
             )
