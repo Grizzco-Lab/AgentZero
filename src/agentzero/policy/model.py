@@ -491,7 +491,10 @@ class Stream:
         if model.scene_proj is not None and scene is None:
             from agentzero.policy.scene import SceneEncoder
 
-            self.scene = SceneEncoder(next(model.parameters()).device).features
+            device = next(model.parameters()).device
+            self.scene = SceneEncoder(device).features
+            # Once, so the first frame does not wait for the kernels' setup
+            self.scene(torch.zeros(1, 3, c.height, c.width, device=device).byte())
 
     @torch.no_grad()
     def step(self, frame: torch.Tensor) -> dict[str, torch.Tensor]:

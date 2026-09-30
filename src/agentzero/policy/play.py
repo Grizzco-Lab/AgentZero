@@ -681,6 +681,7 @@ def run(
     events=None,
     log=None,
     aim: str = "mean",
+    stream=None,
 ) -> dict[str, list[float]]:
     """Feed frames through the policy and send, print or record each
     action. ``frames`` yields ``(frame, arrived, index)``: the frame, when
@@ -693,6 +694,9 @@ def run(
     gets each frame's ``action`` line (``--json``), ``log`` the lines for
     people (stdout by default). ``aim`` reads the camera turn and gyro bins
     by their mean, mode or a draw (:data:`~agentzero.idm.actions.AIMS`).
+    ``stream``: the policy's :func:`~agentzero.policy.future.stream_for`,
+    made here unless given (``main`` makes it before announcing the start:
+    a scene policy loads its image model then).
     Returns the model's time per frame and, for
     live and ``paced`` sources (live ones by default), each frame's age
     when its action was ready (ms), and the ``actions``."""
@@ -706,7 +710,7 @@ def run(
     lead = model.config.lead
     buttons = button_latch(model)
     rng = np.random.default_rng()
-    stream = stream_for(model)
+    stream = stream_for(model) if stream is None else stream
     # A source may put its frames on the device itself (converting them)
     place = getattr(frames, "place", None)
     model_ms, age_ms, actions = [], [], []
@@ -867,6 +871,7 @@ def main() -> None:
     record = args.record.open("w") if args.record else None
     timings = args.timings.open("w") if args.timings else None
     events = sys.stdout if args.json else None
+    stream = stream_for(model)  # a scene policy loads SigLIP here, not mid-play
     if events is not None:
         start = {
             "event": "start",
@@ -893,6 +898,7 @@ def main() -> None:
             live=live,
             camera=args.camera,
             aim=args.aim,
+            stream=stream,
             paced=live or args.realtime,
             events=events,
             log=log,

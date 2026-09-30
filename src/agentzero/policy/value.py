@@ -516,8 +516,10 @@ def main() -> None:
                 if not w["held"] and half[w["job"].split("/")[0]] != fold
             ]
             tvids = sorted({index[i]["job"].split("/")[0] for i in train})
-            val_vids = set(tvids[::10])  # every 10th video stops the fit
-            val = [i for i in train if index[i]["job"].split("/")[0] in val_vids]
+            if len(tvids) >= 10:  # every 10th video stops the fit
+                val = [i for i in train if index[i]["job"].split("/")[0] in tvids[::10]]
+            else:
+                val = train[::10]
             train = [i for i in train if i not in set(val)]
             print(
                 f"fold {fold}: {len(train)} waves to fit, {len(val)} to stop on",
