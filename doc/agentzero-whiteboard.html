@@ -7006,9 +7006,9 @@
               <code>runs/policy/f12-yes/best.pt</code> scores best on both sets,
               and since the night's <code>30427a3</code> the live
               <code>Stream</code> runs SigLIP 2 base on every third frame
-              itself. It fits: 1.9 ms a frame (p95 2.5 ms) on the 4070 SUPER,
-              about 7 ms with the policy's 4.7 on those frames, of the 33 ms a
-              frame. Not tried on the Switch yet: the first thing to try.
+              itself. It fits: measured in <code>agentzero-play</code>, 8.0 ms
+              a frame at the median (p95 13.3; 9.7 on the frames with a SigLIP
+              sample), of the 33 ms a frame (the night's section, below).
             </p>
           </article>
           <article class="card" style="--c: var(--head)">
@@ -7027,6 +7027,67 @@
           </article>
         </div>
         <!-- /day 2026-09-29 -->
+        <!-- night 2026-09-29 -->
+        <h3>The night of 2026-09-29: the scene live</h3>
+        <p>
+          The policy's live stream (<code>Stream</code>, which
+          <code>agentzero-play</code> and the studio's Predictor run) now
+          computes the scene itself: SigLIP 2's vision tower on every third
+          frame counted from the stream's first, each frame reading the newest
+          sample, as training's windows read the cache; the image model is
+          loaded and run once on a blank frame before the start event, so the
+          first frame waits for nothing. Checked on 60 s of a held-out session
+          (<code>2026-09-27_13-20-24</code>) against the features the cache
+          holds for the same frames: cosine 0.99999 (0.958 with the sample
+          before or after), 0.08% apart; f12-yes's button probabilities 0.0002
+          apart on average, pressed alike on 99.97% of frames, its turn at r
+          0.99999 with the cached run's. Timed with
+          <code>agentzero-play --realtime --dry-run</code> over 3 min of the
+          same session (5,400 frames at 30 fps, 4070 SUPER):
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Model time a frame, ms</th>
+                <th>Median</th>
+                <th>95th pct.</th>
+                <th>Frame age at action, median</th>
+                <th>Frames skipped</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>f12-yes (rotary 8 s, the scene)</td>
+                <td class="num">8.0</td>
+                <td class="num">13.3</td>
+                <td class="num">8.1</td>
+                <td class="num">2 of 5,400</td>
+              </tr>
+              <tr>
+                <td>… its frames with a SigLIP sample / the others</td>
+                <td class="num">9.7 / 7.1</td>
+                <td class="num"></td>
+                <td class="num"></td>
+                <td class="num"></td>
+              </tr>
+              <tr>
+                <td>f12-no-s1 (rotary 8 s, no scene)</td>
+                <td class="num">7.1</td>
+                <td class="num">9.9</td>
+                <td class="num">7.2</td>
+                <td class="num">6 of 5,400</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          The scene costs about 2.6 ms on the frames that sample it, 0.9 ms a
+          frame on average, far inside the 33 ms a frame (the time from taking a
+          frame to its action, the frame's move onto the GPU included).
+        </p>
+        <!-- night results -->
+        <!-- /night 2026-09-29 -->
       </section>
 
       <section aria-labelledby="h-reward">
