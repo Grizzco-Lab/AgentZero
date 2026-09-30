@@ -1,4 +1,4 @@
-"""The experiment queue: what runs on this machine, what waits and why, and
+"""The experiment queue: what runs on the GPUs, what waits and why, and
 what came out.
 
 The schedule lives in one JSON file, never in code: ``runs/queue.json`` in
@@ -23,10 +23,14 @@ The file::
           "why": "Does the scene help once all of Azu trains the policy?",
           "status": "queued",
           "priority": 3,
+          "after": ["d-f8-no-azu"],
           "group": "D",
           "owner": "day agent",
           "device": "gpu",
+          "host": "win11",
+          "command": "python -m agentzero.policy.tokens ... --out runs/policy/f8-no",
           "pgid": 884470,
+          "host_pid": 5120,
           "match": "--out /home/cjr/Developing/AgentZero/runs/policy/f8-no",
           "run_dir": "/home/cjr/Developing/AgentZero/runs/policy/f8-no",
           "log": "/home/cjr/.cache/claude-scratch/day-agent/logs/f8-no.log",
@@ -47,8 +51,30 @@ The file::
 - ``priority``: the waiting entries run highest first, ties in file order;
   none counts as 0. Reordering (the Pipeline, or ``move``) numbers them
   from their count down to 1.
+- ``after``: the ids of the entries this one waits for (``next`` skips it
+  until every one of them is ``done``; a failed one holds it back, an id
+  no longer in the queue does not).
 - ``group`` ties the steps of one experiment together (``D``); ``owner``
-  says who runs it (an agent), ``device`` is ``gpu`` or ``cpu``.
+  says who runs it (an agent).
+- ``device`` is where it can run: ``cpu``, ``gpu:linux`` (the RTX 4070
+  SUPER of the Linux host, where this helper runs), ``gpu:win11`` (the RTX
+  4080 SUPER of the win11 VM, see :mod:`agentzero.win11`) or ``gpu``
+  (either GPU). A runner asks ``next --device gpu:win11`` (or
+  ``gpu:linux``; plain ``gpu`` means the Linux one) and gets the first
+  queued entry that fits: its own GPU's or either's. What needs the Linux
+  host (video decoding of Dropbox files, the studio, SAM2) is
+  ``gpu:linux``; token training on the cached tokens and scene packs runs
+  on either.
+- ``command``: the command line that runs the entry, in the checkout with
+  its venv on PATH (``python -m agentzero.policy.tokens ...``); steps
+  joined by ``&&``; paths relative to the checkout or Linux absolute ones
+  (the VM's ``C:\\home\\cjr`` junctions resolve them). Only entries with a
+  command can run on another host: an entry without one is run by its
+  owner's own job files on the Linux host, so ``next --device gpu:win11``
+  skips it.
+- ``host`` names the machine an entry runs on (``win11``; none is the
+  Linux host), ``host_pid`` its process there (the studio looks up ``pid``
+  and ``pgid`` here, so a remote pid never goes in those).
 - ``pgid`` (a job started with ``setsid``), ``pid`` (a process and its
   children) or ``match`` (a piece of its command line, for a job whose pid
   is not known when it is queued, such as ``--out <run_dir>``) let the
@@ -72,18 +98,21 @@ order above, and keeps the fields it does not know.
 
 For agents: queue what you plan before it runs (``add``, with its
 question); take the next entry with ``next`` instead of an order of your
-own; mark it ``start`` with its process group as it starts, then ``done``
-or ``fail`` with a one-line result and the next step.
+own; mark it ``start`` with its process group as it starts (``start``
+refuses an entry that is already running, so two runners never take one
+entry; ``next --take`` picks and starts in one step, under the lock), then
+``done`` or ``fail`` with a one-line result and the next step.
 
 Usage::
 
     agentzero-queue list [--all]
-    agentzero-queue next [--owner NAME] [--device gpu|cpu] [--json]
+    agentzero-queue next [--owner NAME] [--device DEV] [--json]
+        [--take [--host NAME]]
     agentzero-queue add ID --title T --why W [--group G] [--owner O]
-        [--device gpu|cpu] [--run-dir D] [--log L] [--match TEXT]
-        [--eta TIME] [--first | --priority N]
-    agentzero-queue start ID [--pgid N | --pid N] [--run-dir D] [--log L]
-        [--eta TIME]
+        [--device DEV] [--after ID[,ID]] [--command LINE] [--run-dir D]
+        [--log L] [--match TEXT] [--eta TIME] [--first | --priority N]
+    agentzero-queue start ID [--pgid N | --pid N] [--host NAME --host-pid N]
+        [--run-dir D] [--log L] [--eta TIME]
     agentzero-queue done ID --result TEXT [--next TEXT]
     agentzero-queue fail ID --result TEXT [--next TEXT]
     agentzero-queue pause ID
@@ -100,6 +129,7 @@ import contextlib
 import fcntl
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -112,11 +142,15 @@ FIELDS = (
     "why",
     "status",
     "priority",
+    "after",
     "group",
     "owner",
     "device",
+    "host",
+    "command",
     "pid",
     "pgid",
+    "host_pid",
     "match",
     "run_dir",
     "log",
@@ -134,6 +168,40 @@ STATUSES = ("queued", "running", "done", "failed", "paused")
 
 WAITING = ("queued", "paused")
 """Statuses of the entries that wait their turn, in the queue's order."""
+
+LOCAL_GPU = "gpu:linux"
+"""The GPU of the machine this helper runs on: what plain ``gpu`` asks for."""
+
+DEVICE = re.compile(r"^(cpu|gpu|gpu:[a-z0-9-]+)$")
+"""What ``device`` may be: ``cpu``, ``gpu`` (either GPU) or a host's GPU."""
+
+
+def device(text: str) -> str:
+    """A ``--device`` argument, checked against :data:`DEVICE`."""
+    if not DEVICE.match(text):
+        raise argparse.ArgumentTypeError(f"{text!r}: cpu, gpu or gpu:<host>")
+    return text
+
+
+def fits(entry_device: str | None, asked: str) -> bool:
+    """Whether an entry with ``entry_device`` (none: ``gpu``) can run on
+    ``asked``, a runner's device: ``cpu`` on ``cpu``, a host's GPU on that
+    host, either's (``gpu``) on any GPU."""
+    have = entry_device or "gpu"
+    asked = LOCAL_GPU if asked == "gpu" else asked
+    if have == "cpu" or asked == "cpu":
+        return have == asked
+    return have == "gpu" or have == asked
+
+
+def waits_for(doc: dict, entry: dict) -> list[str]:
+    """The ids in the entry's ``after`` that are still in the queue and not
+    done: what holds it back."""
+    ids = entry.get("after") or []
+    if isinstance(ids, str):
+        ids = [ids]
+    known = {e.get("id"): e for e in doc["entries"]}
+    return [i for i in ids if i in known and status(known[i]) != "done"]
 
 
 def default_path() -> Path:
@@ -264,16 +332,60 @@ def next_entry(
     doc: dict, owner: str | None = None, device: str | None = None
 ) -> dict | None:
     """The entry to run next: the first queued one in the queue's order
-    (paused ones wait), of ``owner`` and for ``device`` when given."""
+    (paused ones wait, and so does one whose ``after`` is not all done),
+    of ``owner`` and for ``device`` (:func:`fits`) when given. Another
+    host's GPU takes only entries with a ``command``."""
     for entry in run_order(doc["entries"]):
         if status(entry) != "queued":
             continue
         if owner and entry.get("owner") != owner:
             continue
-        if device and entry.get("device", "gpu") != device:
+        if device and not fits(entry.get("device"), device):
+            continue
+        remote = device and ":" in device and device != LOCAL_GPU
+        if remote and not entry.get("command"):
+            continue
+        if waits_for(doc, entry):
             continue
         return entry
     return None
+
+
+def take(entry: dict, host: str | None = None) -> None:
+    """Mark ``entry`` running now, on ``host`` (none: this machine); an
+    entry already running is refused (a runner took it first)."""
+    if status(entry) == "running":
+        where = f" on {entry['host']}" if entry.get("host") else ""
+        raise SystemExit(
+            f"entry {entry['id']!r} is already running{where} since "
+            f"{entry.get('started')}; `edit --status queued` to start it again"
+        )
+    entry["status"] = "running"
+    entry["started"] = now()
+    for field in ("ended", "host", "host_pid"):
+        entry.pop(field, None)
+    if host:
+        entry["host"] = host
+
+
+def gpu_line(path: Path) -> str | None:
+    """One line on the win11 GPU from ``runs/win11/gpu.json`` beside the
+    queue file (:mod:`agentzero.win11` refreshes it), or None."""
+    file = path.parent / "win11" / "gpu.json"
+    try:
+        doc = json.loads(file.read_text())
+    except OSError, ValueError:
+        return None
+    at = str(doc.get("at", ""))[11:19]
+    if not doc.get("ok"):
+        return f"  win11 GPU: unreachable at {at} ({doc.get('error', '')})"
+    gpu = doc.get("gpu", {})
+    job = doc.get("job")
+    return (
+        f"  win11 GPU: {gpu.get('name', '')} {gpu.get('utilization_percent', 0)} %,"
+        f" {gpu.get('memory_used_mib', 0)}/{gpu.get('memory_total_mib', 0)} MiB"
+        f" at {at}" + (f", running {job['id']}" if job else "")
+    )
 
 
 def absolute(path: str | None) -> str | None:
@@ -294,10 +406,17 @@ def show(doc: dict, everything: bool) -> str:
     for entry in entries:
         if status(entry) == "running":
             where = f" pgid {entry['pgid']}" if entry.get("pgid") else ""
+            if entry.get("host"):
+                where = f" on {entry['host']}" + (
+                    f" pid {entry['host_pid']}" if entry.get("host_pid") else ""
+                )
             lines.append(f"  running  {entry['id']}: {entry.get('title', '')}{where}")
     for rank, entry in enumerate(run_order(entries), 1):
         mark = "paused " if status(entry) == "paused" else f"{rank:>6} "
-        lines.append(f"  {mark} {entry['id']}: {entry.get('title', '')}")
+        held = waits_for(doc, entry)
+        after = f" (after {', '.join(held)})" if held else ""
+        where = f" [{entry['device']}]" if entry.get("device", "gpu") != "gpu" else ""
+        lines.append(f"  {mark} {entry['id']}: {entry.get('title', '')}{where}{after}")
     finished = [e for e in entries if status(e) in ("done", "failed")]
     finished.sort(key=lambda e: e.get("ended") or "", reverse=True)
     for entry in finished if everything else finished[:5]:
@@ -324,15 +443,23 @@ def main(argv: list[str] | None = None) -> None:
 
     nxt = commands.add_parser("next", help="the entry to run next")
     nxt.add_argument("--owner")
-    nxt.add_argument("--device", choices=("gpu", "cpu"))
+    nxt.add_argument("--device", type=device, help="cpu, gpu (either) or gpu:<host>")
     nxt.add_argument("--json", action="store_true", help="the whole entry as JSON")
+    nxt.add_argument(
+        "--take", action="store_true", help="mark it running too, in one step"
+    )
+    nxt.add_argument("--host", help="with --take: the machine it runs on")
 
     def details(p: argparse.ArgumentParser) -> None:
         p.add_argument("--title")
         p.add_argument("--why", help="the question it answers")
         p.add_argument("--group", help="the experiment it belongs to")
         p.add_argument("--owner", help="who runs it")
-        p.add_argument("--device", choices=("gpu", "cpu"))
+        p.add_argument(
+            "--device", type=device, help="cpu, gpu (either GPU) or gpu:<host>"
+        )
+        p.add_argument("--after", help="ids it waits for, comma-separated")
+        p.add_argument("--command", dest="line", help="the command line that runs it")
         p.add_argument("--run-dir", help="its run folder (metrics.jsonl, args.json)")
         p.add_argument("--log", help="its log file")
         p.add_argument("--match", help="a piece of its command line")
@@ -349,6 +476,8 @@ def main(argv: list[str] | None = None) -> None:
     start.add_argument("id")
     start.add_argument("--pgid", type=int, help="its process group")
     start.add_argument("--pid", type=int, help="its process (its group is found)")
+    start.add_argument("--host", help="the machine it runs on (none: this one)")
+    start.add_argument("--host-pid", type=int, help="its process on that machine")
     start.add_argument("--run-dir")
     start.add_argument("--log")
     start.add_argument("--eta")
@@ -387,6 +516,8 @@ def main(argv: list[str] | None = None) -> None:
     edit.add_argument("--priority", type=int)
     edit.add_argument("--pid", type=int)
     edit.add_argument("--pgid", type=int)
+    edit.add_argument("--host", help="the machine it runs on")
+    edit.add_argument("--host-pid", type=int)
     edit.add_argument("--result", help="result_summary")
     edit.add_argument("--next", help="next_step")
     edit.add_argument("--started", help="when it started, RFC 3339")
@@ -395,10 +526,11 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     path = args.file or default_path()
 
-    if args.command in ("list", "next"):
+    if args.command == "list" or (args.command == "next" and not args.take):
         doc = load(path)
         if args.command == "list":
-            print(show(doc, args.all))
+            gpu = gpu_line(path)
+            print(show(doc, args.all) + (f"\n{gpu}" if gpu else ""))
             return
         entry = next_entry(doc, args.owner, args.device)
         if entry is None:
@@ -411,6 +543,18 @@ def main(argv: list[str] | None = None) -> None:
     with locked(path):
         doc = load(path)
         entries = doc["entries"]
+        if args.command == "next":
+            entry = next_entry(doc, args.owner, args.device)
+            if entry is None:
+                sys.exit(1)
+            take(entry, args.host)
+            save(path, doc)
+            print(
+                json.dumps(ordered(entry), ensure_ascii=False)
+                if args.json
+                else entry["id"]
+            )
+            return
         if args.command == "add":
             if any(e.get("id") == args.id for e in entries):
                 raise SystemExit(f"entry {args.id!r} is already in the queue")
@@ -430,6 +574,10 @@ def main(argv: list[str] | None = None) -> None:
             for field in ("title", "why", "group", "owner", "device", "match", "eta"):
                 if getattr(args, field) is not None:
                     entry[field] = getattr(args, field)
+            if args.line is not None:
+                entry["command"] = args.line
+            if args.after is not None:
+                entry["after"] = [i for i in args.after.split(",") if i.strip()]
             if args.run_dir is not None:
                 entry["run_dir"] = absolute(args.run_dir)
             if args.log is not None:
@@ -440,6 +588,8 @@ def main(argv: list[str] | None = None) -> None:
                 ("priority", args.priority),
                 ("pid", args.pid),
                 ("pgid", args.pgid),
+                ("host", args.host),
+                ("host_pid", args.host_pid),
                 ("result_summary", args.result),
                 ("next_step", args.next),
                 ("started", args.started),
@@ -448,9 +598,9 @@ def main(argv: list[str] | None = None) -> None:
                 if value is not None:
                     entry[field] = value
         elif args.command == "start":
-            entry["status"] = "running"
-            entry["started"] = now()
-            entry.pop("ended", None)
+            take(entry, args.host)
+            if args.host_pid is not None:
+                entry["host_pid"] = args.host_pid
             if args.pid is not None:
                 entry["pid"] = args.pid
             pgid = (

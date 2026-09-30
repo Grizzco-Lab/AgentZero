@@ -121,6 +121,73 @@ def test_fields_it_does_not_know_are_kept(tmp_path):
     assert list(doc["entries"][0])[:4] == ["id", "title", "why", "status"]
 
 
+def test_devices_route_entries_to_the_gpus(tmp_path, capsys):
+    path = tmp_path / "queue.json"
+    run(path, "add", "either", "--title", "E", "--device", "gpu", "--command", "x")
+    run(path, "add", "linux", "--title", "L", "--device", "gpu:linux")
+    run(path, "add", "win", "--title", "W", "--device", "gpu:win11", "--command", "y")
+    run(path, "add", "job", "--title", "J", "--device", "gpu")
+    run(path, "add", "cpu", "--title", "C", "--device", "cpu")
+    doc = json.loads(path.read_text())
+    # Plain gpu is the Linux one; a host takes its own and either's
+    assert next_entry(doc, device="gpu")["id"] == "either"
+    assert next_entry(doc, device="gpu:linux")["id"] == "either"
+    assert next_entry(doc, device="gpu:win11")["id"] == "either"
+    assert next_entry(doc, device="cpu")["id"] == "cpu"
+    run(path, "start", "either")
+    doc = json.loads(path.read_text())
+    assert next_entry(doc, device="gpu:linux")["id"] == "linux"
+    # Another host runs commands only: `job` has none, so win11 skips it
+    assert next_entry(doc, device="gpu:win11")["id"] == "win"
+    run(path, "start", "win", "--host", "win11", "--host-pid", "5120")
+    doc = json.loads(path.read_text())
+    assert next_entry(doc, device="gpu:win11") is None
+    assert next_entry(doc, device="gpu")["id"] == "linux"
+    win = entries(path)["win"]
+    assert (win["host"], win["host_pid"]) == ("win11", 5120) and "pid" not in win
+    with pytest.raises(SystemExit):
+        run(path, "add", "bad", "--title", "B", "--device", "tpu")
+
+
+def test_after_holds_an_entry_and_take_is_one_step(tmp_path, capsys):
+    path = tmp_path / "queue.json"
+    run(path, "add", "train", "--title", "T", "--device", "gpu:win11", "--command", "c")
+    run(
+        path, "add", "eval", "--title", "E", "--device", "gpu:linux", "--after", "train"
+    )
+    run(path, "add", "other", "--title", "O", "--device", "gpu:linux")
+    run(path, "move", "eval", "--first")
+    capsys.readouterr()
+    run(path, "list")
+    assert "eval: E [gpu:linux] (after train)" in capsys.readouterr().out
+    doc = json.loads(path.read_text())
+    assert next_entry(doc, device="gpu:linux")["id"] == "other"
+    # Taking picks and starts under the lock; the same entry cannot be
+    # started twice
+    run(path, "next", "--device", "gpu:win11", "--take", "--host", "win11")
+    assert capsys.readouterr().out.strip() == "train"
+    train = entries(path)["train"]
+    assert train["status"] == "running" and train["host"] == "win11"
+    with pytest.raises(SystemExit):
+        run(path, "start", "train")
+    with pytest.raises(SystemExit) as stop:
+        run(path, "next", "--device", "gpu:win11", "--take")
+    assert stop.value.code == 1
+    run(path, "fail", "train", "--result", "exit 1")
+    doc = json.loads(path.read_text())
+    assert next_entry(doc, device="gpu:linux")["id"] == "other"
+    run(path, "edit", "train", "--status", "queued")
+    run(path, "next", "--device", "gpu:win11", "--take", "--json")
+    assert json.loads(capsys.readouterr().out)["id"] == "train"
+    run(path, "done", "train", "--result", "loss 3.0")
+    doc = json.loads(path.read_text())
+    assert next_entry(doc, device="gpu:linux")["id"] == "eval"
+    # An id no longer in the queue holds nothing back
+    run(path, "rm", "train")
+    doc = json.loads(path.read_text())
+    assert next_entry(doc, device="gpu:linux")["id"] == "eval"
+
+
 def test_nothing_next_and_bad_files(tmp_path, capsys):
     path = tmp_path / "queue.json"
     with pytest.raises(SystemExit) as stop:
