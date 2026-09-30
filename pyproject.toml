@@ -43,6 +43,7 @@ agentzero-future-train = "agentzero.policy.future_train:main"
 agentzero-future-eval = "agentzero.policy.future_eval:main"
 agentzero-scene = "agentzero.policy.scene:main"
 agentzero-queue = "agentzero.queue:main"
+agentzero-value = "agentzero.policy.value:main"
 
 [build-system]
 requires = ["uv_build>=0.12.10,<0.13.0"]

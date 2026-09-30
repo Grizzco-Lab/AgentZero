@@ -534,6 +534,12 @@ def main() -> None:
         "--workers", type=int, default=2, help="processes reading --stream's windows"
     )
     parser.add_argument(
+        "--frame-weights",
+        type=Path,
+        help="each corpus frame's weight in the loss (.npz of float [frames] "
+        "per job, keys <video>__job-NN: agentzero-value weights); --stream",
+    )
+    parser.add_argument(
         "--save-every",
         type=int,
         default=0,
@@ -544,6 +550,8 @@ def main() -> None:
         raise SystemExit("--stream reads the corpus: --corpus")
     if args.stream and args.future_weight > 0:
         raise SystemExit("--stream has no future tokens (--future-weight)")
+    if args.frame_weights and not args.stream:
+        raise SystemExit("--frame-weights weighs --stream's windows")
     yield_to_desktop()
     random.seed(args.seed)
     np.random.seed(args.seed)
@@ -634,6 +642,13 @@ def main() -> None:
         if args.stream:  # imported here: it imports this module
             from agentzero.policy.stream import StreamWindows, ensure_pack, to_float
 
+            weights = None
+            if args.frame_weights:
+                saved = np.load(args.frame_weights)
+                weights = {
+                    k.replace("__", "/"): saved[k].astype(np.float32)
+                    for k in saved.files
+                }
             train_set = StreamWindows(
                 ensure_pack(args.cache, args.corpus_dir, scene),
                 jobs,
@@ -642,6 +657,7 @@ def main() -> None:
                 coef,
                 args.min_context,
                 scene is not None,
+                weights,
             )
             train_tracks = train_set.names
         else:
@@ -772,10 +788,13 @@ def main() -> None:
                 states = model.states(batch["tokens"].float(), features)
                 outputs = model.read(states)
                 future_loss = head.loss(states, batch)
+        mask = batch["mask"]
+        if "weight" in batch:  # --frame-weights
+            mask = mask * batch["weight"]
         losses = idm_loss(
             outputs,
             targets(batch),
-            batch["mask"],
+            mask,
             pos_weight,
             args.component_weight,
             consistency_weight=args.consistency_weight,

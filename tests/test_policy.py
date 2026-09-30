@@ -61,6 +61,7 @@ from agentzero.policy.tokens import (
     calibrated,
     corpus_tracks,
 )
+from agentzero.policy.value import FEATURES, count_features, gae, job_waves
 
 TINY = PolicyConfig(context=8, d_model=32, layers=1, heads=2, height=64, width=96)
 """A policy small enough for the CPU."""
@@ -232,6 +233,40 @@ def test_augment_scene_disturbs_only_when_asked():
     assert 0.45 < (noise.std() / scene.std()).item() < 0.55
     dropped = augment_scene(scene, 0.3, 0.0)
     assert 0.25 < (dropped == 0).float().mean().item() < 0.35
+
+
+def test_advantages_run_to_the_wave_end():
+    delivered = np.array([0, 2, 2, 5], np.float32)
+    values = np.array([6, 4, 5, 1], np.float32)
+    # lambda 1: the eggs still to come, less V; lambda 0: one step
+    np.testing.assert_allclose(gae(delivered, 7.0, values, 1.0), 7 - delivered - values)
+    np.testing.assert_allclose(gae(delivered, 7.0, values, 0.0), [0, 1, -1, 1])
+
+
+def test_value_samples_of_counted_waves():
+    job = {
+        "start_s": 0.0,
+        "waves": [
+            {"wave": 1, "start_s": 10.0, "end_s": 110.0, "to_zero": True},
+            {"wave": 4, "start_s": 130.0, "end_s": 160.0, "extra": True},
+        ],
+    }
+    rows = []
+    for i in range(1700):
+        t = round(i / 10, 1)
+        inside = 10 <= t < 116
+        eggs = min(int(max(t - 10, 0) // 4), 30) if inside else None
+        rows.append(
+            {"t": t, "wave": 1 if inside else None, "delivered": eggs,
+             "quota": 20 if inside else None, "alive": 4}
+        )  # fmt: skip
+    (wave,) = job_waves(job, rows, "fixed")  # the King's wave has no counter
+    assert len(wave["times"]) == 200 and wave["final"] == 26
+    assert wave["delivered"][0] == 0 and wave["delivered"][-1] == 24
+    x = count_features(wave)
+    assert (
+        x.shape == (200, FEATURES) and x[-1, 7] == 1 and x[0, 8] == 1 and x[0, 11] == 1
+    )
 
 
 def test_scene_windows_hold_each_sample(tmp_path):
@@ -503,6 +538,17 @@ def test_streamed_windows_are_the_token_windows(tmp_path):
         )
         error = (batch["scene"][i] - item["scene"].float()).abs().numpy()
         assert (error <= step / 2 + 1e-3).all()
+    # Frame weights follow each window's targets, lead frames on
+    weights = {
+        "a/job-00": np.arange(50, dtype=np.float32),
+        "b/job-01": 1000 + np.arange(41, dtype=np.float32),
+    }
+    weighted = StreamWindows(
+        tmp_path / "pack", None, length, lead, coef, min_context=3, weights=weights
+    )[picked]["weight"].numpy()
+    for i, n in enumerate(picked):
+        target = windows[n]["frame_index"].numpy() + lead
+        np.testing.assert_array_equal(weighted[i] % 1000, target)
     # A run's jobs by name; the button rates of what it trains on
     only = StreamWindows(tmp_path / "pack", {"b/job-01"}, length, lead, coef)
     assert len(only) == 41 - HISTORY - length - lead + 1 and "scene" not in only[[0]]

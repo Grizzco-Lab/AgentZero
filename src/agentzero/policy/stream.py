@@ -195,7 +195,10 @@ class StreamWindows(Dataset):
     each window's steps (``token_scale``), and with ``scene`` the scene
     samples the window's frames read (``scene``, int8, with
     ``scene_scale``) and which one each frame reads (``scene_index``):
-    :func:`to_float` makes them what ``TokenWindows`` gives."""
+    :func:`to_float` makes them what ``TokenWindows`` gives. With
+    ``weights`` (per job, float ``[frames]``, e.g. advantage weights from
+    :mod:`agentzero.policy.value`), each target frame's weight in the loss
+    (``weight``; 1 for a job without)."""
 
     def __init__(
         self,
@@ -206,6 +209,7 @@ class StreamWindows(Dataset):
         turn_coef: np.ndarray,
         min_context: int = 0,
         scene: bool = False,
+        weights: dict[str, np.ndarray] | None = None,
     ):
         if lead < 1:
             raise ValueError("lead must be at least 1: the frames would show it")
@@ -234,6 +238,7 @@ class StreamWindows(Dataset):
         self.scene_scale = steps["scene"][chosen].astype(np.float32) if scene else None
         self.counted = sum(meta["tracks"][k]["counted"] for k in chosen)
         self.pressed = np.sum([meta["tracks"][k]["pressed"] for k in chosen], 0)
+        self.weights = [weights.get(n) for n in self.names] if weights else None
         self.files = None
 
     def __len__(self) -> int:
@@ -272,6 +277,13 @@ class StreamWindows(Dataset):
             )
         mask = record["mask"].copy()
         mask[:, : max(0, self.min_context - 1)] = False
+        weight = None
+        if self.weights is not None:
+            weight = np.ones((b, t), np.float32)
+            for i in range(b):
+                if (w := self.weights[k[i]]) is not None:
+                    part = w[start[i] + self.lead : start[i] + self.lead + t]
+                    weight[i, : len(part)] = part
         batch = {
             "tokens": torch.from_numpy(tokens),
             "token_scale": torch.from_numpy(self.token_scale[k]),
@@ -281,6 +293,8 @@ class StreamWindows(Dataset):
             "gyro": torch.from_numpy(np.ascontiguousarray(record["gyro"])),
             "turn_coef": torch.from_numpy(np.repeat(self.turn_coef[None], b, 0)),
         }
+        if weight is not None:
+            batch["weight"] = torch.from_numpy(weight)
         if self.scene_scale is not None:
             first = start // EVERY
             rows = (start + t - 1) // EVERY - first + 1
