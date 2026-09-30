@@ -8250,6 +8250,81 @@
           for each of 8 maps, and his held-out stream) is what the per-map
           scores below use.
         </p>
+        <h3>The idle fixed point, offline: freezing the picture</h3>
+        <p>
+          Alone on the Switch the bot settles where nothing moves: nothing it
+          sees moves, so it predicts nothing, so nothing moves. Offline, every
+          held-out target was read again with the newest 1 s or 3 s of the
+          window frozen (the last moving frame's token with no motion, the scene
+          held), as when the bot stands still, and each policy's activity
+          compared: the share of frames with ZR, ZL, B, A, R or Y pressed, with
+          the left stick pushed (two bins or more), and the mean turn
+          (<code>freeze_test.py</code>).
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Your jobs: seen → frozen 1 s / 3 s</th>
+                <th>Buttons pressed</th>
+                <th>Stick pushed</th>
+                <th>Turn, px a frame</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Your own play (the truth)</td>
+                <td class="num">0.76</td>
+                <td class="num">0.81</td>
+                <td class="num">5.03</td>
+              </tr>
+              <tr>
+                <td>f12-yes</td>
+                <td class="num">0.84 → 0.77 / 0.75</td>
+                <td class="num">0.76 → 0.61 / 0.59</td>
+                <td class="num">2.67 → 1.36 / 1.30</td>
+              </tr>
+              <tr>
+                <td>pd25</td>
+                <td class="num">0.84 → 0.77 / 0.75</td>
+                <td class="num">0.76 → 0.59 / 0.57</td>
+                <td class="num">3.10 → 1.73 / 1.58</td>
+              </tr>
+              <tr>
+                <td>pdk</td>
+                <td class="num">0.85 → 0.79 / 0.77</td>
+                <td class="num">0.72 → 0.55 / 0.53</td>
+                <td class="num">3.11 → 1.87 / 1.66</td>
+              </tr>
+              <tr>
+                <td>ch15</td>
+                <td class="num">0.85 → 0.76 / 0.74</td>
+                <td class="num">0.76 → 0.64 / 0.63</td>
+                <td class="num">3.08 → 2.01 / 1.88</td>
+              </tr>
+              <tr>
+                <td>adv3</td>
+                <td class="num">0.85 → 0.77 / 0.75</td>
+                <td class="num">0.78 → 0.69 / 0.67</td>
+                <td class="num">2.60 → 1.60 / 1.54</td>
+              </tr>
+              <tr>
+                <td>pdadv</td>
+                <td class="num">0.85 → 0.78 / 0.76</td>
+                <td class="num">0.77 → 0.66 / 0.65</td>
+                <td class="num">2.59 → 1.61 / 1.50</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          A short freeze after real play does not bring the standstill seen live
+          (the stick pushed 2% of the time): every policy keeps pressing and
+          pushing from its older frames and the scene, and loses about half its
+          turn, f12-yes the most. The adversary keeps the stick best, the chunks
+          the turn. The live fixed point is the whole 8 s still; the scorings
+          from here freeze that too.
+        </p>
         <!-- night results -->
         <!-- /night 2026-09-29 -->
       </section>
