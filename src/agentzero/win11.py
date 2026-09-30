@@ -37,14 +37,19 @@ trainer's ``done;`` lines as the result) or ``failed`` (the exit code and
 the log's last error). One job at a time.
 
 **The runner** (``agentzero-win11 run``) loops: every 10 s it writes the
-VM's GPU (``nvidia-smi``) to ``runs/win11/gpu.json`` (:func:`gpu_status`,
-what the Pipeline reads for win11: name, utilization, memory, temperature,
-power, its processes, the job and the runner); every minute it syncs the
+VM's GPU (``nvidia-smi``) and its ``C:`` to ``runs/win11/gpu.json``
+(:func:`gpu_status`, what the Pipeline reads for win11: name, utilization,
+memory, temperature, power, its processes, ``disk`` (``free`` and
+``total`` bytes), the job and the runner); every minute it syncs the
 running job or, idle, takes the next entry (``next --device gpu:win11
 --take --host win11``: an entry with a ``command`` tagged ``gpu:win11`` or
 ``gpu``, in the user's order, marked running under the queue's lock so the
 Linux runners never take the same one). ``runs/win11/HOLD`` pauses the
-taking (a running job goes on); ``runs/win11/runner.pid`` is its pid (kill
+taking (a running job goes on), and so does the storage guard
+(:mod:`agentzero.space`): the Proxmox pool or this host's disk low, or the
+VM's ``C:`` under 50 GB, checked before each entry is taken and again
+before its data is pushed (an entry taken meanwhile goes back to
+``queued``); the reason is ``runner.space`` in gpu.json; ``runs/win11/runner.pid`` is its pid (kill
 it to stop; the job on the VM goes on and the next runner adopts it from
 ``runs/win11/jobs/<id>.pid``). The studio's recording watchdog does not
 apply: the 4080 SUPER is not the studio's GPU (its NVENC and preview use
@@ -78,7 +83,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from agentzero import queue
+from agentzero import queue, space
 
 HOST = os.environ.get("AGENTZERO_WIN11_HOST", "cjr@192.168.7.238")
 """The VM for ssh: its LAN address (``ssh win11`` goes over Tailscale)."""
@@ -549,6 +554,7 @@ def parse_gpu(output: str) -> dict:
         except ValueError:
             return None
 
+    apps_part, _, disk_part = apps_part.partition("--disk--")
     processes = []
     for line in apps_part.strip().splitlines():
         parts = [p.strip() for p in line.split(",")]
@@ -569,7 +575,19 @@ def parse_gpu(output: str) -> dict:
             "power_w": number(power),
         },
         "processes": processes,
+        "disk": parse_disk(disk_part),
     }
+
+
+def parse_disk(output: str) -> dict | None:
+    """``Get-PSDrive C``'s free and used bytes (one line, space-separated)
+    as ``{free, total}``, or None."""
+    fields = output.split()
+    try:
+        free, used = int(fields[0]), int(fields[1])
+    except IndexError, ValueError:
+        return None
+    return {"free": free, "total": free + used}
 
 
 def gpu_status() -> dict:
@@ -580,6 +598,8 @@ def gpu_status() -> dict:
         "temperature.gpu,power.draw --format=csv,noheader,nounits"
         " & echo --apps-- & nvidia-smi --query-compute-apps=pid,process_name,"
         "used_memory --format=csv,noheader,nounits"
+        " & echo --disk-- & powershell -NoProfile -Command"
+        " \"$d = Get-PSDrive C; [string]$d.Free + ' ' + [string]$d.Used\""
     )
     try:
         doc = parse_gpu(remote(query))
@@ -608,6 +628,8 @@ class Runner:
         self.job: dict | None = None
         self.stopping = False
         self.held = False
+        self.disk: dict | None = None
+        self.space_said: str | None = None
         self.log_file = state_dir() / "runner.log"
 
     def log(self, text: str) -> None:
@@ -645,12 +667,29 @@ class Runner:
             queue.save(self.queue_file, doc)
             return dict(entry)
 
+    def space_hold(self) -> str | None:
+        """Why the storage guard holds (:mod:`agentzero.space`: the pool,
+        this host, the VM's ``C:``), or None; a change is logged, and a
+        reading that failed loudly."""
+        found = space.check(self.queue_file)
+        reason = found.reason() if found.held else None
+        reason = reason or space.vm_disk_reason(self.disk, found.config)
+        said = reason or (f"WARNING: {found.reason()}" if found.unknown else None)
+        if said != self.space_said:
+            self.log(f"held: {said}" if reason else (said or "storage ok"))
+        self.space_said = said
+        return reason
+
     def launch(self, entry: dict) -> dict | None:
         """Push the code and the command's inputs, start it, record it."""
         job_id, command = entry["id"], entry["command"]
         self.log(f"take {job_id}: {command}")
         try:
             self.log(push_code())
+            if held := self.space_hold():
+                self.log(f"{job_id} goes back to the queue: {held}")
+                self.edit(job_id, status="queued", started=None, host=None)
+                return None
             started = time.time()
             files, size = push(inputs_of(command))
             if files:
@@ -781,10 +820,16 @@ class Runner:
 
     def status_file(self) -> None:
         doc = gpu_status()
+        if doc.get("ok"):
+            self.disk = doc.get("disk")
         doc["job"] = (
             {"id": self.job["id"], "host_pid": self.job["pid"]} if self.job else None
         )
-        doc["runner"] = {"pid": os.getpid(), "hold": (state_dir() / "HOLD").exists()}
+        doc["runner"] = {
+            "pid": os.getpid(),
+            "hold": (state_dir() / "HOLD").exists(),
+            "space": self.space_said,
+        }
         write_json(state_dir() / "gpu.json", doc)
 
     def stop(self, *_) -> None:
@@ -833,7 +878,7 @@ class Runner:
                         self.held = False
                         if self.once and taken:
                             break
-                        entry = self.take_next()
+                        entry = None if self.space_hold() else self.take_next()
                         if entry:
                             taken += 1
                             self.job = self.launch(entry)
