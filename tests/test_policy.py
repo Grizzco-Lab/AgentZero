@@ -384,6 +384,20 @@ def test_adversary_reads_the_present_through_a_reversed_gradient():
     assert set(model.read(states.detach())) == {"buttons", "sticks", "gyro", "turn"}
 
 
+@torch.no_grad()
+def test_sampled_buttons_press_at_their_probability():
+    torch.manual_seed(0)
+    model = tiny_policy()
+    torch.nn.init.zeros_(model.heads["buttons"].weight)
+    torch.nn.init.constant_(model.heads["buttons"].bias, -1.0)  # p = 0.27
+    frames = [(f, time.monotonic(), i) for i, f in enumerate(random_frames(1, 300)[0])]
+    out = play.run(model, iter(frames), log=io.StringIO(), button_mode="sample")
+    zr = np.mean(["zr" in a["buttons"] for a in out["actions"]])
+    assert 0.2 < zr < 0.34
+    latched = play.run(model, iter(frames), log=io.StringIO())
+    assert not any(a["buttons"] for a in latched["actions"])  # under 0.5
+
+
 def test_scene_windows_hold_each_sample(tmp_path):
     frames, width = 40, 8
     rng = np.random.default_rng(0)

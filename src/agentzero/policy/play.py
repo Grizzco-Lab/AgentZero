@@ -43,7 +43,8 @@ checkpoint's button latch (press and release thresholds, minimum hold;
 (:func:`agentzero.policy.actions.replay_action`), the camera turn as gyro
 alone unless ``--camera components``, its bins read by their mean unless
 ``--aim mode`` (the most likely bin) or ``--aim sample`` (a draw; the
-sticks drawn too). The action is the one to
+sticks drawn too); ``--buttons sample`` draws each button every frame
+from its probability instead of the latch. The action is the one to
 apply ``lead`` frames after the frame (see :mod:`agentzero.policy.actions`).
 
 **Output.** A summary line per second (``--print`` prints every action),
@@ -151,6 +152,12 @@ from agentzero.policy.model import (
     button_latch,
     chunk_probabilities,
 )
+
+BUTTON_MODES = ("latch", "sample")
+"""How ``--buttons`` turns the buttons' probabilities into presses: the
+checkpoint's latch, or a draw per button and frame (live, a policy whose
+probabilities stay under the press thresholds where nothing moves never
+presses there: a draw still does, now and then)."""
 
 MAX_SEND_S = 60.0
 """Longest the policy controls the Switch unless ``--max-seconds`` says
@@ -687,6 +694,7 @@ def run(
     log=None,
     aim: str = "mean",
     stream=None,
+    button_mode: str = "latch",
 ) -> dict[str, list[float]]:
     """Feed frames through the policy and send, print or record each
     action. ``frames`` yields ``(frame, arrived, index)``: the frame, when
@@ -699,6 +707,8 @@ def run(
     gets each frame's ``action`` line (``--json``), ``log`` the lines for
     people (stdout by default). ``aim`` reads the camera turn and gyro bins
     by their mean, mode or a draw (:data:`~agentzero.idm.actions.AIMS`).
+    ``button_mode`` ``sample`` presses each button by a draw from its
+    probability every frame instead of the latch (:data:`BUTTON_MODES`).
     ``stream``: the policy's :func:`~agentzero.policy.future.stream_for`,
     made here unless given (``main`` makes it before announcing the start:
     a scene policy loads its image model then).
@@ -737,7 +747,10 @@ def run(
         else:
             probs = {k: v[0, 0] for k, v in probabilities(outputs).items()}
         decoded = decode_probabilities(probs, thresholds, bias, aim=aim, rng=rng)
-        decoded["buttons"] = buttons.step(probs["buttons"])
+        if button_mode == "sample":  # a draw per button and frame
+            decoded["buttons"] = rng.random(len(probs["buttons"])) < probs["buttons"]
+        else:
+            decoded["buttons"] = buttons.step(probs["buttons"])
         gyro, sticks = decoded["gyro"], decoded["sticks"]
         if as_gyro:
             gyro, sticks = camera_as_gyro(decoded["turn"], sticks, coef, bias)
@@ -827,6 +840,13 @@ def main() -> None:
         help="read the turn and gyro bins by their mean (default), most likely "
         "bin, or a draw",
     )
+    parser.add_argument(
+        "--buttons",
+        choices=BUTTON_MODES,
+        default="latch",
+        help="press each button through the latch (default) or by a draw from "
+        "its probability every frame (the studio's limits hold its rate)",
+    )
     parser.add_argument("--record", type=Path, help="actions as a replayable .jsonl")
     parser.add_argument("--timings", type=Path, help="per-frame timings (.jsonl)")
     parser.add_argument("--print", action="store_true", help="print every action")
@@ -910,6 +930,7 @@ def main() -> None:
             camera=args.camera,
             aim=args.aim,
             stream=stream,
+            button_mode=args.buttons,
             paced=live or args.realtime,
             events=events,
             log=log,
