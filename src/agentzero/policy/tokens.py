@@ -82,7 +82,12 @@ from agentzero.data.controller import BUTTON_NAMES
 from agentzero.data.dataset import exit_with
 from agentzero.data.session import find_sessions, load_session, skipped_sessions
 from agentzero.idm.actions import targets
-from agentzero.idm.model import COMPONENT_WEIGHT, button_pos_weight, idm_loss
+from agentzero.idm.model import (
+    COMPONENT_WEIGHT,
+    button_pos_weight,
+    idm_loss,
+    load_checkpoint,
+)
 from agentzero.idm.split import read_splits
 from agentzero.idm.train import (
     GIB,
@@ -563,7 +568,7 @@ def main() -> None:
         raise SystemExit("the studio is recording; no GPU work")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     if args.init_idm is not None:
-        idm = torch.load(args.init_idm, map_location="cpu", weights_only=False)
+        idm = load_checkpoint(args.init_idm)
         run = args.init_idm.resolve().parent.name
         # The IDM's sizes: its per-frame layers made the tokens
         sizes = ("d_model", "layers", "heads", "mlp_ratio", "height", "width")
@@ -589,7 +594,7 @@ def main() -> None:
         counts = init_from_idm(model, idm)
         print(f"from {args.init_idm}: {counts['copied']} tensors copied")
     else:
-        saved = torch.load(args.init, map_location="cpu", weights_only=False)
+        saved = load_checkpoint(args.init)
         run = Path(saved["args"]["cache"]).name if saved["args"].get("cache") else None
         run = run or Path(saved["args"]["init_idm"]).parent.name
         model = load_policy(args.init)

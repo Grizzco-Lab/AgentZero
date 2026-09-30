@@ -22,6 +22,9 @@ Shapes for a batch of ``B`` clips of ``T`` frames at 640x360::
 frame's :class:`CellMotion`; v2 adds the camera turn heads.)
 """
 
+import pathlib
+import pickle
+import types
 from dataclasses import asdict, dataclass
 
 import torch
@@ -50,6 +53,30 @@ from agentzero.idm.audio import COLUMNS_PER_FRAME, MEL_BANDS
 
 CLIP_LEN = 64
 """Frames per window (about 2.1 s at 30 fps)."""
+
+
+class _Unpickler(pickle.Unpickler):
+    """Reads a checkpoint saved on another OS: its ``pathlib`` paths (the
+    trainer's ``args``) as pure paths, which every OS can make."""
+
+    def find_class(self, module: str, name: str):
+        if module == "pathlib" and name in ("PosixPath", "WindowsPath"):
+            return getattr(pathlib, f"Pure{name}")
+        return super().find_class(module, name)
+
+
+def load_checkpoint(path) -> dict:
+    """A checkpoint's dict (``torch.load`` on the CPU), whether it was
+    saved on Linux or Windows."""
+    return torch.load(
+        path, map_location="cpu", weights_only=False, pickle_module=_PICKLE
+    )
+
+
+_PICKLE = types.ModuleType("checkpoint_pickle")
+"""What ``torch.load`` needs of a pickle module, with :class:`_Unpickler`."""
+_PICKLE.Unpickler = _Unpickler
+_PICKLE.load = pickle.load
 
 D_MODEL = 512
 """Width of the per-frame tokens in the transformer."""

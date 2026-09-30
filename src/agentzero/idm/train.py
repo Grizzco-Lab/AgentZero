@@ -340,9 +340,17 @@ def tune_checkpoint(
 
 def yield_to_desktop() -> None:
     """Lower this process's CPU priority by :data:`NICE` and its IO priority
-    to idle (``ionice -c3``, skipped when unavailable). DataLoader workers
-    started afterwards inherit both."""
-    os.nice(NICE)
+    to idle (``ionice -c3``, skipped when unavailable); on Windows, its
+    priority class to below normal. DataLoader workers started afterwards
+    inherit both."""
+    if hasattr(os, "nice"):
+        os.nice(NICE)
+    else:  # Windows
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        below_normal = 0x4000  # BELOW_NORMAL_PRIORITY_CLASS
+        kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), below_normal)
     try:
         subprocess.run(
             ["ionice", "-c3", "-p", str(os.getpid())], check=False, capture_output=True

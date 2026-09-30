@@ -25,7 +25,10 @@ mount, :meth:`Corpus.uploaded` asks the remote whether a moved file has
 arrived, so that the mount's cache on the local disk does not pile up.
 """
 
-import fcntl
+try:
+    import fcntl
+except ImportError:  # Windows: the corpus is read there, never written
+    fcntl = None
 import json
 import os
 import shutil
@@ -128,6 +131,8 @@ class Corpus:
     def locked(self):
         """Hold the manifest's lock (flock; the rclone mount keeps it for the
         processes of this machine)."""
+        if fcntl is None:
+            raise OSError("the manifest's lock needs fcntl: write the corpus on Linux")
         self.root.mkdir(parents=True, exist_ok=True)
         with (self.root / ".manifest.lock").open("a") as f:
             fcntl.flock(f, fcntl.LOCK_EX)

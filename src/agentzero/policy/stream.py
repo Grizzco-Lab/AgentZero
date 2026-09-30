@@ -25,7 +25,8 @@ and DataLoader workers read each batch's windows from the pack
 The pack holds every labelled job the corpus's index lists (held-out ones
 too: a run picks its jobs by name), and is rebuilt when that list changes
 or a run wants scene features the pack lacks. A batch's windows are read
-with ``os.preadv`` straight into its arrays (no memory map: a worker holds
+with ``os.preadv`` (a seek and ``os.readinto`` on Windows, which has no
+positional read) straight into its arrays (no memory map: a worker holds
 only the batches it builds, the kernel's page cache what is read often),
 pinned by the DataLoader and scaled back to float on the GPU
 (:func:`to_float`). The windows, their order and so the sampled batches
@@ -91,7 +92,11 @@ def read_into(fd: int, array: np.ndarray, offset: int) -> None:
     """Fill the contiguous ``array`` with the file's bytes from ``offset``."""
     view = memoryview(array.reshape(-1).view(np.uint8))
     while view:
-        count = os.preadv(fd, [view], offset)
+        if hasattr(os, "preadv"):
+            count = os.preadv(fd, [view], offset)
+        else:  # Windows; each worker owns its descriptors, so seeking is safe
+            os.lseek(fd, offset, os.SEEK_SET)
+            count = os.readinto(fd, view)
         if count <= 0:
             raise EOFError(f"the pack ends before byte {offset}")
         view, offset = view[count:], offset + count
@@ -256,8 +261,9 @@ class StreamWindows(Dataset):
 
     def __getitem__(self, indices) -> dict[str, torch.Tensor]:
         if self.files is None:
+            flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)  # no CRLF on Windows
             self.files = {
-                name: os.open(self.pack / name, os.O_RDONLY)
+                name: os.open(self.pack / name, flags)
                 for name in ("tokens.i8", "frames.bin", "scene.i8")
                 if name != "scene.i8" or self.scene_scale is not None
             }
