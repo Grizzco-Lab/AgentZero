@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import torch
 
-from agentzero.state import signals, targets
+from agentzero.state import probe, signals, targets
 from agentzero.state.model import StateConfig, StateEncoder, state_loss
 
 
@@ -207,3 +207,17 @@ def test_store_build_on_synthetic_frames(tmp_path, monkeypatch):
     store.ink_pass(out)
     ink = np.load(out / "ink.npz")["ink"]
     assert ink.shape == (40, 18, 32, 2) and ink[0, 14, 10, 1] > 150
+
+
+def test_probe_starts_and_stops():
+    pressed = np.zeros(200, bool)
+    pressed[100:130] = True  # one hold of a second
+    t = np.array([50, 90, 99, 110, 114, 125, 140])
+    starts = probe.starts(pressed, t)
+    assert starts[0] == 0 and starts[1] == 1 and starts[2] == 1
+    assert (
+        np.isnan(starts[3]) and np.isnan(starts[4]) and np.isnan(starts[6])
+    )  # held within the second before
+    stops = probe.stops(pressed, t)
+    assert np.isnan(stops[0]) and np.isnan(stops[3])  # not held long enough
+    assert stops[5] == 1 and stops[4] == 0  # at 114 the hold goes on past 0.5 s, at 125 it ends

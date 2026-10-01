@@ -83,9 +83,11 @@ button's box over 48 of the player's deliveries in 2026-09-30_19-04-57
 (the frames 4 before each throw where the prompt showed). ``values`` are
 its rows of uint8, ``box`` its :data:`PROMPT_BOX`."""
 
-PROMPT_ON = 0.6
-"""Correlation with the template from which the prompt counts as shown
-(random frames of a session reach 0.3 at the 90th percentile)."""
+PROMPT_ON = 0.7
+"""Correlation with the template from which the prompt counts as shown:
+above it 83% of the player's frames carry the own egg badge too (the base
+rate is 23%), between 0.6 and 0.7 only 34%; random frames of a session
+reach 0.3 at the 90th percentile."""
 
 ENEMY_HUE = (140.0, 200.0)
 """Salmonid ink's hue range in degrees."""
