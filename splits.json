@@ -198,10 +198,10 @@
       "stop": 11896
     },
     {
-      "session": "2026-09-30_19-04-57",
+      "session": "2026-09-30_19-12-57",
       "segment": "video-01.mkv",
       "start": 0,
-      "stop": 13333
+      "stop": 12126
     },
     {
       "session": "2026-09-30_19-20-31",
@@ -210,10 +210,10 @@
       "stop": 11973
     },
     {
-      "session": "2026-09-30_19-31-10",
+      "session": "2026-09-30_19-28-00",
       "segment": "video-01.mkv",
       "start": 0,
-      "stop": 15372
+      "stop": 4369
     },
     {
       "session": "2026-09-30_19-48-06",
@@ -254,16 +254,16 @@
       "stop": 13426
     },
     {
-      "session": "2026-09-30_19-12-57",
+      "session": "2026-09-30_19-04-57",
       "segment": "video-01.mkv",
       "start": 0,
-      "stop": 12126
+      "stop": 13333
     },
     {
-      "session": "2026-09-30_19-28-00",
+      "session": "2026-09-30_19-31-10",
       "segment": "video-01.mkv",
       "start": 0,
-      "stop": 4369
+      "stop": 15372
     },
     {
       "session": "2026-09-30_19-40-39",
@@ -280,7 +280,8 @@
   ],
   "test": [],
   "notes": {
-    "2026-09-30": "today's 12 Marooner's Bay jobs split by session, alternating in time (the user's choice): held out 18-35-48, 18-57-15, 19-12-57, 19-28-00, 19-40-39, 19-55-42; trained 18-43-18, 18-50-33, 19-04-57, 19-20-31, 19-31-10, 19-48-06",
-    "capture": "2026-09-30_18-43-18 and 18-50-33 were captured at 39 fps (host load, before the recording guard): about 1 frame in 22 during play repeats the one before (runs/scores/session-check.json); trained on, not held out"
+    "2026-09-30": "today's 12 Marooner's Bay jobs split by session, alternating in time (the user's choice), then swaps for the delays: 19-28-00 (none measured) for 19-31-10, 19-12-57 (aiming fit alone, 156 ms; the press events wide) for 19-04-57 (both methods): held out 18-35-48, 18-57-15, 19-04-57, 19-31-10, 19-40-39, 19-55-42; trained 18-43-18, 18-50-33, 19-12-57, 19-20-31, 19-28-00, 19-48-06",
+    "capture": "2026-09-30_18-43-18 and 18-50-33 were captured at 39 fps (host load, before the recording guard): about 1 frame in 22 during play repeats the one before (runs/scores/session-check.json); trained on, not held out",
+    "delays": "on 30 September the aiming fit is weak (R2 0.02-0.06) and runs 26-93 ms above the press events wherever both are usable (median about 40 ms); 19-12-57, 19-20-31 and 19-48-06 rest on the aiming fit alone, so their delays are uncertain by about that much; all three are trained on"
   }
 }
