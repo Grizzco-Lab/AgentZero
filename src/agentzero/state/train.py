@@ -124,9 +124,11 @@ class StoreWindows(Dataset):
         groups: int = 0,
         weapons: dict | None = None,
         audio_from: tuple[str, ...] = ("session", "job"),
+        hit_group: int | None = None,
     ):
         self.store = store
         self.audio_from = audio_from
+        self.hit_group = hit_group
         self.objects = objects
         self.ink = ink
         self.audio = audio
@@ -171,6 +173,8 @@ class StoreWindows(Dataset):
             classes = None
             if self.classes is not None:
                 classes = read_classes(self.classes / name, self.groups)
+                if self.hit_group is not None:
+                    targets["hit_2s"] = hit_soon(classes, self.hit_group, len(t_s))
             sound = None
             if self.audio and self.kinds[k] in self.audio_from:
                 mel = open_mel(entry)
@@ -242,6 +246,29 @@ class StoreWindows(Dataset):
                 for key, value in targets.items()
             },
         }
+
+
+HIT_NEXT = 25
+"""Store frames (2.5 s) within which the pass's next frame must come for
+:func:`hit_soon` to read it."""
+
+
+def hit_soon(classes: dict | None, group: int, frames: int) -> np.ndarray:
+    """float32 ``[frames]``: on the pass frames, 1 where the damage
+    indicator's group (the screen edges' Salmonid ink when the player is
+    hit, which the player named in round 3) is not on screen and is on the
+    pass's next frame, at most :data:`HIT_NEXT` store frames later (2 s in
+    the player's sessions), 0 where it is on neither; NaN elsewhere and
+    where it is on now."""
+    out = np.full(frames, np.nan, np.float32)
+    if classes is None:
+        return out
+    at, present = classes["frames"], classes["present"][:, group] > 0.5
+    for i in range(len(at) - 1):
+        if at[i + 1] - at[i] > HIT_NEXT or at[i] >= frames or present[i]:
+            continue
+        out[at[i]] = float(present[i + 1])
+    return out
 
 
 def open_ink(entry: Path) -> np.ndarray:
@@ -555,6 +582,11 @@ def main() -> None:
         help="rate of windows whose weapon input is hidden",
     )
     parser.add_argument(
+        "--hit-cluster",
+        type=int,
+        help="round 3's cluster of the damage indicator: the hit_2s target from its group",
+    )
+    parser.add_argument(
         "--distill",
         type=float,
         default=0.0,
@@ -583,7 +615,17 @@ def main() -> None:
     if args.classes and not groups:
         raise SystemExit(f"no groups in {args.classes}/groups.json")
     weapons = json.loads(args.weapons.read_text()) if args.weapons else None
+    hit_group = None
+    if args.hit_cluster is not None and args.classes:
+        for g, group in enumerate(read_groups(args.classes)):
+            if args.hit_cluster in group.get("clusters", []):
+                hit_group = g
+        if hit_group is None:
+            raise SystemExit(
+                f"no group of {args.classes} holds cluster {args.hit_cluster}"
+            )
     extra = {
+        "hit_group": hit_group,
         "audio": args.audio,
         "classes": args.classes,
         "groups": groups,

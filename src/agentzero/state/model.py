@@ -103,6 +103,7 @@ BINARY_HEADS = (
     "delivery_5s",
     "death_3s",
     "crew_down_3s",
+    "hit_2s",
 )
 REGRESSION_HEADS = ("timer", "eggs", "ink_level")
 CLASS_HEADS = {"alive": 5, "wave": 6}
@@ -122,6 +123,7 @@ LOSS_WEIGHTS = {
     "delivery_5s": 1.0,
     "death_3s": 1.0,
     "crew_down_3s": 1.0,
+    "hit_2s": 1.0,
     "class_map": 1.0,
     "present": 1.0,
     "nearest": 1.0,

@@ -544,3 +544,17 @@ def test_npy_pass_and_memory_mapped_ink(tmp_path):
     mel, start = train.open_mel(tmp_path)
     assert isinstance(mel, np.memmap) and mel.shape == (50, 2, 64) and start == 0.5
     assert store.npy_pass(tmp_path) == []
+
+
+def test_hit_soon_from_the_damage_group():
+    from agentzero.state import train
+
+    classes = {
+        "frames": np.array([0, 20, 40, 60, 100]),
+        "present": np.array([[0.0, 0], [0, 1], [0, 1], [0, 0], [0, 1]], np.float32),
+    }
+    out = train.hit_soon(classes, 1, 120)
+    assert out[0] == 1  # not on now, on 2 s later
+    assert np.isnan(out[20]) and np.isnan(out[40])  # on now
+    assert np.isnan(out[60])  # the next pass frame is 4 s away
+    assert np.isnan(out[1]) and np.isnan(train.hit_soon(None, 1, 5)).all()
