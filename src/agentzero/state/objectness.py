@@ -4,10 +4,12 @@ Every :data:`EVERY`-th store frame (2 Hz) goes through SAM 2.1 tiny
 (:data:`MODEL`, the tracker's checkpoint) prompted with a grid of
 :data:`GRID` points (:func:`grid_points`); of each prompt's three masks
 the one SAM 2 scores highest is kept when its score reaches
-:data:`MIN_IOU` and its area lies between :data:`MIN_AREA` and
-:data:`MAX_AREA` of the frame (things, not the ground, the sky or a
-wall), and the map (:func:`cover`) is the share of each 14 x 14 patch
-covered by the kept masks' union, uint8 0..255 (``objects.npz`` under
+:data:`MIN_IOU`, its area lies between :data:`MIN_AREA` and
+:data:`MAX_AREA` of the frame and it touches no edge of the frame
+(things, not the ground, the sky or a wall: with the looser rule of
+12% and 0.75 and edge masks kept, a third of the frame counted), and
+the map (:func:`cover`) is the share of each 14 x 14 patch covered by
+the kept masks' union, uint8 0..255 (``objects.npz`` under
 ``<out>/<entry name>/``, :data:`OBJECTS` by default, beside the store so
 that a run on the win11 VM brings them back: ``objects`` ``[ceil(K /
 EVERY), 18, 32]``, ``every``). The model
@@ -44,11 +46,11 @@ EVERY = 5
 GRID = (6, 11)
 """Rows and columns of the point prompts."""
 
-MIN_IOU = 0.75
+MIN_IOU = 0.85
 """SAM 2's own score a mask must reach."""
 
 MIN_AREA = 0.001
-MAX_AREA = 0.12
+MAX_AREA = 0.06
 """A mask's area as a share of the frame: smaller is noise, larger is
 the ground or a wall."""
 
@@ -81,7 +83,8 @@ def keep(masks: np.ndarray, scores: np.ndarray) -> np.ndarray:
     for p in range(prompts):
         mask = masks[p, best[p]]
         area = mask.mean()
-        if scores[p, best[p]] >= MIN_IOU and MIN_AREA <= area <= MAX_AREA:
+        edge = mask[0].any() or mask[-1].any() or mask[:, 0].any() or mask[:, -1].any()
+        if scores[p, best[p]] >= MIN_IOU and MIN_AREA <= area <= MAX_AREA and not edge:
             union |= mask
     return union
 
@@ -151,9 +154,15 @@ def objectness_pass(model: Objectness, entry: Path, out: Path) -> int:
     return len(index)
 
 
+HUD_PATCHES = ((slice(0, 5), slice(0, 10)), (slice(0, 4), slice(26, 32)))
+"""Patches (rows, columns) under the HUD's corners, the crew's panel and
+the special gauge, whose masks are the HUD's: NaN in the loaded maps."""
+
+
 def load_objects(folder: Path, frames: int) -> np.ndarray | None:
     """float32 ``[frames, rows, cols]`` shares in 0..1 with NaN on frames
-    without a map, None without ``objects.npz`` in ``folder``."""
+    without a map and under :data:`HUD_PATCHES`, None without
+    ``objects.npz`` in ``folder``."""
     path = folder / "objects.npz"
     if not path.is_file():
         return None
@@ -163,6 +172,8 @@ def load_objects(folder: Path, frames: int) -> np.ndarray | None:
     index = np.arange(0, frames, every)
     have = min(len(index), len(maps))
     out[index[:have]] = maps[:have] / 255
+    for rows, cols in HUD_PATCHES:
+        out[:, rows, cols] = np.nan
     return out
 
 

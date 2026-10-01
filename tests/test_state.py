@@ -229,13 +229,17 @@ def test_objectness_keep_cover_and_load(tmp_path):
     from agentzero.state import objectness
 
     h, w = signals.FRAME
-    masks = np.zeros((3, 3, h, w), bool)
+    masks = np.zeros((4, 3, h, w), bool)
     masks[0, 1, 20:60, 30:90] = True  # a thing, scored best of its prompt's three
     masks[1, 0] = True  # the ground: too large
-    masks[2, 2, 0:3, 0:3] = True  # noise: too small
-    scores = np.array([[0.1, 0.9, 0.2], [0.95, 0.1, 0.1], [0.1, 0.1, 0.9]])
+    masks[2, 2, 0:3, 0:3] = True  # noise: too small, and on the edge
+    masks[3, 0, 0:40, 100:160] = True  # cut by the frame's edge
+    scores = np.array(
+        [[0.1, 0.9, 0.2], [0.95, 0.1, 0.1], [0.1, 0.1, 0.9], [0.95, 0.1, 0.1]]
+    )
     union = objectness.keep(masks, scores)
     assert union[30, 50] and not union[200, 300] and not union[1, 1]
+    assert not union[20, 130]
     cover = objectness.cover(union)
     assert cover.shape == signals.GRID and cover[2, 3] > 200 and cover[10, 10] == 0
     np.savez(
@@ -243,11 +247,8 @@ def test_objectness_keep_cover_and_load(tmp_path):
     )
     maps = objectness.load_objects(tmp_path, 12)
     assert maps.shape == (12, *signals.GRID)
-    assert (
-        np.isnan(maps[1]).all()
-        and not np.isnan(maps[0]).any()
-        and not np.isnan(maps[5]).any()
-    )
+    assert np.isnan(maps[1]).all() and not np.isnan(maps[0, 10:]).any()
+    assert not np.isnan(maps[5, 10:]).any() and np.isnan(maps[0, 0, 0])  # the HUD
     assert np.isnan(maps[10]).all()  # only two maps were saved
     assert objectness.load_objects(tmp_path / "none", 12) is None
     assert len(objectness.grid_points()) == objectness.GRID[0] * objectness.GRID[1]
