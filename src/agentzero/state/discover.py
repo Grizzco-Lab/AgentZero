@@ -485,6 +485,8 @@ def write_pass(
     device: torch.device,
     sessions_only: bool = False,
     limit: int = 0,
+    job_every: int = JOB_EVERY,
+    max_minutes: float = 0.0,
 ) -> None:
     """Every entry's masks, the player's sessions first, as
     ``<out>/<entry name>/masks.npz``: each mask's store ``frame``,
@@ -492,7 +494,9 @@ def write_pass(
     (``cluster``, ``similarity``, :func:`assign`'s rule), its embedding in
     the clusters' PCA space (``pca`` float16, so that names or a new
     clustering need no GPU) and its ``thumb``; ``frames`` lists the
-    frames looked at (a frame without masks has none)."""
+    frames looked at (a frame without masks has none). Stops before an
+    entry once ``max_minutes`` have passed (0: never), so that a run fits
+    in a slot of the queue; a later run goes on where it stopped."""
     clusters = np.load(clusters_path)
     mean = torch.from_numpy(clusters["mean"]).to(device)
     axes = torch.from_numpy(clusters["axes"]).to(device)
@@ -503,13 +507,17 @@ def write_pass(
     if sessions_only:
         names = [n for n in names if n.startswith("sessions/")]
     done = 0
+    begun = time.time()
     for name in names:
         target = out / name / "masks.npz"
         if target.is_file() or not (store / name / "frames.mp4").is_file():
             continue
+        if max_minutes and time.time() - begun > max_minutes * 60:
+            print(f"stopping: {max_minutes:.0f} min passed", flush=True)
+            break
         started = time.time()
         meta = json.loads((store / name / "meta.json").read_text())
-        every = SESSION_EVERY if meta.get("kind") == "session" else JOB_EVERY
+        every = SESSION_EVERY if meta.get("kind") == "session" else job_every
         index = np.arange(0, meta["frames"], every)
         decoder = VideoDecoder(
             str(store / name / "frames.mp4"), dimension_order="NHWC", seek_mode="exact"
@@ -837,6 +845,19 @@ document.querySelector("#save").addEventListener("click", () => {
 """
 
 
+def chain_order(centres: np.ndarray, sizes: np.ndarray) -> list[int]:
+    """The clusters in an order that keeps alike ones together: from the
+    largest, each next the one most like the last that is left."""
+    sim = centres @ centres.T
+    order = [int(np.argmax(sizes))]
+    left = set(range(len(centres))) - set(order)
+    while left:
+        last = order[-1]
+        order.append(max(left, key=lambda c: sim[last, c]))
+        left.discard(order[-1])
+    return order
+
+
 def sheet(out: Path, store: Path, examples: int = 24, contexts: int = 3) -> Path:
     """Step 3 (see the module)."""
     data = np.load(out / "masks.npz")
@@ -868,7 +889,7 @@ def sheet(out: Path, store: Path, examples: int = 24, contexts: int = 3) -> Path
             pictures[(name, kk)] = picture
     sizes = np.bincount(label, minlength=k)
     cards = []
-    for c in np.argsort(-sizes):
+    for c in chain_order(clusters["centres"], sizes):
         members = np.flatnonzero(label == c)
         picked, ctx = chosen[int(c)]
         crops, frames_html = [], []
@@ -906,7 +927,7 @@ def sheet(out: Path, store: Path, examples: int = 24, contexts: int = 3) -> Path
 <title>Name the objects</title><style>{SHEET_STYLE}</style></head>
 <body data-run="{html.escape(run)}">
 <header><h1>Name the objects</h1>
-<span class="note">{len(data["frame"])} things SAM 2 found on {len(frames)} frames, grouped into {k} clusters by DINOv2 (largest first). Type a name for each cluster you recognise (the same name merges clusters, "junk" drops one), tick "mixed" when it holds several kinds, then save. Hover a picture for its source.</span>
+<span class="note">{len(data["frame"])} things SAM 2 found on {len(frames)} frames, grouped into {k} clusters by DINOv2 (alike clusters next to each other). Type a name for each cluster you recognise (the same name merges clusters, "junk" drops one), tick "mixed" when it holds several kinds, then save. Hover a picture for its source.</span>
 <button class="primary" id="save">Save names.json</button></header>
 <datalist id="names">{options}</datalist>
 <main>{"".join(cards)}</main>
@@ -937,6 +958,18 @@ def main() -> None:
     )
     parser.add_argument("--masks-out", type=Path, default=MASKS)
     parser.add_argument("--sessions-only", action="store_true")
+    parser.add_argument(
+        "--job-every",
+        type=int,
+        default=JOB_EVERY,
+        help="store frames between a job's pass frames",
+    )
+    parser.add_argument(
+        "--max-minutes",
+        type=float,
+        default=0,
+        help="stop before an entry after this long",
+    )
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--cpu", action="store_true")
     args = parser.parse_args()
@@ -957,6 +990,8 @@ def main() -> None:
             device,
             args.sessions_only,
             args.limit,
+            args.job_every,
+            args.max_minutes,
         )
 
 

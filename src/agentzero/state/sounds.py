@@ -48,7 +48,7 @@ from agentzero.data.controller import BUTTON_NAMES
 from agentzero.data.session import load_session
 from agentzero.state import targets as T
 from agentzero.state.audio import HOPS_PER_S
-from agentzero.state.discover import kmeans, pca, pick_examples, project
+from agentzero.state.discover import chain_order, kmeans, pca, pick_examples, project
 from agentzero.state.store import FPS, STORE, entries, entry_name
 
 OUT = STORE.parent / "state" / "sounds"
@@ -417,7 +417,7 @@ def write_sheet(out: Path, store: Path, kinds, lift, count, examples: int = 6) -
     k = int(label.max()) + 1
     sizes = np.bincount(label, minlength=k)
     cards = []
-    for c in np.argsort(-sizes):
+    for c in chain_order(data["centres"], sizes):
         members = np.flatnonzero(label == c)
         picked = pick_examples(members, sim, data["entry"], examples)
         clips = []
@@ -479,7 +479,7 @@ def write_sheet(out: Path, store: Path, kinds, lift, count, examples: int = 6) -
 <title>Name the sounds</title><style>{SHEET_STYLE}</style></head>
 <body data-run="{html.escape(out.name)}-sounds">
 <header><h1>Name the sounds</h1>
-<span class="note">{len(label)} sound onsets in your sessions, grouped into {k} kinds by their spectrum (most frequent first). Each clip starts 0.5 s before the onset. The table says which events come with the sound and when, as the event's rate over its rate at any onset (red: the sound comes first, a warning). Name what you recognise, tick "mixed" when a group holds several sounds, then save.</span>
+<span class="note">{len(label)} sound onsets in your sessions, grouped into {k} kinds by their spectrum (alike kinds next to each other). Each clip starts 0.5 s before the onset. The table says which events come with the sound and when, as the event's rate over its rate at any onset (red: the sound comes first, a warning). Name what you recognise, tick "mixed" when a group holds several sounds, then save.</span>
 <button class="primary" id="save">Save names.json</button></header>
 <main>{warned}{"".join(cards)}</main>
 <script>{SHEET_SCRIPT}</script></body></html>
