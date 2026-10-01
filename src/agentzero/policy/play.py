@@ -64,6 +64,14 @@ for none), so a model torn between directions does not jitter between
 them. The action is the one to
 apply ``lead`` frames after the frame (see :mod:`agentzero.policy.actions`).
 
+An **event policy** (:mod:`agentzero.policy.events`) runs through its own
+stream (:class:`~agentzero.policy.events.EventLive`: the state encoder on
+every third frame, the object slots, its own last actions fed back), and
+its ZR and left stick come from its hazards and direction head through the
+same held-state draws (:class:`~agentzero.policy.events.EventDecoder`, at
+``--stick-temperature``); its other buttons, camera and the rest are
+decoded as above.
+
 **Output.** A summary line per second (``--print`` prints every action),
 ``--record FILE`` writes the actions as a ``.jsonl`` with ``t_ms`` that
 the studio's Replay panel plays, and ``--timings FILE`` one JSON line per
@@ -169,6 +177,7 @@ from agentzero.policy.actions import (
     replay_action,
     replay_line,
 )
+from agentzero.policy.events import ZR, EventDecoder, EventPolicy
 from agentzero.policy.future import load_any_policy, stream_for
 from agentzero.policy.model import (
     ChunkEnsemble,
@@ -778,6 +787,9 @@ def run(
     pushes = None
     if stick_mode == "sample":
         pushes = StickSampler(temperature=stick_temperature, rng=rng)
+    held = None
+    if isinstance(model, EventPolicy):  # ZR and the movement from its hazards
+        held = EventDecoder(1, model.hazard_scales, stick_temperature, rng=rng)
     stream = stream_for(model) if stream is None else stream
     chunk = getattr(model.config, "chunk", 1)
     ensemble = ChunkEnsemble(chunk) if chunk > 1 else None
@@ -794,7 +806,10 @@ def run(
         frame = place(frame) if place else frame.to(device, non_blocking=True)
         placed = time.monotonic()
         with torch.autocast(device.type, torch.bfloat16):
-            outputs = stream.step(frame)
+            if held is None:
+                outputs = stream.step(frame)
+            else:  # the own actions it decoded last
+                outputs = stream.step(frame, held.features()[0])
         if ensemble is not None:  # a chunking policy: temporal ensembling
             chunked = chunk_probabilities(outputs, model.config.turn)
             probs = ensemble({k: v[0, 0] for k, v in chunked.items()})
@@ -807,10 +822,17 @@ def run(
             decoded["buttons"] = buttons.step(probs["buttons"], gap)
         else:
             decoded["buttons"] = buttons.step(probs["buttons"])
-        if pushes is not None:
+        if held is not None:
+            hazards = torch.sigmoid(outputs["hazards"][0].float()).cpu().numpy()
+            direction = torch.softmax(outputs["direction"][0].float(), -1)
+            zr, stick = held.step(hazards, direction.cpu().numpy(), gap)
+            decoded["buttons"][ZR] = zr[0]
+            decoded["sticks"][:2] = stick[0]  # smoothed by the decoder
+        elif pushes is not None:
             decoded["sticks"][:2] = pushes.step(joint_stick(probs), gap)
         last_index = index
-        decoded["sticks"] = smoother.step(decoded["sticks"])
+        if held is None:
+            decoded["sticks"] = smoother.step(decoded["sticks"])
         gyro, sticks = decoded["gyro"], decoded["sticks"]
         if as_gyro:
             gyro, sticks = camera_as_gyro(decoded["turn"], sticks, coef, bias)

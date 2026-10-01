@@ -1,0 +1,786 @@
+"""The event policy: shooting and moving as held states that start and stop.
+
+The policies before this one predict each frame's action, which a
+persistent action makes easy: carrying on whatever the frames show scores
+well, so they continue a shot they see but never start one, and in a scene
+they do not know they keep still (live, the push mass averaged 0.29 where
+the player's held-out play gives 0.89). Here ZR and the left stick's
+movement are **held states** whose changes are the events to learn:
+
+- **The states** (:func:`zr_state`, :func:`move_state`). ZR held: the
+  player's own button, or for the corpus the IDM's probability through a
+  latch (pressed above :data:`ZR_LATCH`'s first value, let go below its
+  second): the IDM's raw threshold flickers (43% of its labelled presses
+  last 1 or 2 frames, 16% of the player's own). Moving: the left stick
+  :data:`MOVE_FROM` raw or more from its rest, rests of at most
+  :data:`MOVE_MERGE` frames (a stick swung through the middle) merged into
+  the push around them and pushes of at most :data:`MOVE_DROP` frames
+  dropped; on Azu's labels that takes 65 starts a minute (56% of the rests
+  1 or 2 frames long) to 19, the player's own play 20 to 14.
+- **The hazards** (:data:`HAZARDS`): for the target frame ``u`` (``lead``
+  frames after the newest frame seen), given each state at ``u - 1``, the
+  probability that it changes at ``u``: ``zr_on`` (ZR released at ``u -
+  1``, pressed at ``u``), ``zr_off``, ``move_on`` and ``move_off``, each a
+  binary cross-entropy over the frames of its own state only, so carrying
+  on a state earns nothing. The state at ``u - 1`` is the agent's own
+  (live, what it sent), an input (:func:`action_features`: both states,
+  the stick's direction and length, and how long each state has lasted).
+- **The direction** (``direction``): over the joint stick's
+  :data:`PUSH_CLASSES` (16 directions, partial or full,
+  :func:`~agentzero.idm.actions.stick_class`), trained on the pushed
+  frames, a push's first frames weighted up (:data:`START_WEIGHT`).
+
+Everything else is the policy's as before (:mod:`agentzero.policy.model`):
+the IDM's frozen tokens at 30 fps through a causal rotary transformer of
+``context`` frames, the other buttons' heads and the camera's (gyro, right
+stick, turn), trained as before (the ZR and left stick axes' per-frame
+losses left out). Each token gets, through linear maps that start at zero:
+the state encoder's 10 Hz state (:mod:`agentzero.policy.objects`, each
+frame the newest at or before it), the **object slots** (each slot's group
+embedded beside its numbers through a shared MLP, pooled by mean and max:
+which things are where, :func:`~agentzero.policy.objects.frame_slots`) and
+each group's share of the screen, and the own actions above.
+
+**Decoding** goes through the play loop's held-state draws unchanged
+(:class:`EventDecoder`): a state's hazard is given to
+:class:`~agentzero.policy.actions.ButtonSampler` (ZR) or
+:class:`~agentzero.policy.actions.StickSampler` (movement) as a
+probability that depends on the state, the hazard of starting while
+released and one less the hazard of stopping while held, at threshold 0.5
+with odds 1, so the draws' odds are the hazards' own (times a scale per
+hazard, :data:`HAZARD_SCALES`, fitted to the validation rates): the
+minimum holds, the skipped frames and the stick's direction kept while the
+policy backs it all work as before, the direction drawn from the direction
+head.
+"""
+
+import math
+from collections import deque
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+from agentzero.data.controller import BUTTON_NAMES
+from agentzero.idm.actions import (
+    STICK,
+    STICK_CLASSES,
+    STICK_REST_BINS,
+    TRAINED_GYRO,
+    stick_class,
+    stick_class_grid,
+    stick_rest,
+)
+from agentzero.idm.model import COMPONENT_WEIGHT, LOSS_WEIGHTS, TURN_NORM, implied_turn
+from agentzero.policy.actions import (
+    SAMPLE_MIN_HOLD,
+    STICK_MIN_HOLD,
+    ButtonSampler,
+    StickSampler,
+    StickSmoother,
+)
+from agentzero.policy.model import HISTORY, KeyValues, Policy, PolicyConfig
+from agentzero.policy.objects import SLOT_FEATURES
+
+ZR = BUTTON_NAMES.index("zr")
+
+ZR_LATCH = (0.7, 0.3)
+"""The IDM's ZR probability above which a released ZR is pressed and below
+which a held one is let go (its threshold, 0.7, tuned on the player's
+frames, pressing; 0.3 letting go): Azu's labelled presses then last 1 or 2
+frames 5% of the time instead of 43%, 17 starts a minute instead of 41."""
+
+MOVE_FROM = 300.0
+"""Raw distance of the left stick from its rest (:func:`stick_rest`) from
+which it is pushed: the IDM's labels are either at rest or 900 and more
+from it, the player's 13% of the frames under 200 (the stick resting off
+centre) and 74% at 1300 and more."""
+
+MOVE_MERGE = 3
+"""Rests of at most this many frames between two pushes are part of the
+push (the stick swung through its middle)."""
+
+MOVE_DROP = 2
+"""Pushes of at most this many frames are rests."""
+
+DURATION_CAP = 300
+"""Frames (10 s) past which how long a state has lasted is not told
+apart."""
+
+HAZARDS = ("zr_on", "zr_off", "move_on", "move_off")
+"""The hazard heads' logits, in order (see the module docs)."""
+
+PUSH_CLASSES = STICK_CLASSES - 1
+"""The direction head's classes: a joint stick class less rest (16
+directions, partial then full)."""
+
+START_FRAMES = 6
+"""A push's first frames, whose direction weighs :data:`START_WEIGHT`."""
+
+START_WEIGHT = 3.0
+
+ACTION_FEATURES = (
+    "zr",
+    "move",
+    "direction_x",
+    "direction_y",
+    "length",
+    "zr_time",
+    "move_time",
+)
+"""The own actions an event policy reads at a position (those of the frame
+before its target): ZR held, moving, the stick's unit direction and its
+length in units of :data:`~agentzero.idm.actions.STICK_RANGE` (0 at rest),
+and how long ZR's and the movement's state have lasted (``log1p(frames) /
+log1p(DURATION_CAP)``)."""
+
+HAZARD_WEIGHT = 4.0
+"""Weight of the hazards' loss (each hazard's binary cross-entropy over the
+cross-entropy of its training rate, averaged over the four)."""
+
+DIRECTION_WEIGHT = 0.5
+"""Weight of the direction's cross-entropy."""
+
+SLOT_WIDTH = 64
+"""Width of a slot's embedding and of the MLP that reads it."""
+
+
+# ------------------------------------------------------------------ states
+
+
+def runs_of(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Starts and stops (exclusive) of the True runs of bool ``[F]``."""
+    edges = np.diff(np.r_[0, x.astype(np.int8), 0])
+    return np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)
+
+
+def latch(p: np.ndarray, on: float, off: float) -> np.ndarray:
+    """bool ``[F]``: held from a frame whose ``p`` passes ``on`` until one
+    under ``off`` (a hysteresis; released at first)."""
+    decided = (p > on) | (p < off)
+    last = np.where(decided, np.arange(len(p)), -1)
+    np.maximum.accumulate(last, out=last)
+    return np.where(last >= 0, p[np.maximum(last, 0)] > on, False)
+
+
+def merge_gaps(x: np.ndarray, gap: int) -> np.ndarray:
+    """bool ``[F]`` with the False runs of at most ``gap`` frames between
+    two True runs filled."""
+    out = x.copy()
+    starts, stops = runs_of(x)
+    for a, b in zip(stops[:-1], starts[1:]):
+        if b - a <= gap:
+            out[a:b] = True
+    return out
+
+
+def drop_short(x: np.ndarray, length: int) -> np.ndarray:
+    """bool ``[F]`` without its True runs of at most ``length`` frames."""
+    out = x.copy()
+    for a, b in zip(*runs_of(x)):
+        if b - a <= length:
+            out[a:b] = False
+    return out
+
+
+def zr_state(buttons: np.ndarray) -> np.ndarray:
+    """bool ``[F]``: ZR held, from the buttons ``[F, 22]``: bool as they
+    are (the player's), float the IDM's probabilities through
+    :data:`ZR_LATCH`."""
+    zr = buttons[:, ZR]
+    if zr.dtype == bool:
+        return zr.copy()
+    return latch(zr.astype(np.float32), *ZR_LATCH)
+
+
+def stick_offset(sticks: np.ndarray) -> np.ndarray:
+    """float ``[F, 2]``: the left stick from its rest, raw."""
+    return sticks[:, :2].astype(np.float64) - stick_rest()
+
+
+def move_state(sticks: np.ndarray) -> np.ndarray:
+    """bool ``[F]``: moving, from raw sticks ``[F, >= 2]`` (see the module
+    docs)."""
+    pushed = np.hypot(*stick_offset(sticks).T) >= MOVE_FROM
+    return drop_short(merge_gaps(pushed, MOVE_MERGE), MOVE_DROP)
+
+
+def since_change(state: np.ndarray) -> np.ndarray:
+    """int ``[F]``: frames each frame's state has lasted, itself included
+    (1 where it changed; the first frame's from 1)."""
+    n = len(state)
+    change = np.r_[True, state[1:] != state[:-1]]
+    first = np.where(change, np.arange(n), 0)
+    np.maximum.accumulate(first, out=first)
+    return np.arange(n) - first + 1
+
+
+def duration_feature(frames) -> np.ndarray:
+    """How long a state has lasted as an input: ``log1p(frames)`` over
+    ``log1p(DURATION_CAP)``, capped at 1."""
+    return np.minimum(np.log1p(frames) / math.log1p(DURATION_CAP), 1.0)
+
+
+def action_features(zr: np.ndarray, move: np.ndarray, sticks: np.ndarray) -> np.ndarray:
+    """float32 ``[F, len(ACTION_FEATURES)]``: each frame's own actions as an
+    event policy reads them (:data:`ACTION_FEATURES`); the stick's
+    direction and length only while moving."""
+    offset = stick_offset(sticks)
+    length = np.hypot(*offset.T)
+    unit = offset / np.maximum(length, 1e-6)[:, None]
+    moving = move & (length > 0)
+    return np.stack(
+        [
+            zr,
+            move,
+            np.where(moving, unit[:, 0], 0),
+            np.where(moving, unit[:, 1], 0),
+            np.where(moving, length / STICK.scale, 0),
+            duration_feature(since_change(zr)),
+            duration_feature(since_change(move)),
+        ],
+        1,
+    ).astype(np.float32)
+
+
+def push_class(sticks: np.ndarray, move: np.ndarray) -> np.ndarray:
+    """int8 ``[F]``: each moving frame's direction class (a joint stick
+    class less one, :data:`PUSH_CLASSES`), -1 where it rests or its stick
+    reads rest (a gap :func:`move_state` merged)."""
+    joint = stick_class(sticks[:, :2].astype(np.float64))
+    return np.where(move & (joint > 0), joint - 1, -1).astype(np.int8)
+
+
+def push_starts(move: np.ndarray, frames: int = START_FRAMES) -> np.ndarray:
+    """bool ``[F]``: the first ``frames`` frames of each push."""
+    out = np.zeros(len(move), bool)
+    for a, b in zip(*runs_of(move)):
+        out[a : min(b, a + frames)] = True
+    return out
+
+
+@dataclass
+class EventTrack:
+    """A video's events beside its tokens (see
+    :func:`event_arrays`)."""
+
+    zr: np.ndarray
+    move: np.ndarray
+    actions: np.ndarray
+    push: np.ndarray
+    start: np.ndarray
+
+
+def event_arrays(buttons: np.ndarray, sticks: np.ndarray) -> EventTrack:
+    """A video's states, own-action features, direction classes and push
+    starts from its labels (``buttons`` ``[F, 22]`` bool or probabilities,
+    raw ``sticks`` ``[F, 4]``)."""
+    zr = zr_state(buttons)
+    move = move_state(sticks)
+    return EventTrack(
+        zr=zr,
+        move=move,
+        actions=action_features(zr, move, sticks),
+        push=push_class(sticks, move),
+        start=push_starts(move),
+    )
+
+
+# ------------------------------------------------------------------- model
+
+
+@dataclass
+class EventConfig(PolicyConfig):
+    """A :class:`~agentzero.policy.model.PolicyConfig` with the event
+    policy's inputs."""
+
+    state: int = 0
+    """Width of the state encoder's state (0: not read)."""
+    groups: int = 0
+    """Object groups (the slots' classes and the shares)."""
+    slots: int = 0
+    """Object slots a frame (0: no objects read)."""
+    actions: bool = True
+    """Whether the own actions are read (:data:`ACTION_FEATURES`)."""
+    group_names: list = field(default_factory=list)
+    """The groups' names (the feature cache's ``groups.json``)."""
+    group_table: list = field(default_factory=list)
+    """The encoder's classes as the groups (the cache's table, ``[classes +
+    1, groups + 1]``), which live play reads the encoder's class map with."""
+    encoder: str = ""
+    """The state encoder checkpoint the features came from."""
+
+
+def zero_linear(inputs: int, outputs: int) -> nn.Linear:
+    """A linear map that starts at zero."""
+    layer = nn.Linear(inputs, outputs)
+    nn.init.zeros_(layer.weight)
+    nn.init.zeros_(layer.bias)
+    return layer
+
+
+class EventPolicy(Policy):
+    """The event policy (see the module docs): a rotary
+    :class:`~agentzero.policy.model.Policy` with the encoder's state, the
+    object slots and the own actions in its tokens, and the hazard and
+    direction heads."""
+
+    def __init__(self, config: EventConfig, pretrained: bool = False):
+        if not config.rope:
+            raise ValueError(
+                "the event policy is rotary (live it keeps keys and values)"
+            )
+        super().__init__(config, pretrained)
+        c = config
+        d = c.d_model
+        width = c.hidden or d
+        self.state_proj = None
+        if c.state:
+            self.state_proj = nn.Sequential(
+                nn.LayerNorm(c.state), zero_linear(c.state, d)
+            )
+        self.slot_embed = self.slot_mlp = self.slot_out = self.share_proj = None
+        if c.slots:
+            self.slot_embed = nn.Embedding(c.groups + 1, SLOT_WIDTH)
+            self.slot_mlp = nn.Sequential(
+                nn.Linear(SLOT_WIDTH + len(SLOT_FEATURES), SLOT_WIDTH),
+                nn.GELU(),
+                nn.Linear(SLOT_WIDTH, SLOT_WIDTH),
+            )
+            self.slot_out = zero_linear(2 * SLOT_WIDTH, d)
+            self.share_proj = zero_linear(c.groups, d)
+        self.action_proj = zero_linear(len(ACTION_FEATURES), d) if c.actions else None
+        self.hazard_head = nn.Linear(width, len(HAZARDS))
+        self.direction_head = nn.Linear(width, PUSH_CLASSES)
+
+    def objects(self, slot_group: torch.Tensor, slot_box: torch.Tensor) -> torch.Tensor:
+        """``[..., d_model]`` from the slots (``slot_group`` long ``[...,
+        S]``, -1 empty; ``slot_box`` ``[..., S, 5]``)."""
+        present = (slot_group >= 0)[..., None]
+        embedded = self.slot_embed((slot_group + 1).clamp(min=0) * present[..., 0])
+        h = self.slot_mlp(torch.cat([embedded, slot_box.to(embedded.dtype)], -1))
+        h = h * present
+        mean = h.sum(-2) / present.sum(-2).clamp(min=1)
+        top = torch.where(present, h, torch.finfo(h.dtype).min).amax(-2)
+        top = torch.where(present.any(-2), top, torch.zeros_like(top))
+        return self.slot_out(torch.cat([mean, top], -1))
+
+    def fuse(self, tokens: torch.Tensor, inputs: dict) -> torch.Tensor:
+        """``[B, T, d_model]`` tokens with the inputs added (``state``,
+        ``slot_group``, ``slot_box``, ``shares`` and ``actions``, each
+        ``[B, T, ...]``, as the config reads them)."""
+        x = tokens.float()
+        if self.state_proj is not None:
+            x = x + self.state_proj(inputs["state"].float())
+        if self.slot_out is not None:
+            x = x + self.objects(
+                inputs["slot_group"].long(), inputs["slot_box"].float()
+            )
+            x = x + self.share_proj(inputs["shares"].float())
+        if self.action_proj is not None:
+            x = x + self.action_proj(inputs["actions"].float())
+        return x
+
+    def event_states(self, tokens: torch.Tensor, inputs: dict) -> torch.Tensor:
+        """The causal transformer over a window's fused tokens: ``[B, T,
+        hidden]``."""
+        x = self.token_dropout(self.fuse(tokens, inputs))
+        if self.in_proj is not None:
+            x = self.in_proj(x)
+        return self.transformer(x)
+
+    def read(self, x: torch.Tensor, heads: nn.ModuleDict | None = None) -> dict:
+        outputs = super().read(x, heads)
+        if heads is None:
+            outputs["hazards"] = self.hazard_head(x)
+            outputs["direction"] = self.direction_head(x)
+        return outputs
+
+    def forward_events(self, tokens: torch.Tensor, inputs: dict) -> dict:
+        """The heads' logits for a window (see :meth:`event_states`)."""
+        return self.read(self.event_states(tokens, inputs))
+
+
+def build_event_policy(config: EventConfig, idm: dict | None = None) -> EventPolicy:
+    """A new event policy; with an IDM checkpoint, its frame encoder and
+    cell motion (the parts that make the tokens, frozen) copied in."""
+    model = EventPolicy(config)
+    if idm is not None:
+        parts = ("encoder.", "flow.")
+        state = {k: v for k, v in idm["model"].items() if k.startswith(parts)}
+        model.load_state_dict(state, strict=False)
+    for part in (model.encoder, model.flow):
+        if part is not None:
+            part.requires_grad_(False)
+    return model
+
+
+def load_event_policy(path, device: str | torch.device = "cpu") -> EventPolicy:
+    """An event policy from its checkpoint, in eval mode."""
+    saved = torch.load(path, map_location="cpu", weights_only=False)
+    config = dict(saved["config"])
+    config["horizons"] = tuple(config.get("horizons", ()))
+    model = EventPolicy(EventConfig(**config))
+    model.load_state_dict(saved["model"])
+    model.hazard_scales = saved.get("hazard_scales", dict(HAZARD_SCALES))
+    return model.to(device).eval()
+
+
+def is_event_policy(saved: dict) -> bool:
+    """Whether a loaded checkpoint is an event policy's."""
+    return "slots" in saved.get("config", {})
+
+
+# -------------------------------------------------------------------- loss
+
+
+def entropy(rate: float) -> float:
+    """The binary cross-entropy of a constant guess at its own rate."""
+    rate = min(max(rate, 1e-6), 1 - 1e-6)
+    return -(rate * math.log(rate) + (1 - rate) * math.log(1 - rate))
+
+
+def hazard_targets(batch: dict) -> tuple[torch.Tensor, torch.Tensor]:
+    """float ``[B, T, 4]`` targets and weights of the hazards
+    (:data:`HAZARDS`) of a batch's target frames: ``zr`` and ``move``
+    ``[B, T + 1]`` hold each state at the frame before each target (index
+    0) and at the targets (1 on), ``count`` ``[B, T + 1]`` whether each
+    of those frames counts."""
+    targets, weights = [], []
+    count = batch["count"]
+    both = count[:, 1:] & count[:, :-1]
+    for name in ("zr", "move"):
+        state = batch[name]
+        before, now = state[:, :-1], state[:, 1:]
+        targets += [now, ~now]
+        weights += [both & ~before, both & before]
+    return torch.stack(targets, -1).float(), torch.stack(weights, -1).float()
+
+
+def event_loss(
+    outputs: dict,
+    target: dict,
+    batch: dict,
+    pos_weight: torch.Tensor | None,
+    hazard_entropy: torch.Tensor,
+    component_weight: float = COMPONENT_WEIGHT,
+) -> dict[str, torch.Tensor]:
+    """The event policy's loss (see the module docs).
+
+    Args:
+        outputs: :meth:`EventPolicy.read`'s logits.
+        target: :func:`~agentzero.idm.actions.targets` of the batch's
+            actions.
+        batch: ``mask`` bool ``[B, T]`` (the targets that count), the
+            states and ``count`` for :func:`hazard_targets`, ``push`` long
+            ``[B, T]`` (-1 none) and ``start`` bool ``[B, T]``.
+        pos_weight: the buttons' pressed frames' weights.
+        hazard_entropy: float ``[4]``, each hazard's cross-entropy at its
+            training rate.
+        component_weight: weight of the yaw and right stick x.
+
+    Returns:
+        ``total`` and each part.
+    """
+    mask = batch["mask"].float()
+    frames = mask.sum().clamp(min=1.0)
+    losses = {}
+    bce = F.binary_cross_entropy_with_logits(
+        outputs["buttons"].float(),
+        target["buttons"],
+        reduction="none",
+        pos_weight=pos_weight,
+    )
+    keep = torch.ones(bce.shape[-1], device=bce.device)
+    keep[ZR] = 0
+    losses["buttons"] = ((bce * keep).sum(-1) / keep.sum() * mask).sum() / frames
+    right = outputs["sticks"][..., 2:, :].float()
+    ce = F.cross_entropy(
+        right.flatten(0, -2), target["sticks"][..., 2:].flatten(), reduction="none"
+    ).view(target["sticks"][..., 2:].shape)
+    w = ce.new_tensor([component_weight, 1.0])
+    losses["sticks"] = ((ce * w).mean(-1) * mask).sum() / frames
+    gyro = outputs["gyro"][..., list(TRAINED_GYRO), :].float()
+    gyro_target = target["gyro"][..., list(TRAINED_GYRO)]
+    ce = F.cross_entropy(
+        gyro.flatten(0, -2), gyro_target.flatten(), reduction="none"
+    ).view(gyro_target.shape)
+    w = ce.new_tensor([component_weight if i == 2 else 1.0 for i in TRAINED_GYRO])
+    losses["gyro"] = ((ce * w).mean(-1) * mask).sum() / frames
+    known = mask * target["turn_known"][:, None].float()
+    count = known.sum().clamp(min=1.0)
+    ce = F.cross_entropy(
+        outputs["turn"].float().flatten(0, -2),
+        target["turn"].flatten(),
+        reduction="none",
+    ).view(target["turn"].shape)
+    losses["turn"] = (ce.mean(-1) * known).sum() / count
+    norm = target["turn_value"].new_tensor(TURN_NORM)
+    implied = implied_turn(outputs, target["turn_coef"])
+    gap = F.smooth_l1_loss(
+        implied / norm, target["turn_value"] / norm, reduction="none"
+    )
+    losses["consistency"] = (gap.mean(-1) * known).sum() / count
+    hazard, weight = hazard_targets(batch)
+    weight = weight * batch["mask"][..., None].float()
+    each = F.binary_cross_entropy_with_logits(
+        outputs["hazards"].float(), hazard, reduction="none"
+    )
+    per = (each * weight).sum((0, 1)) / weight.sum((0, 1)).clamp(min=1.0)
+    for k, name in enumerate(HAZARDS):
+        losses[name] = per[k]
+    losses["hazards"] = (per / hazard_entropy).mean()
+    push = batch["push"].long()
+    pushed = (push >= 0).float() * mask
+    pushed = pushed * (1 + (START_WEIGHT - 1) * batch["start"].float())
+    ce = F.cross_entropy(
+        outputs["direction"].float().flatten(0, -2),
+        push.clamp(min=0).flatten(),
+        reduction="none",
+    ).view(push.shape)
+    losses["direction"] = (ce * pushed).sum() / pushed.sum().clamp(min=1.0)
+    losses["total"] = (
+        sum(LOSS_WEIGHTS[k] * losses[k] for k in LOSS_WEIGHTS)
+        + HAZARD_WEIGHT * losses["hazards"]
+        + DIRECTION_WEIGHT * losses["direction"]
+    )
+    return losses
+
+
+# ---------------------------------------------------------------- decoding
+
+
+HAZARD_SCALES = {name: 1.0 for name in HAZARDS}
+"""Each hazard's odds multiplier in the draws, 1: as predicted; a
+checkpoint's own (``hazard_scales``, fitted on validation) replace them."""
+
+PUSH_GRID = stick_class_grid()[1:]
+"""float ``[PUSH_CLASSES, STICK_BINS, STICK_BINS]``: the pair of bins each
+direction class decodes into."""
+
+
+def state_probability(on: np.ndarray, off: np.ndarray, held: np.ndarray) -> np.ndarray:
+    """The probability a held-state draw at threshold 0.5 and odds 1 turns
+    into the given hazards: ``on`` while released, ``1 - off`` while held."""
+    return np.where(held, 1 - off, on)
+
+
+class EventDecoder:
+    """An event policy's actions frame by frame, for ``streams`` parallel
+    streams (seeds or videos), as live play decodes them: ZR and the
+    movement from the hazards through the held-state draws (see the module
+    docs), the stick's direction from the direction head, then its moving
+    average (:class:`~agentzero.policy.actions.StickSmoother`)."""
+
+    def __init__(
+        self,
+        streams: int,
+        scales: dict[str, float] | None = None,
+        temperature: float = 1.0,
+        seed: int | None = None,
+        smooth: bool = True,
+        rng: np.random.Generator | None = None,
+    ):
+        scales = scales or HAZARD_SCALES
+        rng = np.random.default_rng(seed) if rng is None else rng
+        self.zr = ButtonSampler(
+            np.full(streams, 0.5),
+            np.full(streams, scales["zr_on"]),
+            np.full(streams, scales["zr_off"]),
+            temperature,
+            SAMPLE_MIN_HOLD,
+            rng,
+        )
+        self.sticks = [
+            StickSampler(
+                0.5,
+                scales["move_on"],
+                scales["move_off"],
+                temperature,
+                STICK_MIN_HOLD,
+                rng=rng,
+            )
+            for _ in range(streams)
+        ]
+        self.smoothers = [
+            StickSmoother() if smooth else StickSmoother(0) for _ in range(streams)
+        ]
+        self.streams = streams
+        self.rest = stick_rest()
+        self.reset()
+
+    def reset(
+        self, zr: np.ndarray | None = None, move: np.ndarray | None = None
+    ) -> None:
+        """Released and at rest (or the given states, bool ``[streams]``,
+        as if just entered), as at the start of play."""
+        self.zr.reset()
+        for s in self.sticks:
+            s.reset()
+        for s in self.smoothers:
+            s.reset()
+        if zr is not None:
+            self.zr.pressed[:] = zr
+            self.zr.held[:] = np.where(zr, SAMPLE_MIN_HOLD, 0)
+        self.stick = np.tile(self.rest, (self.streams, 1)).astype(np.float32)
+        self.raw = self.stick.copy()
+        if move is not None:
+            for k in np.flatnonzero(move):
+                self.sticks[k].held.pressed[0] = True
+                self.sticks[k].held.held[0] = STICK_MIN_HOLD
+        self.zr_time = np.ones(self.streams, np.int64)
+        self.move_time = np.ones(self.streams, np.int64)
+
+    @property
+    def moving(self) -> np.ndarray:
+        return np.array([s.held.pressed[0] for s in self.sticks])
+
+    def features(self) -> np.ndarray:
+        """float32 ``[streams, len(ACTION_FEATURES)]``: the own actions of
+        the last decoded frame, as the policy reads them next (the stick as
+        drawn, before its moving average, as the labels it learnt from)."""
+        offset = self.raw.astype(np.float64) - self.rest
+        length = np.hypot(*offset.T)
+        moving = self.moving & (length > 0)
+        unit = offset / np.maximum(length, 1e-6)[:, None]
+        return np.stack(
+            [
+                self.zr.pressed,
+                self.moving,
+                np.where(moving, unit[:, 0], 0),
+                np.where(moving, unit[:, 1], 0),
+                np.where(moving, length / STICK.scale, 0),
+                duration_feature(self.zr_time),
+                duration_feature(self.move_time),
+            ],
+            1,
+        ).astype(np.float32)
+
+    def step(
+        self, hazards: np.ndarray, direction: np.ndarray, frames: int = 1
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """One frame of every stream from its heads' probabilities:
+        ``hazards`` ``[streams, 4]`` (:data:`HAZARDS`, sigmoids),
+        ``direction`` ``[streams, PUSH_CLASSES]`` (softmax). Returns ZR held
+        (bool ``[streams]``) and the left stick (float32 ``[streams, 2]``,
+        raw, smoothed)."""
+        was_zr, was_move = self.zr.pressed.copy(), self.moving
+        zr = self.zr.step(
+            state_probability(hazards[:, 0], hazards[:, 1], self.zr.pressed), frames
+        )
+        sticks = np.empty((self.streams, 2), np.float32)
+        pairs = np.einsum("bc,cxy->bxy", direction, PUSH_GRID)
+        p = state_probability(hazards[:, 2], hazards[:, 3], self.moving)
+        for k, sampler in enumerate(self.sticks):
+            joint = p[k] * pairs[k]
+            joint[STICK_REST_BINS] = 1 - p[k]
+            raw = sampler.step(joint, frames)
+            self.raw[k] = raw
+            sticks[k] = self.smoothers[k].step(np.r_[raw, 0.0, 0.0])[:2]
+        self.stick = sticks
+        moving = self.moving
+        self.zr_time = np.where(zr == was_zr, self.zr_time + frames, 1)
+        self.move_time = np.where(moving == was_move, self.move_time + frames, 1)
+        return zr, sticks
+
+
+# ------------------------------------------------------------------ stream
+
+
+class EventStream:
+    """An event policy run frame by frame with each layer's kept keys and
+    values (as :class:`~agentzero.policy.model.Stream` runs a rotary
+    policy), for ``batch`` streams at once; the caller gives each frame's
+    token and inputs (offline from the caches, live from the frames)."""
+
+    def __init__(self, model: EventPolicy, batch: int = 1):
+        self.model = model
+        c = model.config
+        self.caches = [KeyValues(c.context) for _ in range(c.layers)]
+        self.position = 0
+        self.batch = batch
+
+    @torch.no_grad()
+    def step(
+        self, token: torch.Tensor, inputs: dict, every_head: bool = True
+    ) -> dict[str, torch.Tensor]:
+        """``token`` ``[B, d_model]`` and each input ``[B, ...]`` -> the
+        heads' logits ``[B, ...]`` for the target ``lead`` frames later
+        (``every_head`` False: the hazards and the direction alone)."""
+        x = self.model.fuse(token[:, None], {k: v[:, None] for k, v in inputs.items()})
+        if self.model.in_proj is not None:
+            x = self.model.in_proj(x)
+        position = torch.tensor([self.position], device=x.device)
+        self.position += 1
+        states = self.model.transformer(x, position, self.caches)[:, 0]
+        if not every_head:
+            return {
+                "hazards": self.model.hazard_head(states),
+                "direction": self.model.direction_head(states),
+            }
+        return {k: v[:, 0] for k, v in self.model.read(states[:, None]).items()}
+
+
+class EventLive:
+    """An event policy on live frames, as :class:`~agentzero.policy.model.Stream`
+    runs a policy: each frame's token from the frozen per-frame parts (with
+    the :data:`~agentzero.policy.model.HISTORY` frames before it), the state
+    encoder on every :data:`~agentzero.policy.objects.EVERY`-th frame,
+    counted from the stream's first (its state and slots read until the
+    next, as training read the store's frames), and the own actions the
+    decoder gives (:meth:`EventDecoder.features`)."""
+
+    def __init__(self, model: EventPolicy):
+        from agentzero.policy.objects import EVERY, Encoder, GroupTable
+
+        self.model = model
+        self.device = next(model.parameters()).device
+        self.frames: deque[torch.Tensor] = deque(maxlen=HISTORY)
+        self.stream = EventStream(model)
+        self.every = EVERY
+        self.seen = 0
+        self.inputs: dict[str, torch.Tensor] = {}
+        self.encoder = None
+        c = model.config
+        if c.state or c.slots:
+            table = GroupTable(c.group_names, np.array(c.group_table, np.float32))
+            self.encoder = Encoder(Path(c.encoder), table, self.device)
+
+    @torch.no_grad()
+    def step(
+        self, frame: torch.Tensor, actions: np.ndarray | None = None
+    ) -> dict[str, torch.Tensor]:
+        """uint8 ``[3, H, W]`` on the model's device and the own actions of
+        the last decoded frame (``[len(ACTION_FEATURES)]``) -> the heads'
+        logits shaped ``[1, 1, ...]``, as :meth:`Stream.step`'s."""
+        history = len(self.frames)
+        clip = torch.stack([*self.frames, frame])[None]
+        token = self.model.tokens(clip, history)[:, 0]
+        self.frames.append(frame)
+        if self.encoder is not None and self.seen % self.every == 0:
+            small = F.interpolate(
+                frame[None].float(), ENCODER_INPUT, mode="bilinear", antialias=True
+            )
+            self.inputs = self.encoder.live(small[0].round().clamp(0, 255).byte())
+        self.seen += 1
+        inputs = dict(self.inputs)
+        if self.model.action_proj is not None:
+            if actions is None:
+                actions = np.zeros(len(ACTION_FEATURES), np.float32)
+            inputs["actions"] = torch.from_numpy(np.asarray(actions, np.float32)).to(
+                self.device
+            )[None]
+        outputs = self.stream.step(token, inputs)
+        return {k: v[:, None] for k, v in outputs.items()}
+
+
+ENCODER_INPUT = (252, 448)
+"""The state encoder's frame size (:data:`agentzero.state.signals.FRAME`)."""
+
+
+def to_config_dict(config: EventConfig) -> dict:
+    """A config as a checkpoint keeps it."""
+    return asdict(config)

@@ -438,12 +438,22 @@ def load_v2(path, device: str | torch.device = "cpu") -> PredictThenAct:
 
 
 def load_any_policy(path, device: str | torch.device = "cpu"):
-    """A v0 to v1 :class:`~agentzero.policy.model.Policy` or a v2
-    :class:`PredictThenAct`, whichever the checkpoint holds, in eval mode."""
+    """A v0 to v1 :class:`~agentzero.policy.model.Policy`, a v2
+    :class:`PredictThenAct` or an event policy
+    (:class:`~agentzero.policy.events.EventPolicy`), whichever the checkpoint
+    holds, in eval mode."""
+    from agentzero.policy.events import is_event_policy, load_event_policy
+
     saved = torch.load(path, map_location="cpu", mmap=True, weights_only=False)
+    if is_event_policy(saved):
+        return load_event_policy(path, device)
     return load_v2(path, device) if is_v2(saved) else load_policy(path, device)
 
 
-def stream_for(model: Policy | PredictThenAct) -> Stream | FutureStream:
+def stream_for(model: Policy | PredictThenAct):
     """The live stream that runs ``model`` one frame at a time."""
+    from agentzero.policy.events import EventLive, EventPolicy
+
+    if isinstance(model, EventPolicy):
+        return EventLive(model)
     return FutureStream(model) if isinstance(model, PredictThenAct) else Stream(model)
