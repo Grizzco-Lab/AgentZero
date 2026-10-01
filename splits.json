@@ -2,8 +2,8 @@
   "mode": "session",
   "root": "/home/cjr/DropboxRemote/SalmonRun/Dataset",
   "clip_len": 64,
-  "version": 2,
-  "updated": "2026-09-27",
+  "version": 3,
+  "updated": "2026-09-30",
   "train": [
     {
       "session": "2026-09-25_11-26-22",
@@ -184,6 +184,42 @@
       "segment": "video-01.mkv",
       "start": 0,
       "stop": 11772
+    },
+    {
+      "session": "2026-09-30_18-43-18",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 11373
+    },
+    {
+      "session": "2026-09-30_18-50-33",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 11896
+    },
+    {
+      "session": "2026-09-30_19-04-57",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 13333
+    },
+    {
+      "session": "2026-09-30_19-20-31",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 11973
+    },
+    {
+      "session": "2026-09-30_19-31-10",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 15372
+    },
+    {
+      "session": "2026-09-30_19-48-06",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 12141
     }
   ],
   "val": [
@@ -204,7 +240,47 @@
       "segment": "video-01.mkv",
       "start": 0,
       "stop": 12023
+    },
+    {
+      "session": "2026-09-30_18-35-48",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 12184
+    },
+    {
+      "session": "2026-09-30_18-57-15",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 13426
+    },
+    {
+      "session": "2026-09-30_19-12-57",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 12126
+    },
+    {
+      "session": "2026-09-30_19-28-00",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 4369
+    },
+    {
+      "session": "2026-09-30_19-40-39",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 11814
+    },
+    {
+      "session": "2026-09-30_19-55-42",
+      "segment": "video-01.mkv",
+      "start": 0,
+      "stop": 12129
     }
   ],
-  "test": []
+  "test": [],
+  "notes": {
+    "2026-09-30": "today's 12 Marooner's Bay jobs split by session, alternating in time (the user's choice): held out 18-35-48, 18-57-15, 19-12-57, 19-28-00, 19-40-39, 19-55-42; trained 18-43-18, 18-50-33, 19-04-57, 19-20-31, 19-31-10, 19-48-06",
+    "capture": "2026-09-30_18-43-18 and 18-50-33 were captured at 39 fps (host load, before the recording guard): about 1 frame in 22 during play repeats the one before (runs/scores/session-check.json); trained on, not held out"
+  }
 }
