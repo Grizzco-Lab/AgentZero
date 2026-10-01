@@ -334,39 +334,32 @@ def ridge(
     return b @ solve(gram, cross, best) + ym
 
 
-WEAPONS = (
-    Path(__file__).resolve().parents[3] / "runs" / "scores" / "weapons-sessions.json"
-)
-"""The weapon in hand per wave of the player's sessions (the experiment
-agent's banner reader): ``{session: {wave: {key, en, ...}}}``."""
-
 MIN_WEAPON_EXAMPLES = 100
 """Held-out examples a weapon class needs to count in the mean over
 classes."""
 
 
 def weapon_classes(
-    keys: list[str], arrays: dict, store: Path, path: Path = WEAPONS
+    keys: list[str], arrays: dict, store: Path, path: Path = WEAPONS_STORE
 ) -> np.ndarray | None:
-    """The weapon class in hand at each held-out example (the part of
-    Lean's key before ``_``: Shooter, Roller, Charger, ...; ``-`` outside
-    the waves, ``?`` unread), None without the weapons file."""
+    """The weapon class in hand at each held-out example (the banner
+    reader's, :mod:`agentzero.state.weapons`: Shooter, Roller, Charger, ...;
+    ``-`` outside the waves, ``?`` where the banner was not read), None
+    without the weapons file."""
     if not path.is_file():
         return None
     weapons = json.loads(path.read_text())
     out = []
     for key in keys:
         session, segment = key.split("__")
-        meta = json.loads(
-            (store / session_entry(session, segment) / "meta.json").read_text()
-        )
+        name = session_entry(session, segment)
+        meta = json.loads((store / name / "meta.json").read_text())
         t = arrays[f"{key}__t"] / 30
         cls = np.full(len(t), "-", dtype=object)
         for wave in meta.get("waves", []):
-            info = weapons.get(session, {}).get(str(wave["wave"])) or {}
-            name = info.get("key") or "?"
+            info = weapons.get(name, {}).get(str(wave["wave"])) or {}
             inside = (t >= wave["start_s"]) & (t <= wave["end_s"])
-            cls[inside] = name.split("_")[0]
+            cls[inside] = info.get("class") or "?"
         out.append(cls)
     return np.concatenate(out)
 

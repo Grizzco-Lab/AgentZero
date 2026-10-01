@@ -8,7 +8,8 @@ of the player's sessions (``runs/night-scripts/weapon_banner.py``,
 (:data:`BEFORE_S` before its start), the banner's region (:data:`REGION`)
 in grey, every Salmon Run weapon's icon on the box's dark grey at a few
 widths, normalised correlation, the best weapon when it scores
-:data:`MATCH`. Here for every entry of the store, the corpus's jobs too
+:data:`MATCH` with a lead of :data:`MARGIN` over the second, on frames
+that show the banner's dark box (:data:`DARK_SHARE`). Here for every entry of the store, the corpus's jobs too
 (their frames from the source video, the job's picture region scaled to
 720p), into ``weapons-store.json``: entry name -> wave -> ``{key, class,
 score, second, second_score}``; ``class`` is the key's first part
@@ -43,7 +44,19 @@ BOX_GREY = 36
 WIDTHS = (104, 116, 128, 140, 152)
 """The icon's drawn width at 720p to try."""
 BEFORE_S = (9.0, 8.0, 7.0)
-MATCH = 0.6
+MATCH = 0.745
+MARGIN = 0.03
+"""The least score of the best weapon, and its least lead over the second:
+by eye, every true read of the player's sessions scores 0.79 or more,
+the reads of frames without the banner and of Grizzco's rare weapons and
+the "?" of a random weapon 0.60 to 0.70 (the night agent's 0.6 let two of
+the player's 81 waves and about a tenth of Azu's through)."""
+
+DARK = 60
+DARK_SHARE = 0.6
+"""A frame shows the banner when at least this share of the icon's region
+is darker than ``DARK`` (the box's grey): every banner of the player's
+sessions has 0.64 or more."""
 OUT = STORE.parent / "scores" / "weapons-store.json"
 
 
@@ -81,8 +94,10 @@ def ncc_best(image: torch.Tensor, tpl: torch.Tensor) -> torch.Tensor:
     ones = torch.ones(1, 1, h, w)
     s1 = F.conv2d(x, ones)
     s2 = F.conv2d(x * x, ones)
-    local = (s2 - s1 * s1 / (h * w)).clamp_min(1e-6).sqrt()
-    return (F.conv2d(x, tpl) / local).flatten(2).max(2).values[0]
+    # a flat patch (its grey within a few levels) correlates with nothing; a
+    # vanishing denominator once read 9943
+    local = (s2 - s1 * s1 / (h * w)).clamp_min(h * w * 25.0).sqrt()
+    return (F.conv2d(x, tpl) / local).flatten(2).max(2).values[0].clamp(max=1.0)
 
 
 def weapon_class(key: str | None) -> str | None:
@@ -101,6 +116,8 @@ def read_waves(
         best: dict[str, float] = {}
         for pic in frames:
             grey = torch.from_numpy(pic.astype(np.float32).mean(2)[y0:y1, x0:x1])
+            if float((grey < DARK).float().mean()) < DARK_SHARE:
+                continue  # no banner on this frame
             for width in WIDTHS:
                 if width not in cache:
                     cache[width] = templates(icon_set, width)
@@ -109,11 +126,11 @@ def read_waves(
                 ):
                     best[item["key"]] = max(best.get(item["key"], -1.0), value)
         if not best:
-            out.append({"key": None, "class": None, "score": None})
+            out.append({"key": None, "class": None, "score": None, "banner": False})
             continue
         ranked = sorted(best.items(), key=lambda kv: -kv[1])
         (key, score), (second, second_score) = ranked[0], ranked[1]
-        found = key if score >= MATCH else None
+        found = key if score >= MATCH and score - second_score >= MARGIN else None
         out.append(
             {
                 "key": found,

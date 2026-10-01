@@ -130,9 +130,15 @@ def frame_targets(
 
 
 def entry_classes(
-    masks_path: Path, table: np.ndarray, groups: int, min_similarity: float
+    masks_path: Path,
+    table: np.ndarray,
+    groups: int,
+    min_similarity: float,
+    refined: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
-    """An entry's targets on its pass frames (see the module)."""
+    """An entry's targets on its pass frames (see the module); ``refined``,
+    when given, is each mask's group from round 2 (-1 where round 1's
+    cluster decides)."""
     data = np.load(masks_path)
     frames = data["frames"]
     hud = hud_cells()
@@ -141,6 +147,11 @@ def entry_classes(
     nearest = np.full((len(frames), groups, 3), np.nan, np.float32)
     if len(data["frame"]):
         group = table[data["cluster"].astype(int)]
+        if refined is not None:
+            group = np.where(
+                refined >= -1, np.where(refined >= 0, refined, group), group
+            )
+            group = np.where(refined == -2, -1, group)  # round 2 called it junk
         group = np.where(
             data["similarity"].astype(np.float32) >= min_similarity, group, -1
         )
@@ -166,10 +177,57 @@ def entry_classes(
     }
 
 
+def refine(
+    masks_dir: Path,
+    clusters2_path: Path,
+    names2: dict,
+    groups: list[dict],
+    table: np.ndarray,
+) -> tuple[dict[Path, np.ndarray], list[dict]]:
+    """Round 2's names over round 1's (:func:`agentzero.state.discover.round_two`):
+    per entry, each mask's group (round 2's name where its sub-cluster has
+    one, -2 where that is junk, -1 where round 1 decides), and the groups
+    with round 2's names added (the same name joins a group)."""
+    by_name = {g["name"]: i for i, g in enumerate(groups)}
+    groups = [dict(g) for g in groups]
+    data = np.load(clusters2_path)
+    paths = [
+        p for p in sorted(masks_dir.rglob("masks.npz")) if len(np.load(p)["frame"])
+    ]
+    sizes = [len(np.load(p)["frame"]) for p in paths]
+    whole = np.full(sum(sizes), -1, np.int64)
+    sub_group = np.full(len(data["centres"]), -1, np.int64)
+    for c, entry in names2.get("clusters", {}).items():
+        name = (entry.get("name") or "").strip()
+        if not name:
+            continue
+        if name.lower() == "junk":
+            sub_group[int(c)] = -2
+            continue
+        if name not in by_name:
+            by_name[name] = len(groups)
+            groups.append({"name": name, "clusters": []})
+        sub_group[int(c)] = by_name[name]
+        groups[by_name[name]].setdefault("round2", []).append(int(c))
+    whole[data["rows"]] = sub_group[data["label"]]
+    out, start = {}, 0
+    for path, size in zip(paths, sizes):
+        out[path] = whole[start : start + size]
+        start += size
+    del table  # round 1's table stays the caller's
+    return out, groups
+
+
 def write_classes(
-    masks_dir: Path, clusters_path: Path, names_path: Path | None, min_similarity: float
+    masks_dir: Path,
+    clusters_path: Path,
+    names_path: Path | None,
+    min_similarity: float,
+    names2_path: Path | None = None,
+    clusters2_path: Path | None = None,
 ) -> list[dict]:
-    """``classes.npz`` of every entry of the pass and ``groups.json``."""
+    """``classes.npz`` of every entry of the pass and ``groups.json``; with
+    round 2's names and clusters, its names over round 1's."""
     k = len(np.load(clusters_path)["centres"])
     names = (
         json.loads(names_path.read_text())
@@ -177,9 +235,18 @@ def write_classes(
         else None
     )
     table, groups = groups_of(k, names)
+    refined: dict[Path, np.ndarray] = {}
+    if names2_path is not None and clusters2_path is not None:
+        refined, groups = refine(
+            masks_dir,
+            clusters2_path,
+            json.loads(names2_path.read_text()),
+            groups,
+            table,
+        )
     count = 0
     for path in sorted(masks_dir.rglob("masks.npz")):
-        out = entry_classes(path, table, len(groups), min_similarity)
+        out = entry_classes(path, table, len(groups), min_similarity, refined.get(path))
         partial = path.with_name(".classes.part.npz")
         np.savez(partial, **out)
         partial.replace(path.with_name("classes.npz"))
@@ -189,6 +256,7 @@ def write_classes(
             {
                 "groups": groups,
                 "names": None if names_path is None else str(names_path),
+                "names2": None if names2_path is None else str(names2_path),
                 "min_similarity": min_similarity,
                 "entries": count,
             },
@@ -240,8 +308,17 @@ def main() -> None:
         "--names", type=Path, help="the naming sheet's object-names.json"
     )
     parser.add_argument("--min-similarity", type=float, default=MIN_SIMILARITY)
+    parser.add_argument("--names2", type=Path, help="round 2's object-names-2.json")
+    parser.add_argument("--clusters2", type=Path, default=OUT / "clusters-2.npz")
     args = parser.parse_args()
-    write_classes(args.masks, args.clusters, args.names, args.min_similarity)
+    write_classes(
+        args.masks,
+        args.clusters,
+        args.names,
+        args.min_similarity,
+        args.names2,
+        args.clusters2 if args.names2 else None,
+    )
 
 
 if __name__ == "__main__":
