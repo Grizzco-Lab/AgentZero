@@ -25,7 +25,11 @@ Two stages, the plan's stages 2 and 3:
   own camera turn fit applies to them);
 - without it: the player's own job sessions (the train part of
   ``--splits``) with their true controller input, from ``--init-idm`` or,
-  to fine-tune, from a first stage's checkpoint (``--init``).
+  to fine-tune, from a first stage's checkpoint (``--init``). A few hours
+  at most, learnt by heart within a few hundred steps, so the second stage
+  has its own defaults (:data:`FINE_TUNE`: 3e-5 for 600 steps, validated
+  every 20); ``--mix-corpus`` puts a share of the corpus's windows into
+  each of its batches.
 
 Both validate on the player's own held-out sessions (the val part, true
 input), which is what the policy should play like, and stop early on that
@@ -65,7 +69,7 @@ Usage::
         [--save-every N] [--consistency-weight 0] [--weight-decay 0.05]
         [--scene-noise 0.5] [--scene-dropout 0.3] [--stick-joint]
     uv run agentzero-policy-tokens --init runs/policy/v1-azu/best.pt
-        --out runs/policy/v1 [--steps N] [--future-weight 1]
+        --out runs/policy/v1 [--steps N] [--future-weight 1] [--mix-corpus 0.5]
 """
 
 import argparse
@@ -512,6 +516,49 @@ def augment_scene(scene: torch.Tensor, dropout: float, noise: float) -> torch.Te
     return scene
 
 
+FIRST_STAGE = {
+    "steps": 4000,
+    "lr": 3e-4,
+    "warmup": 200,
+    "val_every": 250,
+    "patience": PATIENCE,
+}
+"""The defaults of a first stage (``--init-idm``)."""
+
+FINE_TUNE = {"steps": 600, "lr": 3e-5, "warmup": 100, "val_every": 20, "patience": 0}
+"""The defaults of a second stage (``--init``), on the player's own sessions.
+Those hold about 1.2 hours (splits v2's twelve job sessions), and a batch of
+32 windows of 240 frames covers 6% of them: the recipe of f12-yes and advbs
+(1e-4 for up to 2000 steps, validated every 100) reached its best validation
+loss at step 100, after about 6 passes, and learnt the sessions by heart
+after (sj-base, in eval mode: the training sessions' loss 4.25 at step 100,
+3.07 at 600; the held-out ones' 4.41 and 5.19). The last fifth of each
+training session held out instead turned at the same step, so this is not
+a mismatch between the sessions. Validated every 20 steps, 1e-4 bottoms at
+4.387 (step 120) and rises again; 3e-5 reaches 4.384 (step 280) and stays
+there to step 600 (4.39), so the best checkpoint no longer hangs on a sharp
+minimum at the warmup's end."""
+
+
+def mix_batches(own: dict, corpus: dict) -> dict:
+    """One batch of the player's windows and the corpus's (``--mix-corpus``),
+    as the training loop reads them: the keys both hold, the player's cast
+    to the corpus's types (their buttons, pressed or not, as
+    probabilities)."""
+    keys = [k for k in own if k in corpus]
+    return {k: torch.cat([own[k].to(corpus[k].dtype), corpus[k]]) for k in keys}
+
+
+def mixed(own_loader, corpus_loader, device: torch.device):
+    """The training batches of ``--mix-corpus``: each of the player's windows
+    with as many of the corpus's as its share asks, on ``device``."""
+    from agentzero.policy.stream import to_float
+
+    for own, corpus in zip(own_loader, corpus_loader):
+        corpus = to_float(to_device(corpus, device))
+        yield mix_batches(to_device(own, device), corpus)
+
+
 STICK_REST = int(STICK.encode(torch.tensor([STICK_CENTER]))[0])
 TURN_REST = int(TURN.encode(torch.tensor([0.0]))[0])
 
@@ -790,13 +837,13 @@ def main() -> None:
     parser.add_argument(
         "--corpus-dir", type=Path, default=CORPUS, help="its segments.jsonl"
     )
-    parser.add_argument("--steps", type=int, default=4000)
+    parser.add_argument("--steps", type=int, help="default 4000; 600 with --init")
     parser.add_argument("--batch", type=int, default=32, help="windows per step")
     parser.add_argument("--context", type=int, default=64)
     parser.add_argument("--lead", type=int, default=LEAD_FRAMES)
     parser.add_argument("--min-context", type=int, default=MIN_CONTEXT)
-    parser.add_argument("--lr", type=float, default=3e-4)
-    parser.add_argument("--warmup", type=int, default=200)
+    parser.add_argument("--lr", type=float, help="default 3e-4; 3e-5 with --init")
+    parser.add_argument("--warmup", type=int, help="default 200; 100 with --init")
     parser.add_argument("--dropout", type=float, default=0.2)
     parser.add_argument("--token-dropout", type=float, default=0.1)
     parser.add_argument("--weight-decay", type=float, default=WEIGHT_DECAY)
@@ -908,8 +955,10 @@ def main() -> None:
         help="multiplies the loss on the aim's expected turn (0: the bins' "
         "cross-entropy alone)",
     )
-    parser.add_argument("--val-every", type=int, default=250)
-    parser.add_argument("--patience", type=int, default=PATIENCE)
+    parser.add_argument("--val-every", type=int, help="default 250; 20 with --init")
+    parser.add_argument(
+        "--patience", type=int, help=f"default {PATIENCE}; 0 (none) with --init"
+    )
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument(
         "--future-weight",
@@ -974,7 +1023,23 @@ def main() -> None:
         default=0,
         help="also keep step-N.pt every this many steps (at validations; 0: none)",
     )
+    parser.add_argument(
+        "--mix-corpus",
+        type=float,
+        default=0.0,
+        metavar="SHARE",
+        help="with --init: this share of each batch from the corpus's streamed "
+        "windows (IDM labels) beside the player's, against learning them by heart",
+    )
     args = parser.parse_args()
+    recipe = FINE_TUNE if args.init else FIRST_STAGE
+    for key, value in recipe.items():
+        if getattr(args, key) is None:
+            setattr(args, key, value)
+    if args.mix_corpus and (args.corpus or args.stream or args.future_weight > 0):
+        raise SystemExit("--mix-corpus mixes the corpus into the player's sessions")
+    if not 0 <= args.mix_corpus < 1:
+        raise SystemExit("--mix-corpus takes a share from 0 to 1")
     if args.stream and not args.corpus:
         raise SystemExit("--stream reads the corpus: --corpus")
     if args.stream and args.future_weight > 0:
@@ -1141,6 +1206,35 @@ def main() -> None:
         )
     else:
         train_tracks, azu_tracks = own_train, []
+        if args.mix_corpus:  # the corpus's windows beside the player's
+            from agentzero.policy.stream import StreamWindows, ensure_pack
+
+            jobs = {
+                f"{job['id']}/job-{job['job']:02d}"
+                for job in read_segments(args.corpus_dir / "segments.jsonl")
+            }
+            if args.hold_out:
+                held = held_out(args.hold_out)
+                jobs = {
+                    j for j in jobs if j not in held and j.split("/")[0] not in held
+                }
+            corpus_set = StreamWindows(
+                ensure_pack(args.cache, args.corpus_dir, scene),
+                jobs,
+                args.context,
+                args.lead,
+                coef,
+                args.min_context,
+                scene is not None,
+                None,
+                extra_targets(model.config),
+            )
+            print(
+                f"mixed with {len(corpus_set.names)} corpus jobs "
+                f"({corpus_set.counted / 30 / 3600:.2f} h counted), "
+                f"{args.mix_corpus:.0%} of each batch",
+                flush=True,
+            )
     future = args.future_horizon if args.future_weight > 0 else 0
     if args.stream:
         counted, rates = train_set.counted, train_set.rates()
@@ -1211,8 +1305,9 @@ def main() -> None:
         )
 
     generator = torch.Generator().manual_seed(args.seed)
+    own_batch = args.batch - round(args.batch * args.mix_corpus)
     sampler = RandomSampler(
-        train_set, True, args.steps * args.batch, generator=generator
+        train_set, True, args.steps * own_batch, generator=generator
     )
     if args.stream:  # a batch an item, read and pinned beside the training
         train_loader = DataLoader(
@@ -1226,9 +1321,23 @@ def main() -> None:
             worker_init_fn=functools.partial(exit_with, os.getpid()),
         )
     else:
-        train_loader = DataLoader(
-            train_set, args.batch, sampler=sampler, drop_last=True
+        train_loader = DataLoader(train_set, own_batch, sampler=sampler, drop_last=True)
+    if args.mix_corpus:
+        corpus_batch = args.batch - own_batch
+        corpus_sampler = RandomSampler(
+            corpus_set, True, args.steps * corpus_batch, generator=generator
         )
+        corpus_loader = DataLoader(
+            corpus_set,
+            None,
+            sampler=BatchSampler(corpus_sampler, corpus_batch, drop_last=True),
+            num_workers=args.workers,
+            pin_memory=device.type == "cuda",
+            persistent_workers=args.workers > 0,
+            prefetch_factor=4 if args.workers > 0 else None,
+            worker_init_fn=functools.partial(exit_with, os.getpid()),
+        )
+        train_loader = mixed(train_loader, corpus_loader, device)
     val_loader = DataLoader(val_set, 64)
     azu_loader = DataLoader(
         TokenWindows(

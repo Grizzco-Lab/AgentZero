@@ -33,6 +33,7 @@ from agentzero.idm.actions import (
 from agentzero.idm.model import IDM, IDMConfig, idm_loss
 from agentzero.idm.predict import predict_frames
 from agentzero.policy import play
+from agentzero.policy import tokens as tokens_module
 from agentzero.policy.actions import (
     GYRO_DPS_PER_LSB,
     LEAD_FRAMES,
@@ -1041,6 +1042,47 @@ def test_token_windows(tmp_path):
         calibrated(np.array([0.5, 0.0, 1.0]), np.array([3.0, 3.0, 3.0])),
         [0.25, 0.0, 1.0],
     )
+
+
+def test_corpus_windows_mix_into_the_players_batches():
+    # The player's windows (bool buttons, float16 tokens) first, then the
+    # corpus's as the stream gives them (int8 tokens with their steps)
+    own = {
+        "tokens": torch.ones(2, 5, 4, dtype=torch.float16),
+        "buttons": torch.ones(2, 5, 22, dtype=torch.bool),
+        "mask": torch.ones(2, 5, dtype=torch.bool),
+        "sticks": torch.full((2, 5, 4), 2100.0),
+        "frame_index": torch.zeros(2, 5, dtype=torch.long),
+    }
+    corpus = {
+        "tokens": torch.full((3, 5, 4), 2, dtype=torch.int8),
+        "token_scale": torch.full((3, 4), 0.5),
+        "buttons": torch.full((3, 5, 22), 0.25, dtype=torch.float16),
+        "mask": torch.zeros(3, 5, dtype=torch.bool),
+        "sticks": torch.full((3, 5, 4), 3000.0),
+    }
+    batches = list(tokens_module.mixed([own], [corpus], torch.device("cpu")))
+    assert len(batches) == 1
+    batch = batches[0]
+    assert set(batch) == {"tokens", "buttons", "mask", "sticks"}
+    assert batch["tokens"].shape == (5, 5, 4)
+    torch.testing.assert_close(batch["tokens"][:2], torch.ones(2, 5, 4))
+    torch.testing.assert_close(batch["tokens"][2:], torch.ones(3, 5, 4))
+    assert batch["buttons"].dtype == torch.float16
+    assert (batch["buttons"][:2] == 1).all() and (batch["buttons"][2:] == 0.25).all()
+    assert batch["mask"][:2].all() and not batch["mask"][2:].any()
+
+
+def test_second_stage_defaults():
+    # A first stage and a second keep their own recipes unless told
+    assert tokens_module.FINE_TUNE == {
+        "steps": 600,
+        "lr": 3e-5,
+        "warmup": 100,
+        "val_every": 20,
+        "patience": 0,
+    }
+    assert tokens_module.FIRST_STAGE["lr"] == 3e-4
 
 
 def test_streamed_windows_are_the_token_windows(tmp_path):
