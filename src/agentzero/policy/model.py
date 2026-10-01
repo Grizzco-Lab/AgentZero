@@ -66,7 +66,13 @@ from agentzero.idm.model import (
     FlowEncoder,
     FrameEncoder,
 )
-from agentzero.policy.actions import LEAD_FRAMES, ButtonLatch
+from agentzero.policy.actions import (
+    LEAD_FRAMES,
+    SAMPLE_TEMPERATURE,
+    ButtonLatch,
+    ButtonSampler,
+    sample_odds,
+)
 
 CONTEXT = 64
 """Frames the transformer sees at once (about 2.1 s at 30 fps), as the IDM."""
@@ -739,3 +745,16 @@ def button_latch(model: Policy) -> ButtonLatch:
     release = model.button_release.cpu().numpy()
     release = np.where(np.isnan(release), press, release)
     return ButtonLatch(press, release, model.button_hold.cpu().numpy())
+
+
+def button_sampler(
+    model: Policy,
+    temperature: float = SAMPLE_TEMPERATURE,
+    rng: np.random.Generator | None = None,
+) -> ButtonSampler:
+    """The draws the policy's buttons go through by default (see
+    :mod:`agentzero.policy.actions`): its press thresholds with the
+    calibrated odds (:data:`~agentzero.policy.actions.SAMPLE_ODDS`)."""
+    press, release = sample_odds()
+    thresholds = model.button_thresholds.cpu().numpy()
+    return ButtonSampler(thresholds, press, release, temperature, rng=rng)

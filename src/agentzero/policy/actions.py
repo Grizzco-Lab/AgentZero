@@ -31,11 +31,24 @@ shows the action and the policy degenerates into an IDM.
 **Presses and holds.** Each frame's buttons come from their probabilities.
 Deciding every frame alone makes a probability that hovers near its
 threshold flicker into many short presses (v0 pressed ZR 88 times a minute
-where the player pressed 29, B 160 times against 20), so buttons go
-through a latch (:class:`ButtonLatch`): a button is pressed when its
-probability rises above its press threshold and stays pressed until it
-falls below its release threshold, and for at least its minimum hold.
-:func:`tune_latch` picks the three per button on held-out play.
+where the player pressed 29, B 160 times against 20), and a draw per frame
+flickers more still. So a press is a held state, which the bot plays in
+one of two ways:
+
+- **Sampled** (:class:`ButtonSampler`, the default): each button is a
+  two-state process driven by its probability. Released, it is pressed at
+  a frame with a probability (its hazard) that grows with the button's
+  probability; held, it is let go with one that grows as the probability
+  falls, after a minimum hold. A probability just under the threshold
+  presses soon, a low one seldom, and neither never; the hazards' scales
+  (:data:`SAMPLE_ODDS`) make the presses as frequent and as long as the
+  player's.
+- **Latched** (:class:`ButtonLatch`): a button is pressed when its
+  probability rises above its press threshold and stays pressed until it
+  falls below its release threshold, and for at least its minimum hold;
+  :func:`tune_latch` picks the three per button on held-out play. Live, a
+  probability that stays just under its threshold never presses, so a
+  policy unsure of itself there never starts anything.
 
 **The left stick's direction.** Each frame's stick takes its most likely
 bin on its own, so where the model is torn between directions the stick
@@ -68,6 +81,7 @@ keys are refused by the proxy, so :func:`replay_line` writes only these
 import json
 
 import numpy as np
+from scipy.special import expit, logit
 
 from agentzero.data.controller import BUTTON_NAMES
 from agentzero.idm.actions import STICK_CENTER
@@ -255,6 +269,151 @@ class StickSmoother:
         self.vector = self.weight * vector + (1 - self.weight) * self.vector
         sticks[:2] = self.vector + STICK_CENTER
         return sticks
+
+
+SAMPLE_TEMPERATURE = 1.0
+"""The default temperature of :class:`ButtonSampler`, at which
+:data:`SAMPLE_ODDS` were calibrated: the odds of pressing follow the
+probability's odds as they are, as the player's own presses do. Fitted to
+when the player starts a press in their held-out jobs given f12-yes's
+probabilities, the odds of a press rise with the probability's odds to the
+power 0.94 for A and 1.16 for Y, which the policy foresees, and 0.45 to
+0.69 for R, ZL, ZR and B, which it copies once on screen. At 0.5 the draws
+time the foreseen presses better offline (onset F1 within 4 frames, the
+mean of four checkpoints: A 0.57 against 0.48, Y 0.58 against 0.50, ZR the
+same), but replayed on the bot's live runs they start fewer presses where
+the probabilities are low than even the latch does (ZR 7.5 a minute
+against 9.9; at 1, 11.7, and 3.5 to 17 in the runs where the latch pressed
+nothing at all)."""
+
+SAMPLE_MIN_HOLD = 2
+"""Fewest frames a sampled press lasts (67 ms): 1% of the player's presses
+are shorter (the studio's limits hold each at least 40 ms)."""
+
+SAMPLE_ODDS = {
+    "y": (0.0652, 1.43),
+    "b": (0.0314, 0.0667),
+    "a": (0.0846, 0.358),
+    "r": (0.0248, 0.0674),
+    "zr": (0.047, 0.0976),
+    "down": (0.0201, 1.31),
+    "zl": (0.0406, 0.0751),
+}
+"""Each button's odds of being pressed, and of being let go, in a frame
+where its probability equals its press threshold (:class:`ButtonSampler`),
+at :data:`SAMPLE_TEMPERATURE`, for the buttons the player's held-out jobs
+press at least :data:`MIN_PRESSES` times. Calibrated there (the three jobs
+of 2026-09-27, 20 minutes of play the game follows), open loop on each
+policy's probabilities read with the true context, so that the draws press
+each button as often (presses a minute) and hold it as long (mean frames)
+as the player: per checkpoint with its own thresholds (16 of the f12-yes
+family's, Y and down on 4 with every button's probabilities), then the
+median, around which the checkpoints scatter by a factor of 1.1 to 1.3.
+Calibrated on two of the jobs, the third is pressed as often and held as
+long too. The press odds are the player's own: fitted directly to when the
+player starts a press given f12-yes's probabilities, 0.079 for A, 0.045
+for ZR, 0.041 for ZL, 0.031 for B, 0.016 for R and 0.056 for Y."""
+
+SAMPLE_ODDS_OTHER = (0.001, 0.3)
+"""The odds of the buttons :data:`SAMPLE_ODDS` leaves out, which the
+player's held-out jobs press fewer than :data:`MIN_PRESSES` times (the
+special, X, L, plus, the d-pad but down, ...): seldom pressed even at their
+threshold, and let go like a tap. There, the 15 of them together are drawn
+0.3 times a minute (the player: 0.6; the latch 3.7 to 4.5, the special 2.7
+times a minute at its threshold of 0.05, against the player's 0.3)."""
+
+
+def sample_odds() -> tuple[np.ndarray, np.ndarray]:
+    """:data:`SAMPLE_ODDS` as float ``[22]`` press and release odds in the
+    order of :data:`~agentzero.data.controller.BUTTON_NAMES`."""
+    odds = np.array([SAMPLE_ODDS.get(name, SAMPLE_ODDS_OTHER) for name in BUTTON_NAMES])
+    return odds[:, 0], odds[:, 1]
+
+
+class ButtonSampler:
+    """Buttons drawn from per-frame probabilities, each a held state (see
+    the module docs), frame by frame as live play needs them.
+
+    A released button is pressed at a frame with probability ``h_on``; a
+    held one, once held for ``min_hold`` frames, is let go with probability
+    ``h_off``. Both follow the button's probability ``p`` through its odds
+    against its press threshold ``t``::
+
+        odds(h_on)  = press   * (odds(p) / odds(t)) ** (1 / temperature)
+        odds(h_off) = release * (odds(t) / odds(p)) ** (1 / temperature)
+
+    so ``press`` and ``release`` are the odds of pressing and of letting go
+    in a frame where ``p`` sits at the threshold, a probability twice as
+    likely (in odds) doubles the odds of pressing and halves those of
+    letting go, and the thresholds carry each checkpoint's own scale. A
+    sustained probability presses sooner the higher it is, however low, and
+    a held button is let go sooner the lower it falls; a press still lasts
+    as long as a draw keeps it. A lower ``temperature`` makes both steeper:
+    towards 0 this is the latch (pressed above the threshold at once,
+    released below it); a higher one presses more often where the
+    probability is low. ``press`` and ``release`` were calibrated at
+    :data:`SAMPLE_TEMPERATURE` (:data:`SAMPLE_ODDS`).
+    """
+
+    def __init__(
+        self,
+        thresholds: np.ndarray,
+        press: np.ndarray,
+        release: np.ndarray,
+        temperature: float = SAMPLE_TEMPERATURE,
+        min_hold: int = SAMPLE_MIN_HOLD,
+        rng: np.random.Generator | None = None,
+    ):
+        """
+        Args:
+            thresholds: float ``[n]``, each button's press threshold.
+            press: float ``[n]``, odds of pressing in a frame at the
+                threshold.
+            release: float ``[n]``, odds of letting go in a frame at the
+                threshold.
+            temperature: above 0; see above.
+            min_hold: fewest frames a press lasts.
+            rng: the draws' generator (seeded for repeatable play).
+        """
+        if temperature <= 0:
+            raise ValueError("the temperature must be above 0")
+        self.center = logit(np.clip(np.asarray(thresholds, np.float64), 1e-6, 1 - 1e-6))
+        self.press = np.log(np.asarray(press, np.float64))
+        self.release = np.log(np.asarray(release, np.float64))
+        self.temperature = float(temperature)
+        self.min_hold = int(min_hold)
+        self.rng = np.random.default_rng() if rng is None else rng
+        self.reset()
+
+    def reset(self) -> None:
+        """Everything released, as at the start of play."""
+        self.pressed = np.zeros(len(self.center), bool)
+        self.held = np.zeros(len(self.center), np.int64)
+
+    def hazards(self, probs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """float ``[n]`` each: the probabilities of pressing (released) and
+        of letting go (held) in a frame, given the frame's probabilities
+        ``[n]``."""
+        p = np.clip(np.asarray(probs, np.float64), 1e-6, 1 - 1e-6)
+        z = (logit(p) - self.center) / self.temperature
+        return expit(self.press + z), expit(self.release - z)
+
+    def step(self, probs: np.ndarray, frames: int = 1) -> np.ndarray:
+        """bool ``[n]``: the buttons pressed at this frame, given its
+        probabilities ``[n]``; ``frames``, the frames since the last step
+        (more than 1 when a live source skipped some), over which the
+        hazards add up."""
+        on, off = self.hazards(probs)
+        if frames > 1:
+            on, off = 1 - (1 - on) ** frames, 1 - (1 - off) ** frames
+        draw = self.rng.random(len(self.center))
+        start = ~self.pressed & (draw < on)
+        # A held button stayed held through the skipped frames
+        held = self.held + frames - 1
+        let_go = self.pressed & (held >= self.min_hold) & (draw < off)
+        self.pressed = (self.pressed & ~let_go) | start
+        self.held = np.where(start, 1, np.where(self.pressed, held + 1, 0))
+        return self.pressed.copy()
 
 
 class ButtonLatch:

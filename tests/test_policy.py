@@ -25,8 +25,11 @@ from agentzero.policy import play
 from agentzero.policy.actions import (
     GYRO_DPS_PER_LSB,
     LEAD_FRAMES,
+    SAMPLE_ODDS,
+    SAMPLE_ODDS_OTHER,
     STICK_SMOOTH,
     ButtonLatch,
+    ButtonSampler,
     StickSmoother,
     camera_as_gyro,
     from_replay,
@@ -35,6 +38,7 @@ from agentzero.policy.actions import (
     neutral_action,
     replay_action,
     replay_line,
+    sample_odds,
     tune_latch,
 )
 from agentzero.policy.corpus import policy_tokens
@@ -392,18 +396,104 @@ def test_adversary_reads_the_present_through_a_reversed_gradient():
     assert set(model.read(states.detach())) == {"buttons", "sticks", "gyro", "turn"}
 
 
+def sampled(probs, press=0.05, release=0.1, temperature=1.0, min_hold=2, seed=0):
+    """One button's :class:`ButtonSampler` presses over probabilities
+    ``[F]`` (its threshold 0.5)."""
+    rng = np.random.default_rng(seed)
+    buttons = ButtonSampler([0.5], [press], [release], temperature, min_hold, rng)
+    return np.array([buttons.step([p])[0] for p in probs])
+
+
+def onsets(pressed: np.ndarray) -> int:
+    return int(pressed[0] + (pressed[1:] & ~pressed[:-1]).sum())
+
+
+def test_button_sampler():
+    # The hazards: odds against the threshold's, scaled by press / release
+    buttons = ButtonSampler([0.5], [0.05], [0.1])
+    on, off = buttons.hazards([0.5])
+    assert on[0] == pytest.approx(0.05 / 1.05) and off[0] == pytest.approx(0.1 / 1.1)
+    on, off = buttons.hazards([0.75])  # odds 3: three times the odds to press
+    assert on[0] / (1 - on[0]) == pytest.approx(0.15)
+    assert off[0] / (1 - off[0]) == pytest.approx(0.1 / 3)
+    # Sustained, a probability under the threshold still presses, sooner the
+    # higher it is, and a low one seldom
+    counts = {p: onsets(sampled(np.full(3000, p))) for p in (0.02, 0.2, 0.4)}
+    assert 0 < counts[0.02] < counts[0.2] < counts[0.4]
+    # Hotter presses more where the probability is low
+    assert onsets(sampled(np.full(3000, 0.1), temperature=3)) > 2 * onsets(
+        sampled(np.full(3000, 0.1))
+    )
+    # Presses are held, not a draw per frame: far fewer than the frames' flips
+    pressed = sampled(np.full(3000, 0.5), press=0.1, release=0.1)
+    flips = np.random.default_rng(0).random(3000) < 0.5
+    assert 0.3 < pressed.mean() < 0.7 and onsets(pressed) < onsets(flips) / 4
+    # Every press lasts the minimum hold, even when let go at once
+    pressed = sampled(
+        np.tile([0.9, 0.0, 0.0, 0.0, 0.0, 0.0], 500), release=1e6, min_hold=3
+    )
+    runs = np.diff(np.flatnonzero(np.diff(np.r_[0, pressed.astype(int), 0])))[::2]
+    assert len(runs) > 10 and set(runs.tolist()) == {3}
+    # The same seed draws the same presses
+    probs = np.random.default_rng(1).random(500)
+    np.testing.assert_array_equal(sampled(probs, seed=3), sampled(probs, seed=3))
+    assert not (sampled(probs, seed=3) == sampled(probs, seed=4)).all()
+    # Towards temperature 0 it is the plain latch
+    sharp = sampled(probs, temperature=1e-3, min_hold=1)
+    np.testing.assert_array_equal(sharp, latch(probs[:, None], [0.5], [0.5], [1])[:, 0])
+    with pytest.raises(ValueError):
+        ButtonSampler([0.5], [0.05], [0.1], temperature=0)
+
+
+def test_button_sampler_counts_skipped_frames():
+    """A step after skipped frames presses as often as one step a frame."""
+    rng = np.random.default_rng(0)
+    frames = 6000
+
+    def presses(gap):
+        buttons = ButtonSampler([0.5], [0.02], [0.2], rng=rng)
+        return onsets(
+            np.array([buttons.step([0.3], gap)[0] for _ in range(frames // gap)])
+        )
+
+    one, three = presses(1), presses(3)
+    assert one > 20 and 0.7 < three / one < 1.3
+    # A press held across skipped frames counts them towards its hold
+    buttons = ButtonSampler([0.5], [1e6], [1e6], min_hold=3, rng=rng)
+    assert buttons.step([0.9])[0] and buttons.step([0.0], 2)[0]  # held 1, then 3
+    assert not buttons.step([0.0])[0]
+
+
+def test_sample_odds_cover_every_button():
+    press, release = sample_odds()
+    assert press.shape == release.shape == (len(BUTTON_NAMES),)
+    assert (press > 0).all() and (release > 0).all()
+    for name in ("zr", "zl", "a", "b", "r", "y"):
+        assert name in SAMPLE_ODDS
+    # The buttons the player seldom presses are seldom pressed
+    other = BUTTON_NAMES.index("plus")
+    assert press[other] == SAMPLE_ODDS_OTHER[0] < press.max()
+
+
 @torch.no_grad()
-def test_sampled_buttons_press_at_their_probability():
-    torch.manual_seed(0)
+def test_play_samples_held_presses():
     model = tiny_policy()
     torch.nn.init.zeros_(model.heads["buttons"].weight)
-    torch.nn.init.constant_(model.heads["buttons"].bias, -1.0)  # p = 0.27
-    frames = [(f, time.monotonic(), i) for i, f in enumerate(random_frames(1, 300)[0])]
-    out = play.run(model, iter(frames), log=io.StringIO(), button_mode="sample")
-    zr = np.mean(["zr" in a["buttons"] for a in out["actions"]])
-    assert 0.2 < zr < 0.34
-    latched = play.run(model, iter(frames), log=io.StringIO())
-    assert not any(a["buttons"] for a in latched["actions"])  # under 0.5
+    torch.nn.init.constant_(model.heads["buttons"].bias, -0.4)  # p = 0.4
+    frames = [(f, time.monotonic(), i) for i, f in enumerate(random_frames(1, 400)[0])]
+
+    def zr(**options):
+        out = play.run(model, iter(frames), log=io.StringIO(), **options)
+        return np.array(["zr" in a["buttons"] for a in out["actions"]])
+
+    # Under the threshold of 0.5: the latch never presses, the draws do, and
+    # each press is held for a while
+    assert not zr(button_mode="latch").any()
+    pressed = zr(seed=0)
+    assert pressed.any() and pressed.sum() >= 3 * onsets(pressed)
+    np.testing.assert_array_equal(zr(seed=0), pressed)
+    # Towards temperature 0, the latch
+    assert not zr(seed=0, temperature=1e-3).any()
 
 
 def test_planning_heads_summarise_the_next_frames():
@@ -916,6 +1006,14 @@ def test_sending_needs_both_flags_and_a_live_source(monkeypatch):
         with pytest.raises(SystemExit) as exit:
             play.main()
         assert exit.value.code == 2
+
+
+def test_play_refuses_a_temperature_of_zero(monkeypatch):
+    argv = ["agentzero-play", "--checkpoint", "none.pt", "--capture", "x"]
+    monkeypatch.setattr(sys, "argv", [*argv, "--button-temperature", "0"])
+    with pytest.raises(SystemExit) as exit:
+        play.main()
+    assert exit.value.code == 2
 
 
 def test_websocket_frames():
