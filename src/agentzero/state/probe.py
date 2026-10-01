@@ -226,9 +226,15 @@ def job_features(
 
 
 def write_features(
-    out: Path, store: Path, checkpoint: Path | None, name: str, device: torch.device
+    out: Path,
+    store: Path,
+    checkpoint: Path | None,
+    name: str,
+    device: torch.device,
+    mute: bool = False,
 ) -> None:
-    """Step 2: ``features-<name>.npz`` for every job of ``targets.npz``."""
+    """Step 2: ``features-<name>.npz`` for every job of ``targets.npz``
+    (``mute``: a model that hears gets no sound, what the sound adds)."""
     record, arrays = read_targets(out)
     if checkpoint is None:
         model = StateEncoder(pretrained=True).to(device).eval()
@@ -243,7 +249,7 @@ def write_features(
         key = job["name"].replace("/", "__")
         t = arrays[f"{key}__t"]
         audio = None
-        if model.config.audio:
+        if model.config.audio and not mute:
             t_s = np.load(entry / "signals.npz")["t_s"]
             audio = load_frames_audio(entry, t_s)
         got = job_features(model, entry / "frames.mp4", t, device, audio=audio)
@@ -413,6 +419,11 @@ def main() -> None:
         action="store_true",
         help="also the pretrained backbone before training (dino)",
     )
+    parser.add_argument(
+        "--mute",
+        action="store_true",
+        help="also the checkpoint without sound (<name>-mute), for a model that hears",
+    )
     parser.add_argument("--store", type=Path, default=STORE)
     parser.add_argument(
         "--score",
@@ -430,6 +441,10 @@ def main() -> None:
         print(json.dumps(record, indent=1))
     if args.features:
         write_features(args.out, args.store, args.features, args.name, device)
+        if args.mute:
+            write_features(
+                args.out, args.store, args.features, f"{args.name}-mute", device, True
+            )
     if args.control:
         write_features(args.out, args.store, None, "dino", device)
     if args.score is not None:
