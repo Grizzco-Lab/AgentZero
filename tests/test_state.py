@@ -139,7 +139,10 @@ def test_entry_targets(tmp_path):
     )
     assert out["eggs"][50] == pytest.approx(4 / 25)
     assert np.isnan(targets.entry_targets(tmp_path, None)["egg_in_hand"]).all()
-    assert set(out) == set(targets.STATE_KEYS) | set(targets.EVENT_KEYS)
+    assert set(out) == set(targets.STATE_KEYS) | set(targets.EVENT_KEYS) | set(
+        targets.WEIGHT_KEYS
+    )
+    assert np.isnan(out["ink_level"]).all() and (out["ink_level_weight"] == 0).all()
 
 
 def test_model_forward_and_loss():
@@ -273,3 +276,26 @@ def test_model_objects_head_and_loss():
         ]
         == 0
     )
+
+
+def test_ink_level_from_file_and_weighted_loss(tmp_path):
+    lines = [
+        {"frame": 0, "ink": 1.0, "source": "model"},
+        {"frame": 3, "ink": 0.5, "source": "gauge"},
+        {"frame": 4, "ink": 0.4, "source": "gauge"},  # not a store frame
+        {"frame": 6, "ink": 0.2, "source": "model"},
+    ]
+    (tmp_path / "s.jsonl").write_text("".join(json.dumps(r) + "\n" for r in lines))
+    level, weight = targets.ink_level("s", 4, tmp_path)
+    assert level[0] == 1.0 and level[1] == 0.5 and level[2] == pytest.approx(0.2)
+    assert np.isnan(level[3]) and weight[3] == 0
+    assert weight[1] == targets.GAUGE_WEIGHT and weight[2] == targets.MODEL_WEIGHT
+    assert np.isnan(targets.ink_level("none", 4, tmp_path)[0]).all()
+    out = {"ink_level": torch.tensor([[0.0, 0.0, 0.0, 0.0]])}
+    tg = {
+        "ink_level": torch.tensor([[1.0, 0.5, 0.2, float("nan")]]),
+        "ink_level_weight": torch.tensor([[0.3, 1.0, 0.3, 0.0]]),
+    }
+    parts = state_loss(out, tg, None)[1]
+    # smooth L1 (beta 0.1) of 1.0, 0.5 and 0.2 is 0.95, 0.45 and 0.15, weighted 0.3, 1, 0.3
+    assert parts["ink_level"] == pytest.approx((0.3 * 0.95 + 0.45 + 0.3 * 0.15) / 1.6)

@@ -59,6 +59,7 @@ from agentzero.state.model import (
 )
 from agentzero.state.objectness import OBJECTS, load_objects
 from agentzero.state.store import STORE, read_index
+from agentzero.state.targets import INK
 
 PATIENCE = 6
 """Validations without a better ``val`` loss before training stops."""
@@ -80,9 +81,11 @@ class StoreWindows(Dataset):
         context: int,
         stride: int,
         objects: Path = OBJECTS,
+        ink: Path = INK,
     ):
         self.store = store
         self.objects = objects
+        self.ink = ink
         self.context = context
         self.entries = []
         self.windows = []
@@ -107,7 +110,7 @@ class StoreWindows(Dataset):
             entry, own, name = self.entries[k]
             ink = np.load(entry / "ink.npz")["ink"]
             self._data[k] = (
-                T.entry_targets(entry, own),
+                T.entry_targets(entry, own, self.ink),
                 ink,
                 load_objects(self.objects / name, len(ink)),
             )
@@ -215,6 +218,11 @@ def validate(model: StateEncoder, loader: DataLoader, device: torch.device) -> d
             totals[name] = totals.get(name, 0.0) + value * len(frames)
         count += len(frames)
         for name, target in targets.items():
+            if name.endswith("_weight"):
+                continue
+            weight = targets.get(f"{name}_weight")
+            if weight is not None:  # scored where the target was read, not estimated
+                target = torch.where(weight >= 1, target, torch.nan)
             logits = out[name].float()
             if logits.dim() > target.dim():
                 score = logits.argmax(-1).float()
@@ -251,6 +259,9 @@ def main() -> None:
     parser.add_argument("--store", type=Path, default=STORE)
     parser.add_argument(
         "--objects", type=Path, default=OBJECTS, help="the objectness maps' folder"
+    )
+    parser.add_argument(
+        "--ink", type=Path, default=INK, help="the ink level files' folder"
     )
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--splits", type=Path, default=Path("splits.json"))
@@ -296,14 +307,14 @@ def main() -> None:
     index = read_index(args.store)
     rows = split_rows(index, args.splits, args.hold_out)
     train = StoreWindows(
-        args.store, rows["train"], args.context, args.stride, args.objects
+        args.store, rows["train"], args.context, args.stride, args.objects, args.ink
     )
     if args.limit_windows:
         train.windows = train.windows[: args.limit_windows]
     vals = {}
     for part in ("val", "val_azu"):
         data = StoreWindows(
-            args.store, rows[part], args.context, args.context, args.objects
+            args.store, rows[part], args.context, args.context, args.objects, args.ink
         )
         if len(data):
             step = max(1, len(data) // args.val_windows)

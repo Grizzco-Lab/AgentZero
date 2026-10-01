@@ -19,7 +19,7 @@ spatial part).
 
 **Heads.** From a frame's state output: the state heads (``timer``,
 ``eggs``, ``alive``, ``wave``, ``egg_in_hand``, ``near_basket``,
-``own_down``) and the predictive heads (``pickup_2s``, ``delivery_5s``,
+``own_down``, ``ink_level``) and the predictive heads (``pickup_2s``, ``delivery_5s``,
 ``death_3s``), one logit each but ``alive`` (5 classes) and ``wave`` (6:
 0 unused and 1 to 5); from each patch token: the dense heads ``ink``, two
 logits (team ink, enemy ink) whose sigmoids are the patch's shares, and
@@ -28,8 +28,9 @@ logits (team ink, enemy ink) whose sigmoids are the patch's shares, and
 :mod:`agentzero.state.targets` defines the targets; the loss
 (:func:`state_loss`) is binary cross-entropy on the binary heads and the
 ink shares, cross-entropy on ``alive`` and ``wave``, smooth L1 on
-``timer`` and ``eggs``, each over the frames whose target is known,
-weighted by :data:`LOSS_WEIGHTS`.
+``timer``, ``eggs`` and ``ink_level``, each over the frames whose target
+is known (``ink_level`` weighted per frame by how it was read, its
+``_weight`` companion in the targets), weighted by :data:`LOSS_WEIGHTS`.
 """
 
 import math
@@ -81,7 +82,7 @@ BINARY_HEADS = (
     "delivery_5s",
     "death_3s",
 )
-REGRESSION_HEADS = ("timer", "eggs")
+REGRESSION_HEADS = ("timer", "eggs", "ink_level")
 CLASS_HEADS = {"alive": 5, "wave": 6}
 
 LOSS_WEIGHTS = {
@@ -94,6 +95,7 @@ LOSS_WEIGHTS = {
     "egg_in_hand": 1.0,
     "near_basket": 1.0,
     "own_down": 1.0,
+    "ink_level": 1.0,
     "pickup_2s": 1.0,
     "delivery_5s": 1.0,
     "death_3s": 1.0,
@@ -262,9 +264,10 @@ class StateEncoder(nn.Module):
 
 
 def masked_mean(values: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
-    """The mean of ``values`` where ``mask``, 0 when nothing is masked in."""
+    """The mean of ``values`` weighted by ``mask`` (0 or 1 for a plain mask,
+    a weight per value otherwise), 0 when every weight is 0."""
     count = mask.sum()
-    if count == 0:
+    if count <= 0:
         return values.sum() * 0
     return (values * mask).sum() / count
 
@@ -297,7 +300,7 @@ def state_loss(
         )
         parts["objects"] = masked_mean(each, known.float())
     for name, target in targets.items():
-        if name not in output:
+        if name not in output or name.endswith("_weight"):
             continue
         known = ~torch.isnan(target)
         logits = output[name].float()
@@ -313,7 +316,11 @@ def state_loss(
             each = F.cross_entropy(
                 logits.flatten(0, -2), safe.long().flatten(), reduction="none"
             ).reshape(target.shape)
-        parts[name] = masked_mean(each, known.float())
+        weight = targets.get(f"{name}_weight")
+        if weight is not None:  # per frame, by how the target was read
+            parts[name] = masked_mean(each, known.float() * torch.nan_to_num(weight))
+        else:
+            parts[name] = masked_mean(each, known.float())
     total = sum(weights.get(name, 1.0) * value for name, value in parts.items())
     return total, {name: float(value.detach()) for name, value in parts.items()}
 

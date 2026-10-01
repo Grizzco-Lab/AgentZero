@@ -838,9 +838,17 @@ ink). `agentzero.state.signals` reads the signals from 720p frames:
   player's recordings at 155, Azu's streams at 185); water and fog of a
   teal hue pass where they are saturated enough, which is rare.
 
+The ink tank's level comes from the experiment agent's reader
+(`runs/scores/ink/<session>.jsonl`, the player's sessions only): a
+regression head weighted 1 at a frame the squid-form gauge was read on
+and 0.3 where its input-only counter estimated it, scored on the gauge
+frames. Objectness maps (`agentzero.state.objectness`, SAM 2.1 tiny
+prompted with a grid of points every fifth store frame; of each prompt's
+masks the best-scored one when it scores 0.85, covers 0.1 to 6% of the
+frame and touches no edge: the eggs, the basket, the players and the
+Salmonids, not the ground) are a dense head on the frames that have one.
 Being hit has no clean cue (the screen's edges darken only at the death
-view itself), so there is no "hit within 2 s" target yet; the ink level
-waits for the squid gauge's readings.
+view itself), so there is no "hit within 2 s" target yet.
 
 ```bash
 # The store: your 29 job segments and a 20 h subset of Azu's jobs, 448x252 at 10 Hz

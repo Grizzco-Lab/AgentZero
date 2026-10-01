@@ -16,7 +16,12 @@ not known (the loss and the metrics leave those frames out):
 - ``egg_in_hand``: the recorder carries a golden egg (their icon's badge;
   NaN while the icons are not read or the own icon is unknown);
 - ``near_basket``: the deliver prompt shows;
-- ``own_down``: the recorder is down (their icon crossed out).
+- ``own_down``: the recorder is down (their icon crossed out);
+- ``ink_level``: the ink tank's level 0..1 from the experiment agent's
+  reader (:data:`INK`, the player's sessions only), with
+  ``ink_level_weight``: :data:`GAUGE_WEIGHT` at a frame the squid-form
+  gauge was read on, :data:`MODEL_WEIGHT` where its input-only counter
+  estimated it (off by about 0.2 when the gauge comes back), 0 without.
 
 **What happens next** (the predictive heads, each 1 when the event starts
 within the horizon, in store frames at 10 Hz)
@@ -41,6 +46,14 @@ from agentzero.policy.corpus import CORPUS
 from agentzero.state import signals
 from agentzero.state.store import EVERY, FPS
 
+INK = Path(__file__).resolve().parents[3] / "runs" / "scores" / "ink"
+"""The ink level per video frame of the player's sessions
+(``<session>.jsonl``: ``frame``, ``ink`` 0..1, ``source`` gauge or model;
+its README says how far to trust it)."""
+
+GAUGE_WEIGHT = 1.0
+MODEL_WEIGHT = 0.3
+
 LABELS = CORPUS / "labels" / "v4"
 """The IDM's labels of the corpus (``<video id>/job-NN.pred.jsonl``), for
 the top players' throws."""
@@ -63,7 +76,9 @@ STATE_KEYS = (
     "egg_in_hand",
     "near_basket",
     "own_down",
+    "ink_level",
 )
+WEIGHT_KEYS = ("ink_level_weight",)
 EVENT_KEYS = ("pickup_2s", "delivery_5s", "death_3s")
 BINARY_KEYS = ("egg_in_hand", "near_basket", "own_down", *EVENT_KEYS)
 
@@ -131,6 +146,29 @@ def own_icon_of(
     return own, drop, len(throws)
 
 
+def ink_level(
+    session: str, frames: int, ink_dir: Path = INK
+) -> tuple[np.ndarray, np.ndarray]:
+    """float32 ``[frames]`` ink level per store frame and its weight (NaN
+    and 0 where the session's file has no line for the frame)."""
+    level = np.full(frames, np.nan, np.float32)
+    weight = np.zeros(frames, np.float32)
+    path = ink_dir / f"{session}.jsonl"
+    if not path.is_file():
+        return level, weight
+    for line in path.read_text().splitlines():
+        row = json.loads(line)
+        frame = row["frame"]
+        if frame % EVERY:
+            continue
+        k = frame // EVERY
+        if k >= frames:
+            break
+        level[k] = row["ink"]
+        weight[k] = GAUGE_WEIGHT if row.get("source") == "gauge" else MODEL_WEIGHT
+    return level, weight
+
+
 def confirmed_down(state: np.ndarray) -> np.ndarray:
     """bool ``[K]``: down (0) and down in :data:`CONFIRM` of the next
     :data:`CONFIRM_WINDOW` samples, from icon states (-1 not read)."""
@@ -159,7 +197,9 @@ def onsets(flag: np.ndarray) -> np.ndarray:
     return on & before
 
 
-def entry_targets(entry: Path, own: int | None) -> dict[str, np.ndarray]:
+def entry_targets(
+    entry: Path, own: int | None, ink_dir: Path = INK
+) -> dict[str, np.ndarray]:
     """Every target of an entry (see the module), float32 ``[K]`` each."""
     sig = np.load(entry / "signals.npz")
     meta = json.loads((entry / "meta.json").read_text())
@@ -196,6 +236,10 @@ def entry_targets(entry: Path, own: int | None) -> dict[str, np.ndarray]:
     rises = np.concatenate(
         [[False], (delivered[1:] > delivered[:-1]) & (delivered[:-1] >= 0)]
     )
+    if meta.get("kind") == "session":
+        level, level_weight = ink_level(meta["session"], k, ink_dir)
+    else:
+        level, level_weight = nan.copy(), np.zeros(k, np.float32)
     out = {
         "timer": timer,
         "eggs": eggs,
@@ -204,6 +248,8 @@ def entry_targets(entry: Path, own: int | None) -> dict[str, np.ndarray]:
         "egg_in_hand": egg_in_hand,
         "near_basket": near_basket,
         "own_down": own_down,
+        "ink_level": level,
+        "ink_level_weight": level_weight,
         "pickup_2s": within(onsets(egg_in_hand), PICKUP_H),
         "delivery_5s": within(rises, DELIVERY_H),
         "death_3s": within(onsets(own_down), DEATH_H),
