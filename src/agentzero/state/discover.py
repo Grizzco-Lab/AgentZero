@@ -1273,6 +1273,78 @@ def round_three(
     )
 
 
+def round_four(
+    relaxed: Path,
+    store: Path,
+    out: Path,
+    split: list[int],
+    seeds_dir: Path | None = None,
+    k: int = 12,
+    seed: int = 0,
+) -> Path:
+    """Round 4: the relaxed pass's masks nearest round 3's clusters
+    ``split`` (the mixed ones the player named after several Salmonids),
+    clustered again into ``k`` groups, each shown with the nearest names
+    as suggestions (``sheet-4.html``, ``object-names-4.json``;
+    ``clusters-4.npz`` keeps the centres and which round 3 clusters were
+    split)."""
+    masks, entry_names = load_pass(relaxed, store)
+    y = masks["pca"].astype(np.float32)
+    y /= np.linalg.norm(y, axis=1, keepdims=True) + 1e-6
+    centres3 = np.load(out / "clusters-3.npz")["centres"]
+    nearest = (y @ centres3.T).argmax(1)
+    rows = np.flatnonzero(np.isin(nearest, split))
+    sub = {key: value[rows] for key, value in masks.items()}
+    centres, label, _ = kmeans(y[rows], k, seed)
+    similarity = (y[rows] * centres[label]).sum(1)
+    ref, ref_names = references(out, seeds_dir)
+    sim = centres @ ref.T
+    suggestions = {}
+    for c in range(k):
+        seen, chips = set(), []
+        for j in np.argsort(-sim[c]):
+            name = ref_names[j].removeprefix("boxes: ")
+            if name not in seen:
+                seen.add(name)
+                chips.append((name, float(sim[c, j])))
+            if len(chips) >= 4:
+                break
+        suggestions[c] = chips
+    np.savez(
+        out / "clusters-4.npz",
+        rows=rows,
+        label=label,
+        similarity=similarity,
+        centres=centres,
+        split=np.array(split),
+    )
+    options = tuple(
+        dict.fromkeys(
+            SALMONIDS + tuple(n for n in ref_names if not n.startswith("boxes: "))
+        )
+    )
+    note = (
+        f"Round 4: the {len(rows)} things of round 3's mixed group of Salmonids "
+        f"(#{', #'.join(str(c) for c in split)}: the player, Steel Eel, Scrapper, Griller, "
+        f"Stinger, Steelhead, Mothership) split into {k} groups. Name each; a click on a "
+        'suggestion fills the name, "junk" drops a group. Hover a picture for its source.'
+    )
+    return write_sheet(
+        out / "sheet-4.html",
+        store,
+        sub,
+        entry_names,
+        label,
+        similarity,
+        centres,
+        f"{out.name}-4",
+        "object-names-4.json",
+        note,
+        options=options,
+        suggestions=suggestions,
+    )
+
+
 def main() -> None:
     """Command line entry point."""
     parser = argparse.ArgumentParser(description="Object discovery for naming.")
