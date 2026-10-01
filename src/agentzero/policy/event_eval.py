@@ -37,7 +37,13 @@ on screen or not), the truth's and the policy's on the same frames.
 
 ``--calibrate SET`` first fits each event policy's hazard scales on that
 set (:func:`calibrate`; ``azu_val``, never the test) so that its draws
-start and stop as often as the truth there, and scores it with them.
+start and stop as often as the truth there, and scores it with them;
+``--save`` also fits the other buttons' odds there
+(:func:`fit_button_odds`) and keeps both in the checkpoint
+(:func:`~agentzero.policy.events.save_calibration`), which
+``agentzero-play`` then draws with. Every event policy's score has the
+other buttons' presses a minute and holds against the truth's
+(:func:`held_buttons`), drawn with the checkpoint's odds.
 
 **Replays** (``--videos``): recorded sessions without a truth to score
 against, the bot's own live runs above all (the frames a policy saw live
@@ -53,7 +59,7 @@ Usage::
     uv run python -m agentzero.policy.event_eval --features runs/events/features/v2d
         --out runs/scores/events/ev1 --events runs/policy/ev1/best.pt
         --baselines runs/policy/f12-yes/best.pt runs/policy/advbs/best.pt
-        [--sets azu_test val] [--seeds 8] [--ablations] [--calibrate azu_val]
+        [--sets azu_test val] [--seeds 8] [--ablations] [--calibrate azu_val [--save]]
         [--videos DATASET/bot-2026-09-30_20-51-18 ...]
 """
 
@@ -67,10 +73,12 @@ import numpy as np
 import torch
 
 from agentzero.corpus.store import read_segments
+from agentzero.data.controller import BUTTON_NAMES
 from agentzero.data.session import load_session, skipped_sessions
 from agentzero.idm.actions import STICK, STICK_REST_BINS, stick_class_grid, stick_rest
 from agentzero.idm.split import read_splits
 from agentzero.policy.actions import (
+    MIN_PRESSES,
     ButtonSampler,
     StickSampler,
     StickSmoother,
@@ -91,12 +99,15 @@ from agentzero.policy.events import (
     HAZARD_SCALES,
     HAZARDS,
     ZR,
+    ZR_LATCH,
     EventDecoder,
     EventStream,
     event_arrays,
+    latch,
     load_event_policy,
     merge_gaps,
     runs_of,
+    save_calibration,
 )
 from agentzero.policy.model import KeyValues, load_policy
 from agentzero.policy.objects import (
@@ -231,11 +242,13 @@ def run_event_policy(
     free: bool,
     ablation: str = "full",
     seed: int = 0,
+    buttons: bool = False,
 ) -> dict[str, np.ndarray]:
     """One pass of an event policy over the streams, its own decoded
     actions fed back (``free``) or the true ones. Returns per stream and
-    step ``hazards`` ``[B, steps, 4]`` and, free, the decoded ``zr``,
-    ``moving`` ``[B, steps]`` and ``stick`` ``[B, steps, 2]``."""
+    step ``hazards`` ``[B, steps, 4]``, free the decoded ``zr``, ``moving``
+    ``[B, steps]`` and ``stick`` ``[B, steps, 2]``, and with ``buttons``
+    every button's probability (float16 ``[B, steps, 22]``)."""
     device = data.device
     lead = model.config.lead
     b, steps = len(streams.track), int(streams.steps.max())
@@ -257,6 +270,8 @@ def run_event_policy(
         decoder.reset(data.zr[before].cpu().numpy(), data.move[before].cpu().numpy())
     hazards = torch.zeros(b, steps, len(HAZARDS), device=device)
     out = {}
+    if buttons:
+        out["buttons"] = np.zeros((b, steps, len(BUTTON_NAMES)), np.float16)
     if free:
         out |= {
             "zr": np.zeros((b, steps), bool),
@@ -281,8 +296,11 @@ def run_event_policy(
             else:
                 inputs["actions"] = torch.from_numpy(decoder.features()).to(device)
         with torch.autocast(device.type, torch.bfloat16):
-            logits = stream.step(data.tokens[seen[:, i]], inputs, every_head=False)
+            logits = stream.step(data.tokens[seen[:, i]], inputs, every_head=buttons)
         hazards[:, i] = torch.sigmoid(logits["hazards"].float())
+        if buttons:
+            pressed = torch.sigmoid(logits["buttons"].float())
+            out["buttons"][:, i] = pressed.half().cpu().numpy()
         if decoder is not None:
             direction = torch.softmax(logits["direction"].float(), -1).cpu().numpy()
             zr, stick = decoder.step(hazards[:, i].cpu().numpy(), direction)
@@ -777,6 +795,194 @@ def calibrate(
     return scales
 
 
+BUTTON_ROUNDS = 4
+"""Rounds of :func:`fit_button_odds`' fit."""
+
+BUTTON_STEP = 10.0
+"""The most a round of :func:`fit_button_odds` multiplies or divides an
+odds by (a button the draws never pressed would otherwise jump)."""
+
+
+def held_buttons(args, data: EventData, streams: Streams, lead: int) -> np.ndarray:
+    """bool ``[B, steps, 22]``: each button held at every stream's targets:
+    the player's own presses, or for Azu's jobs the IDM's labels read as
+    ZR's are, through :data:`~agentzero.policy.events.ZR_LATCH` scaled to
+    each button's own threshold (the IDM's, tuned on the player's frames:
+    B and A 0.8, R and ZR 0.7, Y 0.65, ZL 0.6; released below 3/7 of it).
+    Read from the token cache (``args.cache``), as the tracks were."""
+    saved = torch.load(IDM, map_location="cpu", weights_only=False, mmap=True)
+    on = saved["model"]["button_thresholds"].float().numpy()
+    off = on * ZR_LATCH[1] / ZR_LATCH[0]
+    u = targets_of(data, streams, lead)
+    out = np.zeros((*u.shape, len(on)), bool)
+    read = {}
+    for b, k in enumerate(streams.track):
+        if k not in read:
+            t = data.tracks[k]
+            if t.buttons.dtype == bool:  # the player's own
+                read[k] = t.buttons
+            else:
+                probs = np.load(args.cache / f"{t.name}.npz")["button_probs"]
+                probs = probs.astype(np.float32)
+                read[k] = np.stack(
+                    [latch(probs[:, i], on[i], off[i]) for i in range(len(on))], 1
+                )
+        out[b] = read[k][u[b]]
+    return out
+
+
+def draw_buttons(
+    probs: np.ndarray,
+    thresholds: np.ndarray,
+    press: np.ndarray,
+    release: np.ndarray,
+    seed: int = 0,
+) -> np.ndarray:
+    """bool ``[B, steps, n]``: the buttons drawn from each stream's
+    probabilities ``[B, steps, n]`` as play draws them
+    (:class:`~agentzero.policy.actions.ButtonSampler` at the thresholds and
+    odds ``[n]``)."""
+    b, steps, n = probs.shape
+    sampler = ButtonSampler(
+        np.tile(thresholds, b),
+        np.tile(press, b),
+        np.tile(release, b),
+        rng=np.random.default_rng(seed),
+    )
+    out = np.zeros(probs.shape, bool)
+    for i in range(steps):
+        out[:, i] = sampler.step(probs[:, i].reshape(-1)).reshape(b, n)
+    return out
+
+
+def button_rates(pressed: np.ndarray, mask: np.ndarray) -> dict[str, np.ndarray]:
+    """Per button, from held states ``[B, steps, n]`` over the pairs of
+    frames ``mask`` ``[B, steps]`` counts: ``on`` (starts per released
+    frame), ``off`` (stops per held frame), ``starts``, ``per_min`` and
+    ``hold`` (mean frames held per start), each ``[n]``."""
+    ok = (mask[:, 1:] & mask[:, :-1])[..., None]
+    before, now = pressed[:, :-1], pressed[:, 1:]
+    released, held = ok & ~before, ok & before
+    starts = (released & now).sum((0, 1))
+    held_frames = (ok & now).sum((0, 1))
+    minutes = max(int(ok[..., 0].sum()), 1) / 1800
+    return {
+        "on": starts / np.maximum(released.sum((0, 1)), 1),
+        "off": (held & ~now).sum((0, 1)) / np.maximum(held.sum((0, 1)), 1),
+        "starts": starts,
+        "per_min": starts / minutes,
+        "hold": held_frames / np.maximum(starts, 1),
+    }
+
+
+def fit_button_odds(
+    probs: np.ndarray,
+    truth: np.ndarray,
+    mask: np.ndarray,
+    thresholds: np.ndarray,
+    seeds: int = 4,
+    rounds: int = BUTTON_ROUNDS,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Each button's press and release odds
+    (:class:`~agentzero.policy.actions.ButtonSampler`'s, at its threshold)
+    fitted so that draws from ``probs`` ``[B, steps, 22]`` press it as often
+    per released frame, and let it go as often per held frame, as ``truth``
+    does over ``mask``: as :func:`calibrate` fits the hazards, each round
+    multiplies the odds by the truth's rate over the draws' (at most
+    :data:`BUTTON_STEP` times). Buttons the truth presses fewer than
+    :data:`~agentzero.policy.actions.MIN_PRESSES` times keep the frame
+    policies' odds (:data:`~agentzero.policy.actions.SAMPLE_ODDS`), and ZR,
+    drawn from its hazards, too."""
+    press, release = (x.astype(np.float64) for x in sample_odds())
+    want = button_rates(truth, mask)
+    fit = want["starts"] >= MIN_PRESSES
+    fit[ZR] = False
+
+    def step(odds, wanted, got):
+        factor = np.clip(wanted / np.maximum(got, 1e-9), 1 / BUTTON_STEP, BUTTON_STEP)
+        return np.where(fit, odds * factor, odds)
+
+    for _ in range(rounds):
+        got = [
+            button_rates(draw_buttons(probs, thresholds, press, release, s), mask)
+            for s in range(seeds)
+        ]
+        press = step(press, want["on"], np.mean([g["on"] for g in got], 0))
+        release = step(release, want["off"], np.mean([g["off"] for g in got], 0))
+    return press, release
+
+
+SHOWN_BUTTONS = ("b", "r", "a", "y", "zl", "down", "r_stick")
+"""The buttons a score's line shows (:func:`summary_line`)."""
+
+
+def button_scores(
+    probs: np.ndarray,
+    truth: np.ndarray,
+    mask: np.ndarray,
+    thresholds: np.ndarray,
+    odds: tuple[np.ndarray, np.ndarray] | None,
+) -> dict:
+    """Each button but ZR, pressed by the truth or the draws (``odds``, else
+    the frame policies'): presses a minute and mean hold (frames), the
+    truth's and the draws'."""
+    press, release = sample_odds() if odds is None else odds
+    drawn = button_rates(draw_buttons(probs, thresholds, press, release), mask)
+    true = button_rates(truth, mask)
+    out = {}
+    for i, name in enumerate(BUTTON_NAMES):
+        if i == ZR or not (true["starts"][i] or drawn["starts"][i]):
+            continue
+        out[name] = {
+            "truth": {
+                "per_min": float(true["per_min"][i]),
+                "hold": float(true["hold"][i]),
+            },
+            "policy": {
+                "per_min": float(drawn["per_min"][i]),
+                "hold": float(drawn["hold"][i]),
+            },
+        }
+    return out
+
+
+def calibrated_buttons(
+    args, path: Path, model, data: EventData
+) -> tuple[np.ndarray, np.ndarray]:
+    """The other buttons' odds fitted on ``--calibrate``'s set
+    (:func:`fit_button_odds`), the model's own ZR and movement drawn with
+    its current hazard scales; once per checkpoint (kept in
+    ``<out>/scales.json``)."""
+    store = args.out / "scales.json"
+    known = json.loads(store.read_text()) if store.is_file() else {}
+    key = f"{path}@{args.calibrate}:buttons"
+    if key not in known:
+        lead = model.config.lead
+        streams = set_streams(data, lead)
+        probs = run_event_policy(model, data, streams, True, buttons=True)["buttons"]
+        truth = held_buttons(args, data, streams, lead)
+        mask = truths(data, streams, lead)["mask"]
+        thresholds = model.button_thresholds.cpu().numpy()
+        before = button_scores(probs, truth, mask, thresholds, None)
+        press, release = fit_button_odds(probs, truth, mask, thresholds)
+        after = button_scores(probs, truth, mask, thresholds, (press, release))
+        known[key] = {"press": press.tolist(), "release": release.tolist()}
+        store.write_text(json.dumps(known, indent=1) + "\n")
+        print(
+            f"{path}: other buttons fitted on {args.calibrate}, presses a minute "
+            "(truth; frame policies' odds -> fitted): "
+            + ", ".join(
+                f"{n} {after[n]['truth']['per_min']:.1f}; "
+                f"{before[n]['policy']['per_min']:.1f} -> {after[n]['policy']['per_min']:.1f}"
+                for n in SHOWN_BUTTONS
+                if n in after and n in before
+            ),
+            flush=True,
+        )
+    found = known[key]
+    return np.asarray(found["press"]), np.asarray(found["release"])
+
+
 def run_name(path: Path) -> str:
     """A checkpoint's name in the scores: its run's, with the file's stem
     when it is not ``best`` (``f12-yes-azu@last``)."""
@@ -794,17 +1000,27 @@ def summary_line(row: dict) -> str:
             f"{r['policy']['per_min']:.0f}/min ({r['truth']['per_min']:.0f})"
         )
     auc_row = " ".join(f"{h} {row['teacher'][h]['auc']:.2f}" for h in HAZARDS)
-    return "; ".join(parts) + f"; AUC {auc_row}"
+    line = "; ".join(parts) + f"; AUC {auc_row}"
+    if "buttons" in row:  # presses a minute, the draws' (the truth's)
+        line += "; per min " + " ".join(
+            f"{n} {r['policy']['per_min']:.1f} ({r['truth']['per_min']:.1f})"
+            for n, r in row["buttons"].items()
+            if n in SHOWN_BUTTONS
+        )
+    return line
 
 
-def calibrated_scales(args, path: Path, model, device) -> dict[str, float]:
-    """The hazard scales fitted on ``--calibrate``'s set, once per
-    checkpoint (kept in ``<out>/scales.json``)."""
+def calibrated_scales(
+    args, path: Path, model, device, data: EventData | None = None
+) -> dict[str, float]:
+    """The hazard scales fitted on ``--calibrate``'s set (``data``, loaded
+    when not given), once per checkpoint (kept in ``<out>/scales.json``)."""
     store = args.out / "scales.json"
     known = json.loads(store.read_text()) if store.is_file() else {}
     key = f"{path}@{args.calibrate}"
     if key not in known:
-        data = load_sets(args, [args.calibrate], device)[args.calibrate]
+        if data is None:
+            data = load_sets(args, [args.calibrate], device)[args.calibrate]
         known[key] = calibrate(model, data)
         store.write_text(json.dumps(known, indent=1) + "\n")
         print(f"{path}: scales fitted on {args.calibrate}: {known[key]}", flush=True)
@@ -826,6 +1042,12 @@ def main() -> None:
         metavar="SET",
         help="fit each event policy's hazard scales on this set first (azu_val)",
     )
+    parser.add_argument(
+        "--save",
+        action="store_true",
+        help="with --calibrate: fit the other buttons' odds too and keep both "
+        "in each event checkpoint",
+    )
     parser.add_argument("--cache", type=Path, default=CACHE / "v4")
     parser.add_argument("--scene", type=Path, default=CACHE / "scene")
     parser.add_argument("--corpus-dir", type=Path, default=CORPUS)
@@ -841,12 +1063,23 @@ def main() -> None:
         help="the named groups the features were made with (for --videos)",
     )
     args = parser.parse_args()
+    if args.save and not args.calibrate:
+        parser.error("--save needs --calibrate")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     args.out.mkdir(parents=True, exist_ok=True)
     result_path = args.out / "out.json"
     result = json.loads(result_path.read_text()) if result_path.is_file() else {}
     groups = json.loads((args.features / "groups.json").read_text())["groups"]
     kinds = [group_kind(g["name"]) for g in groups]
+    if args.save:  # the draws fitted on validation, into the checkpoints
+        data = load_sets(args, [args.calibrate], device)[args.calibrate]
+        for path in args.events:
+            model = load_event_policy(path, device)
+            model.hazard_scales = calibrated_scales(args, path, model, device, data)
+            odds = calibrated_buttons(args, path, model, data)
+            save_calibration(path, model.hazard_scales, odds, args.calibrate)
+            print(f"{path}: its fitted draws kept in the checkpoint", flush=True)
+        del data
     if args.videos:  # first: quick, and their inputs are cached for other runs
         result["replays"] = replay(args, device)
         result_path.write_text(json.dumps(result, indent=1) + "\n")
@@ -866,6 +1099,7 @@ def main() -> None:
         steps = int(single.steps.max())
         conditions = slot_conditions(data, single, kinds, steps)
         scene = None
+        pressed = None  # every button's truth, made once for the event policies
         for path in args.baselines:
             began = time.time()
             model = load_policy(path, device)
@@ -910,7 +1144,10 @@ def main() -> None:
                 taught = run_event_policy(model, data, single, False, ablation)
                 h = taught["hazards"]
                 scores = {name: h[..., k] for k, name in enumerate(HAZARDS)}
-                free = run_event_policy(model, data, seeded, True, ablation)
+                full = ablation == "full"
+                free = run_event_policy(
+                    model, data, seeded, True, ablation, buttons=full
+                )
                 if ablation == "full":  # the frames, for readings of one's own
                     np.savez_compressed(
                         args.out / f"{set_name}-{run_name(path)}.npz",
@@ -934,6 +1171,16 @@ def main() -> None:
                     "conditional": conds[0]
                     | {"policy": mean_scores([c["policy"] for c in conds])},
                 }
+                if full:  # the other buttons, drawn with the checkpoint's odds
+                    if pressed is None:
+                        pressed = held_buttons(args, data, seeded, 4)
+                    row["buttons"] = button_scores(
+                        free["buttons"],
+                        pressed,
+                        truth_seeded["mask"],
+                        model.button_thresholds.cpu().numpy(),
+                        model.button_odds,
+                    )
                 key = run_name(path) + ("" if ablation == "full" else f":{ablation}")
                 keep(set_name, key, row, began)
     print(f"done; {result_path}", flush=True)

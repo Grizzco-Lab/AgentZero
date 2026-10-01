@@ -51,7 +51,12 @@ with odds 1, so the draws' odds are the hazards' own (times a scale per
 hazard, :data:`HAZARD_SCALES`, fitted to the validation rates): the
 minimum holds, the skipped frames and the stick's direction kept while the
 policy backs it all work as before, the direction drawn from the direction
-head.
+head. The other buttons are drawn as a frame policy's
+(:func:`~agentzero.policy.model.button_sampler`), with odds fitted to the
+validation rates too (``button_odds``): the frame policies' own
+(:data:`~agentzero.policy.actions.SAMPLE_ODDS`) were fitted to f12-yes's
+probabilities. :func:`save_calibration` keeps both in the checkpoint, so
+``agentzero-play`` draws with them.
 """
 
 import math
@@ -355,6 +360,12 @@ class EventPolicy(Policy):
         self.action_proj = zero_linear(len(ACTION_FEATURES), d) if c.actions else None
         self.hazard_head = nn.Linear(width, len(HAZARDS))
         self.direction_head = nn.Linear(width, PUSH_CLASSES)
+        self.hazard_scales: dict[str, float] | None = None
+        """Each hazard's odds multiplier in the draws (None:
+        :data:`HAZARD_SCALES`), a checkpoint's own when fitted."""
+        self.button_odds: tuple[np.ndarray, np.ndarray] | None = None
+        """The other buttons' press and release odds when fitted (None: the
+        frame policies' own, :data:`~agentzero.policy.actions.SAMPLE_ODDS`)."""
 
     def objects(self, slot_group: torch.Tensor, slot_box: torch.Tensor) -> torch.Tensor:
         """``[..., d_model]`` from the slots (``slot_group`` long ``[...,
@@ -419,14 +430,50 @@ def build_event_policy(config: EventConfig, idm: dict | None = None) -> EventPol
 
 
 def load_event_policy(path, device: str | torch.device = "cpu") -> EventPolicy:
-    """An event policy from its checkpoint, in eval mode."""
+    """An event policy from its checkpoint, in eval mode, with its fitted
+    draws (:func:`save_calibration`) when it has them: ``hazard_scales``
+    (else :data:`HAZARD_SCALES`) and ``button_odds``, the other buttons'
+    press and release odds (else None: the frame policies' own)."""
     saved = torch.load(path, map_location="cpu", weights_only=False)
     config = dict(saved["config"])
     config["horizons"] = tuple(config.get("horizons", ()))
     model = EventPolicy(EventConfig(**config))
     model.load_state_dict(saved["model"])
     model.hazard_scales = saved.get("hazard_scales", dict(HAZARD_SCALES))
+    odds = saved.get("button_odds")
+    model.button_odds = None
+    if odds is not None:
+        model.button_odds = (
+            np.asarray(odds["press"], np.float64),
+            np.asarray(odds["release"], np.float64),
+        )
     return model.to(device).eval()
+
+
+def save_calibration(
+    path: Path,
+    hazard_scales: dict[str, float],
+    button_odds: tuple[np.ndarray, np.ndarray],
+    fitted_on: str,
+) -> None:
+    """Keep an event policy's fitted draws in its checkpoint, which
+    :func:`load_event_policy` (and so ``agentzero-play``) reads:
+    ``hazard_scales``, ``button_odds`` (press and release odds per button,
+    in the order of :data:`~agentzero.data.controller.BUTTON_NAMES`) and
+    ``calibration`` (the set they were fitted on). Written to a new file
+    first, then moved over the old one."""
+    path = Path(path)
+    saved = torch.load(path, map_location="cpu", weights_only=False)
+    press, release = button_odds
+    saved["hazard_scales"] = {k: float(v) for k, v in hazard_scales.items()}
+    saved["button_odds"] = {
+        "press": [float(x) for x in press],
+        "release": [float(x) for x in release],
+    }
+    saved["calibration"] = {"set": fitted_on}
+    part = path.with_name(path.name + ".part")
+    torch.save(saved, part)
+    part.replace(path)
 
 
 def is_event_policy(saved: dict) -> bool:

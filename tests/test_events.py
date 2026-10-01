@@ -334,3 +334,50 @@ def test_encoder_reads_a_live_stream_as_a_stored_entry(tmp_path):
     np.testing.assert_allclose(
         np.stack(live), stored["state"].astype(np.float32), atol=0.05, rtol=0.05
     )
+
+
+def test_button_odds_fit_the_truths_rates():
+    from agentzero.policy.actions import sample_odds
+    from agentzero.policy.event_eval import button_rates, draw_buttons, fit_button_odds
+
+    rng = np.random.default_rng(0)
+    probs = rng.uniform(0.0, 0.7, (4, 3000, len(BUTTON_NAMES))).astype(np.float16)
+    thresholds = np.full(len(BUTTON_NAMES), 0.5)
+    press, release = sample_odds()
+    # The truth: the same probabilities drawn with B pressed 3 times as
+    # readily and let go half as readily
+    b = BUTTON_NAMES.index("b")
+    want_press, want_release = press.copy(), release.copy()
+    want_press[b] *= 3
+    want_release[b] /= 2
+    truth = draw_buttons(probs, thresholds, want_press, want_release, seed=99)
+    mask = np.ones(probs.shape[:2], bool)
+    fitted = fit_button_odds(probs, truth, mask, thresholds)
+    got = button_rates(draw_buttons(probs, thresholds, *fitted, seed=7), mask)
+    true = button_rates(truth, mask)
+    assert abs(got["per_min"][b] / true["per_min"][b] - 1) < 0.15
+    assert abs(got["hold"][b] / true["hold"][b] - 1) < 0.15
+    assert fitted[0][ZR] == press[ZR]  # drawn from its hazards instead
+
+
+def test_fitted_draws_ride_in_the_checkpoint(tmp_path):
+    from agentzero.policy.events import (
+        load_event_policy,
+        save_calibration,
+        to_config_dict,
+    )
+    from agentzero.policy.model import button_sampler
+
+    path = tmp_path / "best.pt"
+    torch.save({"config": to_config_dict(TINY), "model": tiny().state_dict()}, path)
+    assert load_event_policy(path).button_odds is None
+    press = np.linspace(0.01, 0.2, len(BUTTON_NAMES))
+    release = np.linspace(0.05, 0.5, len(BUTTON_NAMES))
+    scales = dict.fromkeys(HAZARDS, 1.5)
+    save_calibration(path, scales, (press, release), "azu_val")
+    model = load_event_policy(path)
+    assert model.hazard_scales == scales
+    sampler = button_sampler(model)
+    np.testing.assert_allclose(np.exp(sampler.press), press)
+    np.testing.assert_allclose(np.exp(sampler.release), release)
+    assert not list(tmp_path.glob("*.part"))

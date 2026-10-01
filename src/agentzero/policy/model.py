@@ -861,7 +861,10 @@ def button_sampler(
 ) -> ButtonSampler:
     """The draws the policy's buttons go through by default (see
     :mod:`agentzero.policy.actions`): its press thresholds with the
-    calibrated odds (:data:`~agentzero.policy.actions.SAMPLE_ODDS`)."""
-    press, release = sample_odds()
+    calibrated odds (:data:`~agentzero.policy.actions.SAMPLE_ODDS`), or the
+    checkpoint's own when it has them (``button_odds``, an event policy's,
+    :func:`~agentzero.policy.events.save_calibration`)."""
+    odds = getattr(model, "button_odds", None)
+    press, release = sample_odds() if odds is None else odds
     thresholds = model.button_thresholds.cpu().numpy()
     return ButtonSampler(thresholds, press, release, temperature, rng=rng)

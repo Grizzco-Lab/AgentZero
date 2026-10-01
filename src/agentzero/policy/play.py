@@ -70,7 +70,9 @@ every third frame, the object slots, its own last actions fed back), and
 its ZR and left stick come from its hazards and direction head through the
 same held-state draws (:class:`~agentzero.policy.events.EventDecoder`, at
 ``--stick-temperature``); its other buttons, camera and the rest are
-decoded as above.
+decoded as above, with the draws its checkpoint keeps when fitted (the
+hazard scales and the other buttons' odds,
+:func:`~agentzero.policy.events.save_calibration`).
 
 **Output.** A summary line per second (``--print`` prints every action),
 ``--record FILE`` writes the actions as a ``.jsonl`` with ``t_ms`` that

@@ -1111,13 +1111,36 @@ from the 720p file). On 300 frames of a held-out session the median
 cosine is 1.000 and the 10th percentile 0.999. The slots' groups agree
 on 87% of the frames.
 
-Two things are not settled for live play yet:
+**The draws are fitted before play** and kept in the checkpoint
+(`--calibrate azu_val --save`, below), which `agentzero-play` reads:
 
-- **The other buttons** are drawn with the odds calibrated for
-  f12-yes's probabilities (`SAMPLE_ODDS`). On 30 s of your held-out
-  session ev1 pressed B and R 23 times a minute each, against your 5.
-- **The frame time** was 46 ms at the median and 82 ms at p95 beside
-  five other jobs on the GPU. It needs measuring on an idle GPU.
+- the hazard scales;
+- the other buttons' press and release odds.
+
+The other buttons' odds are fitted the same way as the hazard scales: on
+the encoder's held-out videos, so that the draws press each button as
+often, and hold it as long, as Azu does there. His presses are the IDM's
+labels read as ZR's are, through ZR's latch scaled to each button's own
+threshold. Before, the frame policies' odds (`SAMPLE_ODDS`, fitted to
+f12-yes's probabilities on your play) drew ev1's B and R 0.8 times as
+often as Azu there, A 1.8 times, ZL 1.3 times, and the special almost
+never.
+
+Presses a minute, drawn by ev1 with the fitted odds, and the truth's:
+
+| | B | R | A | ZL | Y | special |
+|---|---|---|---|---|---|---|
+| Azu's test video: ev1 | 23.9 | 21.6 | 8.5 | 22.5 | 0.2 | 1.7 |
+| Azu's test video: Azu | 22.8 | 24.8 | 9.3 | 21.6 | 0.2 | 0.9 |
+| your held-out sessions: ev1 | 26.1 | 16.3 | 8.4 | 24.4 | 0.6 | 2.9 |
+| your held-out sessions: you | 29.9 | 7.9 | 9.1 | 23.9 | 5.2 | 0.3 |
+
+On your sessions, B, A and ZL come out at your own rates. R is twice
+yours: Azu presses it three times as often as you do. The special stays
+blocked by the studio's limits unless you allow it. An earlier 30 s
+check had found ev1 pressing B 23 times a minute against your 5, but
+over the whole 0.95 h you press it 30 times a minute. ev1-all's fitted
+draws are alike (on the test video: B 27.0, R 22.7, A 7.0, ZL 25.2).
 
 ```bash
 # The encoder's state and object slots of the store's entries and the test jobs (GPU)
@@ -1129,6 +1152,10 @@ uv run python -m agentzero.policy.event_train --features runs/events/features/v2
 uv run python -m agentzero.policy.event_eval --features runs/events/features/v2d \
     --out runs/scores/events/ev1 --events runs/policy/ev1/best.pt --ablations \
     --baselines runs/policy/f12-yes/best.pt --videos $D/bot-2026-09-30_20-51-18
+# Fit the draws on the encoder's held-out videos and keep them in the checkpoint
+# (before playing it; then scored with them on --sets)
+uv run python -m agentzero.policy.event_eval --features runs/events/features/v2d \
+    --out runs/scores/events/live --events runs/policy/ev1/best.pt --calibrate azu_val --save
 ```
 
 The feature cache pins the named groups it was made with
@@ -1149,11 +1176,14 @@ holds the 41 groups of rounds 1 and 2 (SHA-1 `cf97260`). v2d predicts the
   policies press ZR twice as often.
 - Replaying the bot's standstill, the event policies walk; the frame
   policies, the control on the same data too, keep still.
-- The encoder's state and the slots hardly change the ranking, but the
-  policy shoots more readily at a Salmonid by the crosshair with them.
-  The slots find few Salmonids. Of the threats they have only mixed
-  groups (Cohock + Steelhead, Fish Stick, Flyfish + Steel Eel): no
-  Stinger towers, Maws, missiles or bombs.
+- Objects as inputs, v2d's slots, change nothing measurable on their
+  own: hazard AUC within 0.02 either way, of mixed sign, and the shots
+  at a Salmonid by the crosshair within the interval of the policy
+  without them. With the encoder's state beside them, the policy shoots
+  at a Salmonid more readily than the one with neither. The slots find
+  few Salmonids. Of the threats they have only mixed groups (Cohock +
+  Steelhead, Fish Stick, Flyfish + Steel Eel): no Stinger towers, Maws,
+  missiles or bombs. So this tests v2d's slots, not objects in general.
 - On your sessions they rank the movement's starts better and ZR's
   starts worse (your quick re-presses).
 
@@ -1305,7 +1335,11 @@ when it shoots.**
   differs by +0.023 on ZR's stop, interval [+0.014, +0.030]. It differs
   by -0.005 to -0.007 on the rest, two of those intervals clear of 0 the
   other way.
-- ev1-noobj, without slots but with the state, sits between them.
+- The slots alone (ev1 against ev1-noobj, both with the state): ZR's
+  stop +0.017 [+0.010, +0.024], its start 0.000 [-0.007, +0.006], the
+  movement's start -0.006 [-0.011, -0.000] and stop -0.009 [-0.013,
+  -0.005]. On your sessions ZR's stop goes the other way, -0.012
+  [-0.020, -0.004], and the rest stay within 0.004 (intervals across 0).
 - Emptying ev1's slots at test time, or taking them from another moment
   of the same video, moves its AUCs by 0.005 at most and its
   cross-entropies in the fourth decimal.
@@ -1331,7 +1365,8 @@ slots show (90% intervals of the ratio from 30 s blocks):
 
 - With the encoder's state and slots, ev1 shoots at a Salmonid by the
   crosshair more readily than without them. ev1-tok's ratio is lower by
-  0.25 [0.11, 0.39].
+  0.25 [0.11, 0.39]; ev1-noobj's, without the slots, by 0.11 [-0.03,
+  0.26], an interval across 0.
 - Taking either input away at test time takes ev1 most of the way down.
   Those draws were not kept, so they have no intervals.
 - More data without them does not do it: ev1-all is the flattest.
