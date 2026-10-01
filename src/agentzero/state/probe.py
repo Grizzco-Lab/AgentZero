@@ -309,9 +309,71 @@ def ridge(
     return b @ solve(gram, cross, best) + ym
 
 
-def score(out: Path, names: list[str]) -> dict:
+WEAPONS = (
+    Path(__file__).resolve().parents[3] / "runs" / "scores" / "weapons-sessions.json"
+)
+"""The weapon in hand per wave of the player's sessions (the experiment
+agent's banner reader): ``{session: {wave: {key, en, ...}}}``."""
+
+MIN_WEAPON_EXAMPLES = 100
+"""Held-out examples a weapon class needs to count in the mean over
+classes."""
+
+
+def weapon_classes(
+    keys: list[str], arrays: dict, store: Path, path: Path = WEAPONS
+) -> np.ndarray | None:
+    """The weapon class in hand at each held-out example (the part of
+    Lean's key before ``_``: Shooter, Roller, Charger, ...; ``-`` outside
+    the waves, ``?`` unread), None without the weapons file."""
+    if not path.is_file():
+        return None
+    weapons = json.loads(path.read_text())
+    out = []
+    for key in keys:
+        session, segment = key.split("__")
+        meta = json.loads(
+            (store / session_entry(session, segment) / "meta.json").read_text()
+        )
+        t = arrays[f"{key}__t"] / 30
+        cls = np.full(len(t), "-", dtype=object)
+        for wave in meta.get("waves", []):
+            info = weapons.get(session, {}).get(str(wave["wave"])) or {}
+            name = info.get("key") or "?"
+            inside = (t >= wave["start_s"]) & (t <= wave["end_s"])
+            cls[inside] = name.split("_")[0]
+        out.append(cls)
+    return np.concatenate(out)
+
+
+def per_weapon(
+    pred: np.ndarray, y: np.ndarray, classes: np.ndarray, binary: bool = True
+) -> dict:
+    """The score (AUC, or Pearson's r for the turn) within each weapon class
+    and their mean over the classes in the waves with
+    :data:`MIN_WEAPON_EXAMPLES` examples: the gate's number. A single ridge
+    ranks frames badly across weapons whose shots start at rates from 3 to
+    27%, which the pooled score mixes in."""
+    each = {}
+    for c in sorted(set(classes)):
+        m = classes == c
+        value = score_of(pred[m], y[m], binary)
+        each[c] = None if value is None else round(value, 4)
+    counted = [
+        v
+        for c, v in each.items()
+        if v is not None
+        and c not in ("-", "?")
+        and (classes == c).sum() >= MIN_WEAPON_EXAMPLES
+    ]
+    return {"mean": float(np.mean(counted)) if counted else None, "classes": each}
+
+
+def score(out: Path, names: list[str], store: Path = STORE) -> dict:
     """Step 3: every feature set of every ``features-<name>.npz`` probed
-    for every target; ``scores.json``."""
+    for every target; ``scores.json`` (with, per yes/no target and set,
+    score within each weapon class and their mean, ``per_weapon``: the
+    gate reads the mean, the pooled score is a footnote)."""
     record, arrays = read_targets(out)
     results: dict = {"examples": {}, "targets": {}}
     sets = {}
@@ -328,6 +390,7 @@ def score(out: Path, names: list[str]) -> dict:
     groups = np.concatenate(
         [np.full(len(arrays[f"{k}__t"]), i) for i, k in enumerate(fit_keys)]
     )
+    classes = weapon_classes(test_keys, arrays, store)
     for target in (
         "shot_start",
         "throw_start",
@@ -359,6 +422,10 @@ def score(out: Path, names: list[str]) -> dict:
                 x_fit[ok_fit], y_fit[ok_fit], groups[ok_fit], x_test[ok_test], binary
             )
             entry[set_name] = score_of(pred, y_test[ok_test], binary)
+            if classes is not None:
+                entry.setdefault("per_weapon", {})[set_name] = per_weapon(
+                    pred, y_test[ok_test], classes[ok_test], binary
+                )
             per_job = {}
             offset = 0
             for k in test_keys:
@@ -385,18 +452,25 @@ def score(out: Path, names: list[str]) -> dict:
 
 
 def summary(results: dict) -> str:
+    """One line per target: the best set by its mean within the weapon
+    classes (the gate), and pooled (a footnote)."""
     lines = []
     for target, entry in results["targets"].items():
-        best = max(
-            ((k, v) for k, v in entry.items() if isinstance(v, float)),
-            key=lambda kv: kv[1],
-            default=(None, None),
-        )
+        pooled = [(k, v) for k, v in entry.items() if isinstance(v, float)]
+        within = [
+            (k, v["mean"])
+            for k, v in entry.get("per_weapon", {}).items()
+            if v["mean"] is not None
+        ]
+        best = max(within or pooled, key=lambda kv: kv[1], default=(None, None))
+        if best[0] is None:
+            continue
         ref = entry.get("reference", {})
+        kind = "within weapons" if within else "pooled"
         lines.append(
-            f"{target} ({entry['examples']['test']} held-out examples): best {best[0]} {best[1]:.2f}"
+            f"{target}: best {best[0]} {best[1]:.2f} {kind} (pooled {entry.get(best[0], float('nan')):.2f})"
             + (
-                f", the policy's state {ref['policy_state']:.2f}"
+                f", the policy's state {ref['policy_state']:.2f} pooled"
                 if "policy_state" in ref
                 else ""
             )
@@ -451,7 +525,7 @@ def main() -> None:
         names = args.score or sorted(
             p.stem[len("features-") :] for p in args.out.glob("features-*.npz")
         )
-        results = score(args.out, names)
+        results = score(args.out, names, args.store)
         print("done; " + summary(results), flush=True)
 
 
