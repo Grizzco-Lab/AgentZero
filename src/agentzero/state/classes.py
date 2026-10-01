@@ -186,11 +186,40 @@ def round_three_groups(out: Path, names3: dict | None) -> tuple[np.ndarray, list
     return table, groups
 
 
+def round_four_groups(
+    out: Path, names4: dict | None, groups: list[dict]
+) -> tuple[np.ndarray | None, np.ndarray | None, np.ndarray, list[dict]]:
+    """Round 4's split of mixed round 3 clusters (:func:`agentzero.state.discover.round_four`):
+    its centres, the round 3 clusters it split, each of its groups' group
+    (-1: round 3 decides, -2: junk) and the groups with its names added."""
+    path = out / "clusters-4.npz"
+    if names4 is None or not path.is_file():
+        return None, None, np.zeros(0, np.int64), groups
+    data = np.load(path)
+    groups = [dict(g) for g in groups]
+    by_name = {g["name"]: i for i, g in enumerate(groups)}
+    table = np.full(len(data["centres"]), -1, np.int64)
+    for c, entry in names4.get("clusters", {}).items():
+        name = (entry.get("name") or "").strip()
+        if not name:
+            continue
+        if name.lower() == "junk":
+            table[int(c)] = -2
+            continue
+        if name not in by_name:
+            by_name[name] = len(groups)
+            groups.append({"name": name, "clusters": []})
+        table[int(c)] = by_name[name]
+        groups[by_name[name]].setdefault("round4", []).append(int(c))
+    return data["centres"].astype(np.float32), data["split"], table, groups
+
+
 def write_classes_relaxed(
     relaxed: Path,
     out: Path,
     names3_path: Path | None,
     min_similarity: float = MIN_SIMILARITY,
+    names4_path: Path | None = None,
 ) -> list[dict]:
     """``classes.npz`` beside every entry of the relaxed pass and
     ``groups.json``, its masks named by round 3 (each mask's nearest round 3
@@ -203,6 +232,12 @@ def write_classes_relaxed(
         else None,
     )
     centres = np.load(out / "clusters-3.npz")["centres"].astype(np.float32)
+    names4 = (
+        json.loads(names4_path.read_text())
+        if names4_path and names4_path.is_file()
+        else None
+    )
+    centres4, split, table4, groups = round_four_groups(out, names4, groups)
     count = 0
     for path in sorted(relaxed.rglob("masks.npz")):
         data = np.load(path)
@@ -212,8 +247,16 @@ def write_classes_relaxed(
             y /= np.linalg.norm(y, axis=1, keepdims=True) + 1e-6
             sim = y @ centres.T
             best = sim.argmax(1)
+            group = table[best]
+            if centres4 is not None:
+                inside = np.isin(best, split)
+                if inside.any():
+                    named = table4[(y[inside] @ centres4.T).argmax(1)]
+                    group[inside] = np.where(
+                        named == -2, -1, np.where(named >= 0, named, group[inside])
+                    )
             group = np.where(
-                sim[np.arange(len(best)), best] >= min_similarity, table[best], -1
+                sim[np.arange(len(best)), best] >= min_similarity, group, -1
             )
         result = frames_classes(data, group, len(groups))
         partial = path.with_name(".classes.part.npz")
@@ -225,6 +268,7 @@ def write_classes_relaxed(
             {
                 "groups": groups,
                 "names3": None if names3_path is None else str(names3_path),
+                "names4": None if names4_path is None else str(names4_path),
                 "min_similarity": min_similarity,
                 "entries": count,
             },
@@ -420,10 +464,13 @@ def main() -> None:
         "--relaxed", type=Path, help="name the relaxed pass's masks by round 3 instead"
     )
     parser.add_argument("--names3", type=Path, help="round 3's object-names-3.json")
+    parser.add_argument("--names4", type=Path, help="round 4's object-names-4.json")
     parser.add_argument("--clusters2", type=Path, default=OUT / "clusters-2.npz")
     args = parser.parse_args()
     if args.relaxed:
-        write_classes_relaxed(args.relaxed, OUT, args.names3, args.min_similarity)
+        write_classes_relaxed(
+            args.relaxed, OUT, args.names3, args.min_similarity, args.names4
+        )
         return
     write_classes(
         args.masks,
