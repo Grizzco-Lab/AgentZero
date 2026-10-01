@@ -9169,9 +9169,25 @@
           any of them, and the richer spatial inputs read linearly do no better
           than the policy's own: feeding them in as they are would not teach it
           to start shooting. The next turn comes from the history (the state),
-          not the picture, as the ablation found. Still open: the crosshair's
-          region at full resolution read non-linearly, and object positions from
-          a detector once there are labels for one.
+          not the picture, as the ablation found. The crosshair's region at full
+          resolution (SigLIP's central 4 × 4 patches, the IDM map's 24 cells
+          around the reticle), read by ridge and by a small two-layer network,
+          does no better either: a shot's start 0.63 and 0.61 from SigLIP, 0.69
+          and 0.66 from the IDM's map, against the policy's own 0.65 and its
+          state's 0.71 and 0.72. A shot's start is not in single frames at the
+          resolution we encode; what is left is where the Salmonids are, which
+          needs a detector, which needs labels.
+        </p>
+        <p>
+          <b>Pre-labelling, zero-shot.</b> Two open-vocabulary detectors,
+          prompted with words alone, against people's boxes on the 481 labelled
+          frames (IoU 0.5): OWLv2 finds Salmonids at AP50 0.24 (best F1 0.31;
+          recall reaches 0.75 at low scores), golden eggs 0.04; Grounding DINO
+          Salmonids 0.16, golden eggs 0.36 (best F1 0.43, recall up to 0.72). At
+          the scores that find most objects the frames fill with boxes on ink,
+          the HUD and walls: as pre-labels they would have a person reject more
+          than accept. A few hundred accepted boxes across sessions and a D-FINE
+          fine-tuned on them is the cheaper path.
         </p>
         <p>
           <b>The buttons come from the picture, the camera from the motion.</b>
