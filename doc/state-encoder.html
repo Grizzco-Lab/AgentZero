@@ -1,0 +1,3251 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AgentZero State Encoder</title>
+    <meta
+      name="description"
+      content="The planned state encoder of AgentZero's policy: a fine-tuned DINOv2 frame encoder, a temporal transformer over 1.6 s and heads trained on the signals the game itself gives."
+    />
+    <script>
+      // The chosen language and theme before the first paint (English and
+      // the system's theme by default; the keys are the whiteboard's)
+      try {
+        if (localStorage.getItem("agentzero-doc-lang") === "zh") {
+          document.documentElement.dataset.show = "zh";
+          document.documentElement.lang = "zh-Hans";
+        }
+        const theme = localStorage.getItem("agentzero-doc-theme");
+        if (theme === "light" || theme === "dark")
+          document.documentElement.dataset.theme = theme;
+      } catch {
+        // No storage: the defaults
+      }
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+    />
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0f1216;
+        --panel: #161b21;
+        --inset: #1d232b;
+        --line: #2b333d;
+        --text: #e7eaef;
+        --muted: #9aa5b3;
+        --faint: #6b7686;
+        --video: #4d9bff;
+        --audio: #f0a93a;
+        --time: #2fb5a4;
+        --head: #e46f8e;
+        --seq: #a78bfa;
+        --video-bg: rgba(77, 155, 255, 0.12);
+        --audio-bg: rgba(240, 169, 58, 0.13);
+        --time-bg: rgba(47, 181, 164, 0.13);
+        --head-bg: rgba(228, 111, 142, 0.13);
+        --seq-bg: rgba(167, 139, 250, 0.14);
+        --sans:
+          "Inter", "Noto Sans SC", "Noto Sans CJK SC", "Source Han Sans SC",
+          "PingFang SC", "Microsoft YaHei", ui-sans-serif, system-ui,
+          -apple-system, "Segoe UI", sans-serif;
+        --mono:
+          "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo,
+          "Noto Sans SC", "Noto Sans CJK SC", "Source Han Sans SC",
+          "PingFang SC", "Microsoft YaHei", monospace;
+      }
+      @media (prefers-color-scheme: light) {
+        :root:not([data-theme="dark"]) {
+          color-scheme: light;
+          --bg: #f4f6f8;
+          --panel: #ffffff;
+          --inset: #eef1f5;
+          --line: #d7dde5;
+          --text: #121821;
+          --muted: #536072;
+          --faint: #7a8698;
+          --video: #1f6fe0;
+          --audio: #b86e00;
+          --time: #0f8a7b;
+          --head: #c23d62;
+          --seq: #6a4fd0;
+          --video-bg: rgba(31, 111, 224, 0.09);
+          --audio-bg: rgba(184, 110, 0, 0.1);
+          --time-bg: rgba(15, 138, 123, 0.1);
+          --head-bg: rgba(194, 61, 98, 0.09);
+          --seq-bg: rgba(106, 79, 208, 0.1);
+        }
+      }
+      :root[data-theme="light"] {
+        color-scheme: light;
+        --bg: #f4f6f8;
+        --panel: #ffffff;
+        --inset: #eef1f5;
+        --line: #d7dde5;
+        --text: #121821;
+        --muted: #536072;
+        --faint: #7a8698;
+        --video: #1f6fe0;
+        --audio: #b86e00;
+        --time: #0f8a7b;
+        --head: #c23d62;
+        --seq: #6a4fd0;
+        --video-bg: rgba(31, 111, 224, 0.09);
+        --audio-bg: rgba(184, 110, 0, 0.1);
+        --time-bg: rgba(15, 138, 123, 0.1);
+        --head-bg: rgba(194, 61, 98, 0.09);
+        --seq-bg: rgba(106, 79, 208, 0.1);
+      }
+      /* One language shown at a time */
+      :root:not([data-show="zh"]) [data-lang="zh"],
+      :root[data-show="zh"] [data-lang="en"] {
+        display: none !important;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font: 15px/1.6 var(--sans);
+      }
+      .page {
+        max-width: 980px;
+        margin: 0 auto;
+        padding-inline: 20px;
+        padding-block: 36px 72px;
+        display: grid;
+        gap: 44px;
+      }
+      h1,
+      h2,
+      h3 {
+        text-wrap: balance;
+        line-height: 1.2;
+        margin: 0;
+      }
+      h1 {
+        font-size: clamp(28px, 4.2vw, 40px);
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+      h2 {
+        font-size: 22px;
+        font-weight: 650;
+        letter-spacing: -0.01em;
+      }
+      h3 {
+        font-size: 15px;
+        font-weight: 650;
+      }
+      p {
+        margin: 0;
+        max-width: 72ch;
+      }
+      :root[data-show="zh"] p {
+        max-width: 48em;
+      }
+      .lede {
+        color: var(--muted);
+        font-size: 17px;
+      }
+      .eyebrow {
+        font: 600 11.5px/1 var(--mono);
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        color: var(--faint);
+      }
+      section {
+        display: grid;
+        gap: 16px;
+      }
+      code,
+      .mono {
+        font-family: var(--mono);
+        font-size: 0.9em;
+      }
+      code {
+        background: var(--inset);
+        padding: 1px 5px;
+        border-radius: 4px;
+      }
+      a {
+        color: var(--video);
+      }
+      header {
+        display: grid;
+        gap: 14px;
+      }
+      .topline {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px 20px;
+        flex-wrap: wrap;
+      }
+      .switches {
+        display: flex;
+        gap: 14px;
+        flex-wrap: wrap;
+      }
+      .seg {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .seg button {
+        font: 500 13px var(--sans);
+        color: var(--muted);
+        background: var(--inset);
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        padding: 5px 12px;
+        cursor: pointer;
+      }
+      .seg button[aria-pressed="true"] {
+        color: var(--text);
+        border-color: var(--time);
+        background: var(--time-bg);
+      }
+      .seg button:focus-visible,
+      input:focus-visible {
+        outline: 2px solid var(--time);
+        outline-offset: 2px;
+      }
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font: 600 12px var(--mono);
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--audio);
+        background: var(--audio-bg);
+        border: 1px solid color-mix(in srgb, var(--audio) 45%, transparent);
+        border-radius: 999px;
+        padding: 5px 12px;
+        width: fit-content;
+      }
+      .badge::before {
+        content: "";
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--audio);
+      }
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 18px;
+        font: 12.5px var(--mono);
+        color: var(--muted);
+      }
+      .legend span::before {
+        content: "";
+        display: inline-block;
+        width: 10px;
+        height: 10px;
+        border-radius: 3px;
+        margin-right: 6px;
+        vertical-align: -1px;
+        background: var(--c);
+      }
+      .legend span.hollow::before {
+        background: none;
+        border: 1.5px dashed var(--faint);
+      }
+      .board {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 18px;
+      }
+      .board figcaption,
+      .note {
+        font-size: 13px;
+        color: var(--faint);
+      }
+      figure {
+        margin: 0;
+        display: grid;
+        gap: 12px;
+      }
+      /* The architecture diagram: one SVG for wide windows, one for narrow */
+      .diagram svg {
+        display: block;
+        width: 100%;
+        height: auto;
+      }
+      .diagram svg text {
+        font-family: var(--sans);
+        fill: var(--text);
+      }
+      .diagram svg .mono {
+        font-family: var(--mono);
+      }
+      .diagram-v {
+        display: none;
+        max-width: 420px;
+        margin: 0 auto;
+      }
+      @media (max-width: 640px) {
+        .diagram-h {
+          display: none;
+        }
+        .diagram-v {
+          display: block;
+        }
+      }
+      .cards {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+        gap: 14px;
+      }
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 16px;
+        display: grid;
+        gap: 8px;
+        align-content: start;
+      }
+      .card .tag {
+        font: 600 11px/1 var(--mono);
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--c);
+      }
+      .card p {
+        color: var(--muted);
+        font-size: 14px;
+      }
+      .card .shape {
+        font: 12.5px var(--mono);
+        color: var(--text);
+        background: var(--inset);
+        border-radius: 6px;
+        padding: 6px 8px;
+      }
+      .table-wrap {
+        overflow-x: auto;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--panel);
+      }
+      table {
+        border-collapse: collapse;
+        width: 100%;
+        font-size: 14px;
+      }
+      th,
+      td {
+        text-align: left;
+        padding: 10px 14px;
+        border-bottom: 1px solid var(--line);
+        vertical-align: top;
+      }
+      th {
+        font: 600 11.5px var(--mono);
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--faint);
+      }
+      tr:last-child td {
+        border-bottom: 0;
+      }
+      td.num {
+        font-family: var(--mono);
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+      }
+      td.ceiling {
+        color: var(--head);
+        font-weight: 600;
+      }
+      td.group {
+        font: 600 11px var(--mono);
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--c);
+        white-space: nowrap;
+      }
+      tr.total td {
+        font-weight: 600;
+        border-top: 2px solid var(--line);
+      }
+      .results {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 10px;
+      }
+      .result {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 10px 12px;
+        display: grid;
+        gap: 2px;
+      }
+      .result .k {
+        font-size: 12.5px;
+        color: var(--muted);
+      }
+      .result .v {
+        font: 600 18px var(--mono);
+        font-variant-numeric: tabular-nums;
+      }
+      .result .n {
+        font-size: 12px;
+        color: var(--faint);
+      }
+      @media (max-width: 640px) {
+        .results {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+      }
+      ul.plain {
+        margin: 0;
+        padding-left: 18px;
+        display: grid;
+        gap: 6px;
+        max-width: 72ch;
+      }
+      ol.checks {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+        display: grid;
+        gap: 10px;
+        counter-reset: check;
+      }
+      ol.checks li {
+        counter-increment: check;
+        display: grid;
+        grid-template-columns: 30px minmax(0, 1fr);
+        gap: 12px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 12px 14px;
+        font-size: 14px;
+      }
+      ol.checks li::before {
+        content: counter(check);
+        font: 600 13px/28px var(--mono);
+        text-align: center;
+        width: 28px;
+        height: 28px;
+        border-radius: 50%;
+        color: var(--time);
+        background: var(--time-bg);
+      }
+      ol.checks b {
+        display: block;
+        font-weight: 650;
+        color: var(--text);
+      }
+      ol.checks span {
+        color: var(--muted);
+      }
+      .next .card {
+        border-style: dashed;
+        opacity: 0.72;
+      }
+      .next .card .tag {
+        color: var(--faint);
+      }
+      /* The scene: a video, or the same scene drawn live */
+      .scene .screen {
+        position: relative;
+        aspect-ratio: 16 / 9;
+        max-width: 100%;
+        border-radius: 12px;
+        overflow: hidden;
+        background: #0f1216;
+        border: 1px solid var(--line);
+      }
+      .scene video,
+      .scene canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      .scene-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px 16px;
+        font-size: 13px;
+        color: var(--faint);
+      }
+      .live-controls {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex: 1;
+        min-width: 220px;
+      }
+      .live-controls input[type="range"] {
+        flex: 1;
+        min-width: 0;
+        accent-color: var(--time);
+      }
+      .live-controls .play {
+        font: 500 13px/1 var(--sans);
+        color: var(--text);
+        background: var(--inset);
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        padding: 6px 12px;
+        cursor: pointer;
+      }
+      .live-controls .play[aria-pressed="true"] .when-paused,
+      .live-controls .play[aria-pressed="false"] .when-playing {
+        display: none;
+      }
+      .clock {
+        font: 500 12.5px var(--mono);
+        min-width: 50px;
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+      }
+      footer {
+        font-size: 13px;
+        color: var(--faint);
+        display: grid;
+        gap: 6px;
+        border-top: 1px solid var(--line);
+        padding-top: 20px;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="page">
+      <header>
+        <div class="topline">
+          <span class="eyebrow">
+            <span data-lang="en">AgentZero · state encoder · a plan</span
+            ><span data-lang="zh" lang="zh-Hans"
+              >AgentZero · 状态编码器 · 计划</span
+            >
+          </span>
+          <div class="switches">
+            <div class="seg" role="group" aria-label="Language">
+              <button type="button" data-pick-lang="en" aria-pressed="true">
+                English
+              </button>
+              <button
+                type="button"
+                data-pick-lang="zh"
+                aria-pressed="false"
+                lang="zh-Hans"
+              >
+                中文
+              </button>
+            </div>
+            <div class="seg" role="group" aria-label="Theme">
+              <button type="button" data-pick-theme="auto" aria-pressed="true">
+                <span data-lang="en">Auto</span
+                ><span data-lang="zh" lang="zh-Hans">跟随系统</span>
+              </button>
+              <button
+                type="button"
+                data-pick-theme="light"
+                aria-pressed="false"
+              >
+                <span data-lang="en">Light</span
+                ><span data-lang="zh" lang="zh-Hans">浅色</span>
+              </button>
+              <button type="button" data-pick-theme="dark" aria-pressed="false">
+                <span data-lang="en">Dark</span
+                ><span data-lang="zh" lang="zh-Hans">深色</span>
+              </button>
+            </div>
+          </div>
+        </div>
+        <h1>
+          <span data-lang="en">The state encoder</span
+          ><span data-lang="zh" lang="zh-Hans">状态编码器</span>
+        </h1>
+        <p class="lede" data-lang="en">
+          The policy copies what is on screen. The state encoder is the planned
+          network that learns the state of the game instead: where the
+          Salmonids, the Golden Eggs, the basket and the teammates are, how much
+          ink is left, whose ink is underfoot. It learns from signals the game
+          itself gives, with no human labels, and hands that state to the policy
+          ten times a second. This page is the plan as approved on 30 September
+          2026.
+        </p>
+        <p class="lede" data-lang="zh" lang="zh-Hans">
+          策略现在只是在照搬画面。状态编码器是计划中的一个网络，它要学的是游戏的状态：鲑鱼、金鲑鱼卵、蛋筐和队友在哪里，墨汁还剩多少，脚下是谁的墨汁。它从游戏自己给出的信号里学，不需要人工标注，并且每秒十次把这个状态交给策略。本页是
+          2026 年 9 月 30 日定下的计划。
+        </p>
+        <span class="badge">
+          <span data-lang="en">Planned, not built · numbers are estimates</span
+          ><span data-lang="zh" lang="zh-Hans"
+            >计划中，尚未实现 · 数字均为估计</span
+          >
+        </span>
+      </header>
+
+      <!-- 0 · the picture -->
+      <section aria-labelledby="h-picture">
+        <span class="eyebrow">
+          <span data-lang="en">0 · in one picture</span
+          ><span data-lang="zh" lang="zh-Hans">0 · 一张图</span>
+        </span>
+        <h2 id="h-picture">
+          <span data-lang="en">Frames in, game state out</span
+          ><span data-lang="zh" lang="zh-Hans">画面进，游戏状态出</span>
+        </h2>
+        <p data-lang="en">
+          Four parts in a row, about 30M parameters in all: a frame encoder
+          reads each picture, pooling shrinks it to a handful of tokens, a
+          temporal transformer reads the last 1.6 s of them together, and heads
+          make the network learn what matters. At run time only the temporal
+          transformer's output reaches the policy; the heads are the training
+          targets.
+        </p>
+        <p data-lang="zh" lang="zh-Hans">
+          四个部分首尾相接，总共约 3000
+          万参数：帧编码器读每一幅画面，汇聚把它缩成少数几个 token，时序
+          Transformer 把最近 1.6 秒的这些 token
+          放在一起读，预测头迫使网络学会要紧的东西。运行时只有时序 Transformer
+          的输出送到策略；预测头只是训练目标。
+        </p>
+        <div class="legend">
+          <span style="--c: var(--video)"
+            ><span data-lang="en">pictures</span
+            ><span data-lang="zh" lang="zh-Hans">画面</span></span
+          >
+          <span style="--c: var(--time)"
+            ><span data-lang="en">pooled state</span
+            ><span data-lang="zh" lang="zh-Hans">汇聚后的状态</span></span
+          >
+          <span style="--c: var(--seq)"
+            ><span data-lang="en">time</span
+            ><span data-lang="zh" lang="zh-Hans">时间</span></span
+          >
+          <span style="--c: var(--head)"
+            ><span data-lang="en">heads, training only</span
+            ><span data-lang="zh" lang="zh-Hans">预测头，只用于训练</span></span
+          >
+          <span style="--c: var(--audio)"
+            ><span data-lang="en">the policy (built)</span
+            ><span data-lang="zh" lang="zh-Hans">策略（已有）</span></span
+          >
+          <span class="hollow"
+            ><span data-lang="en">later</span
+            ><span data-lang="zh" lang="zh-Hans">之后的步骤</span></span
+          >
+        </div>
+        <figure class="board diagram" id="diagram">
+          <div class="diagram-h"></div>
+          <div class="diagram-v"></div>
+          <figcaption>
+            <span data-lang="en"
+              >Parameter counts and timings are estimates until the first run
+              measures them.</span
+            ><span data-lang="zh" lang="zh-Hans"
+              >参数量和耗时都是估计，要等第一次运行实测。</span
+            >
+          </figcaption>
+        </figure>
+      </section>
+
+      <!-- 1 · why -->
+      <section aria-labelledby="h-why">
+        <span class="eyebrow">
+          <span data-lang="en">1 · why</span
+          ><span data-lang="zh" lang="zh-Hans">1 · 为什么</span>
+        </span>
+        <h2 id="h-why">
+          <span data-lang="en">The policy is a copycat</span
+          ><span data-lang="zh" lang="zh-Hans">策略是复读机</span>
+        </h2>
+        <p data-lang="en">
+          The policy today is a causal transformer (15.9M trainable parameters)
+          over the IDM's frozen tokens, with SigLIP 2's pooled scene vector
+          beside them at 10 Hz. It plays like a copycat: it continues a shot it
+          sees on screen and moves when the screen moves, but it has no notion
+          of the game's state, where the Salmonids, the eggs, the basket and its
+          teammates are, how much ink is left, whose ink is under its feet. Live
+          on 30 September it still hardly played: motion without purpose, no
+          aimed shots, never A at the basket.
+        </p>
+        <p data-lang="zh" lang="zh-Hans">
+          现在的策略是一个因果 Transformer（可训练参数 1590 万），输入是冻结的
+          IDM token，旁边加上每秒 10 次的 SigLIP 2
+          画面向量。它玩起来像复读机：画面上已经在开枪，它就接着开；画面动了，它就跟着动；但它对游戏状态一无所知：鲑鱼、金鲑鱼卵、蛋筐和队友在哪里，墨汁还剩多少，脚下是谁的墨汁。9
+          月 30
+          日实机测试时它仍几乎不打：动作漫无目的，不瞄准开枪，拿着蛋到蛋筐前也从不按
+          A。
+        </p>
+        <p data-lang="en">
+          Could a frozen encoder supply that state? Linear probes on the
+          held-out jobs asked each candidate one question with thousands of
+          examples: after a second without a shot, does one start within the
+          next 0.5 s? None clearly beats the policy's own state:
+        </p>
+        <p data-lang="zh" lang="zh-Hans">
+          冻结的编码器能不能提供这个状态？在留出对局上，用线性探针向每个候选问同一个问题（样本有几千个）：一秒没开枪之后，接下来
+          0.5 秒内会不会开第一枪？没有一个明显胜过策略自己的状态：
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>
+                  <span data-lang="en">Input, read linearly</span
+                  ><span data-lang="zh" lang="zh-Hans">输入（线性读出）</span>
+                </th>
+                <th>
+                  <span data-lang="en">A shot starts, AUC</span
+                  ><span data-lang="zh" lang="zh-Hans">开第一枪，AUC</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>
+                  <span data-lang="en">The policy's own state</span
+                  ><span data-lang="zh" lang="zh-Hans">策略自己的状态</span>
+                </td>
+                <td class="num ceiling">
+                  0.71
+                  <span data-lang="en">· the ceiling</span
+                  ><span data-lang="zh" lang="zh-Hans">· 上限</span>
+                </td>
+              </tr>
+              <tr>
+                <td>
+                  <span data-lang="en">Its input token (the IDM's)</span
+                  ><span data-lang="zh" lang="zh-Hans"
+                    >它的输入 token（IDM 的）</span
+                  >
+                </td>
+                <td class="num">0.65</td>
+              </tr>
+              <tr>
+                <td>
+                  <span data-lang="en">SigLIP 2 scene vector</span
+                  ><span data-lang="zh" lang="zh-Hans">SigLIP 2 画面向量</span>
+                </td>
+                <td class="num">0.64</td>
+              </tr>
+              <tr>
+                <td>
+                  <span data-lang="en">SigLIP 2 patch tokens, 4 × 4 cells</span
+                  ><span data-lang="zh" lang="zh-Hans"
+                    >SigLIP 2 patch token，4 × 4 格</span
+                  >
+                </td>
+                <td class="num">0.63</td>
+              </tr>
+              <tr>
+                <td>
+                  <span data-lang="en">The IDM's feature map, its cells</span
+                  ><span data-lang="zh" lang="zh-Hans">IDM 特征图的格子</span>
+                </td>
+                <td class="num">0.67</td>
+              </tr>
+              <tr>
+                <td>
+                  <span data-lang="en">DINOv2-base, pooled</span
+                  ><span data-lang="zh" lang="zh-Hans"
+                    >DINOv2-base，汇聚后</span
+                  >
+                </td>
+                <td class="num">0.67</td>
+              </tr>
+              <tr>
+                <td>
+                  <span data-lang="en"
+                    >SigLIP 2 so400m, the crosshair's crop</span
+                  ><span data-lang="zh" lang="zh-Hans"
+                    >SigLIP 2 so400m，准星附近裁剪</span
+                  >
+                </td>
+                <td class="num">0.69</td>
+              </tr>
+              <tr>
+                <td>
+                  <span data-lang="en">V-JEPA 2, the crosshair's crop</span
+                  ><span data-lang="zh" lang="zh-Hans"
+                    >V-JEPA 2，准星附近裁剪</span
+                  >
+                </td>
+                <td class="num">0.70</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note" data-lang="en">
+          Measured on 30 September on the player's three held-out jobs (5,184
+          frames, 15% of them a shot's start), ridge probes on frame t alone;
+          the whiteboard's section 11 has the full tables.
+        </p>
+        <p class="note" data-lang="zh" lang="zh-Hans">
+          9 月 30 日在玩家的三个留出对局上实测（5,184 帧，其中 15%
+          是开枪的起点），岭回归探针，只看第 t 帧；完整表格见白板第 11 节。
+        </p>
+        <p data-lang="en">
+          A shot's start is not in a single frame as these encoders see it. What
+          would tell it is the state of the game: an enemy closing in, a tank
+          nearly empty, an egg on the ground. No frozen encoder was trained to
+          notice those, and a detector would need labels we do not have (481
+          labelled frames; a D-FINE trained on them reaches mAP50 0.02). So the
+          state encoder learns the game's state from the game itself.
+        </p>
+        <p data-lang="zh" lang="zh-Hans">
+          在这些编码器眼里，单独一帧里看不出下一枪什么时候开。能说明问题的是游戏状态：敌人正在逼近、墨汁快空了、地上有蛋。没有哪个冻结的编码器学过去注意这些；训练一个检测器又需要我们没有的标注（只有
+          481 帧标注，用它们训练的 D-FINE 只有 mAP50
+          0.02）。所以状态编码器要从游戏本身学会游戏状态。
+        </p>
+      </section>
+
+      <!-- 2 · the flow -->
+      <section aria-labelledby="h-flow">
+        <span class="eyebrow">
+          <span data-lang="en">2 · the flow</span
+          ><span data-lang="zh" lang="zh-Hans">2 · 数据流</span>
+        </span>
+        <h2 id="h-flow">
+          <span data-lang="en">A 1.6-second window through the network</span
+          ><span data-lang="zh" lang="zh-Hans">1.6 秒的窗口流过整个网络</span>
+        </h2>
+        <p data-lang="en">
+          Sixteen frames enter, each becomes patch tokens, the patches pool into
+          a state vector and 4 × 4 cells, the temporal transformer reads the
+          sixteen together, the heads say what the network must have noticed,
+          and the result goes to the policy. The video is rendered from the same
+          code that draws it live below (Live), so the picture and the plan
+          cannot drift apart.
+        </p>
+        <p data-lang="zh" lang="zh-Hans">
+          十六帧进来，每帧变成 patch token，patch 汇聚成一个状态向量和 4 × 4
+          格，时序 Transformer
+          把十六帧放在一起读，预测头说明网络必须注意到了什么，结果送到策略。视频由下面“实时”模式用的同一段代码渲染，图和计划不会各说各话。
+        </p>
+        <figure class="scene" data-scene="flow">
+          <div class="screen">
+            <video
+              src="state-encoder/flow-en.mp4"
+              muted
+              loop
+              playsinline
+              controls
+              preload="none"
+            ></video>
+            <canvas width="1280" height="720" hidden></canvas>
+          </div>
+          <div class="scene-bar">
+            <div class="seg" role="group" aria-label="View">
+              <button type="button" data-view="video" aria-pressed="true">
+                <span data-lang="en">Video</span
+                ><span data-lang="zh" lang="zh-Hans">视频</span>
+              </button>
+              <button type="button" data-view="live" aria-pressed="false">
+                <span data-lang="en">Live, drawn by this page</span
+                ><span data-lang="zh" lang="zh-Hans">实时，由本页绘制</span>
+              </button>
+            </div>
+            <div class="live-controls" hidden>
+              <button type="button" class="play" aria-pressed="true">
+                <span class="when-playing"
+                  ><span data-lang="en">Pause</span
+                  ><span data-lang="zh" lang="zh-Hans">暂停</span></span
+                ><span class="when-paused"
+                  ><span data-lang="en">Play</span
+                  ><span data-lang="zh" lang="zh-Hans">播放</span></span
+                >
+              </button>
+              <input
+                type="range"
+                min="0"
+                max="1000"
+                value="0"
+                aria-label="Time"
+              />
+              <span class="clock">0.0 s</span>
+            </div>
+          </div>
+          <figcaption class="note">
+            <span data-lang="en"
+              >The head outputs in the video are examples of what the heads
+              would say, not measurements.</span
+            ><span data-lang="zh" lang="zh-Hans"
+              >视频里预测头的输出只是举例说明它们会给出什么，不是实测。</span
+            >
+          </figcaption>
+        </figure>
+      </section>
+
+      <!-- 3 · the parts -->
+      <section aria-labelledby="h-parts">
+        <span class="eyebrow">
+          <span data-lang="en">3 · the parts</span
+          ><span data-lang="zh" lang="zh-Hans">3 · 各个部分</span>
+        </span>
+        <h2 id="h-parts">
+          <span data-lang="en">Four parts, about 30M parameters</span
+          ><span data-lang="zh" lang="zh-Hans">四个部分，约 3000 万参数</span>
+        </h2>
+        <div class="cards">
+          <article class="card" style="--c: var(--video)">
+            <span class="tag">
+              <span data-lang="en">Frame encoder</span
+              ><span data-lang="zh" lang="zh-Hans">帧编码器</span>
+            </span>
+            <h3>DINOv2 ViT-S/14</h3>
+            <p data-lang="en">
+              Starts from the pretrained weights and is fine-tuned whole: the
+              probes showed that frozen features do not hold what the game
+              needs, so the encoder itself must change. Each frame is 448 × 252,
+              a 16:9 picture at a quarter of 1080p's width, cut into 14-pixel
+              patches.
+            </p>
+            <p data-lang="zh" lang="zh-Hans">
+              从预训练权重出发，整体微调：探针已经表明冻结的特征里没有游戏需要的东西，所以编码器本身必须改变。每帧
+              448 × 252，是 1080p 宽度四分之一的 16:9 画面，切成 14 像素的
+              patch。
+            </p>
+            <span class="shape">448 × 252 → 32 × 18 × 384 · ≈ 22M</span>
+          </article>
+          <article class="card" style="--c: var(--time)">
+            <span class="tag">
+              <span data-lang="en">Pooling</span
+              ><span data-lang="zh" lang="zh-Hans">汇聚</span>
+            </span>
+            <h3>
+              <span data-lang="en">1 state vector + 4 × 4 cells</span
+              ><span data-lang="zh" lang="zh-Hans"
+                >1 个状态向量 + 4 × 4 格</span
+              >
+            </h3>
+            <p data-lang="en">
+              576 patch tokens a frame are too many to carry through time.
+              Pooling keeps one vector for the whole picture and sixteen for its
+              regions, so the temporal module still knows roughly where things
+              are: left or right of the reticle, near or far.
+            </p>
+            <p data-lang="zh" lang="zh-Hans">
+              每帧 576 个 patch token
+              太多，没法带着穿过时间。汇聚只保留整幅画面的一个向量和十六个区域各一个，这样时序模块仍大致知道东西在哪里：准星左边还是右边，近还是远。
+            </p>
+            <span class="shape">576 × 384 → 17 × 384</span>
+          </article>
+          <article class="card" style="--c: var(--seq)">
+            <span class="tag">
+              <span data-lang="en">Temporal module</span
+              ><span data-lang="zh" lang="zh-Hans">时序模块</span>
+            </span>
+            <h3>
+              <span data-lang="en">4 layers over 1.6 s</span
+              ><span data-lang="zh" lang="zh-Hans">4 层，覆盖 1.6 秒</span>
+            </h3>
+            <p data-lang="en">
+              A transformer 384 wide with 6 heads over the last 16 frames at 10
+              Hz, each frame its vector and its 16 cells: 272 tokens. 1.6 s is
+              long enough to see an enemy's approach, a tank draining, an egg
+              being picked up, and short enough to run every 0.1 s.
+            </p>
+            <p data-lang="zh" lang="zh-Hans">
+              宽 384、6 个注意力头的 Transformer，读最近 16 帧（每秒 10
+              帧），每帧是它的向量和 16 格：共 272 个 token。1.6
+              秒足以看到敌人逼近、墨汁在减少、蛋被捡起，又短到每 0.1
+              秒都能跑一次。
+            </p>
+            <span class="shape">16 × 17 × 384 · 4 layers · 6 heads · ≈ 7M</span>
+          </article>
+          <article class="card" style="--c: var(--head)">
+            <span class="tag">
+              <span data-lang="en">Heads</span
+              ><span data-lang="zh" lang="zh-Hans">预测头</span>
+            </span>
+            <h3>
+              <span data-lang="en">Dense, state, predictive</span
+              ><span data-lang="zh" lang="zh-Hans">逐格、状态、预测</span>
+            </h3>
+            <p data-lang="en">
+              Small layers on the transformer's output, each answering a
+              question the game itself can grade: the ink map, where the objects
+              are, how much ink is left, what the HUD shows, and what happens in
+              the next few seconds. Section 4 lists them with their sources.
+              Thrown away at run time.
+            </p>
+            <p data-lang="zh" lang="zh-Hans">
+              接在 Transformer
+              输出上的小层，各回答一个游戏自己能打分的问题：墨汁图、物体在哪里、墨汁还剩多少、HUD
+              显示什么、接下来几秒会发生什么。第 4
+              节逐个列出它们和它们的来源。运行时丢弃。
+            </p>
+            <span class="shape">≈ 1–2M</span>
+          </article>
+          <article class="card" style="--c: var(--audio)">
+            <span class="tag">
+              <span data-lang="en">To the policy</span
+              ><span data-lang="zh" lang="zh-Hans">送到策略</span>
+            </span>
+            <h3>
+              <span data-lang="en">17 tokens every 0.1 s</span
+              ><span data-lang="zh" lang="zh-Hans">每 0.1 秒 17 个 token</span>
+            </h3>
+            <p data-lang="en">
+              The transformer's state vector and 16 cells for the newest frame
+              are projected into the policy's token space and placed beside the
+              IDM tokens, where SigLIP 2's scene vector sits today. The policy
+              itself does not change shape.
+            </p>
+            <p data-lang="zh" lang="zh-Hans">
+              Transformer 为最新一帧给出的状态向量和 16 格，投影到策略的 token
+              空间，放在 IDM token 旁边，也就是现在 SigLIP 2
+              画面向量所在的位置。策略本身的结构不变。
+            </p>
+            <span class="shape">17 × 384 → 17 × 512 · 10 Hz</span>
+          </article>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>
+                  <span data-lang="en">Part</span
+                  ><span data-lang="zh" lang="zh-Hans">部分</span>
+                </th>
+                <th>
+                  <span data-lang="en">Shape</span
+                  ><span data-lang="zh" lang="zh-Hans">形状</span>
+                </th>
+                <th>
+                  <span data-lang="en">Parameters (estimate)</span
+                  ><span data-lang="zh" lang="zh-Hans">参数量（估计）</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>
+                  <span data-lang="en">Frame encoder, DINOv2 ViT-S/14</span
+                  ><span data-lang="zh" lang="zh-Hans"
+                    >帧编码器，DINOv2 ViT-S/14</span
+                  >
+                </td>
+                <td class="num">448 × 252 → 32 × 18 × 384</td>
+                <td class="num">≈ 22M</td>
+              </tr>
+              <tr>
+                <td>
+                  <span data-lang="en">Temporal transformer</span
+                  ><span data-lang="zh" lang="zh-Hans">时序 Transformer</span>
+                </td>
+                <td class="num">4 × (384, 6 heads), 272 tokens</td>
+                <td class="num">≈ 7M</td>
+              </tr>
+              <tr>
+                <td>
+                  <span data-lang="en">Heads</span
+                  ><span data-lang="zh" lang="zh-Hans">预测头</span>
+                </td>
+                <td class="num">
+                  <span data-lang="en">2 maps, 4 states, 5 futures</span
+                  ><span data-lang="zh" lang="zh-Hans"
+                    >2 张图、4 个状态、5 个未来</span
+                  >
+                </td>
+                <td class="num">≈ 1–2M</td>
+              </tr>
+              <tr class="total">
+                <td>
+                  <span data-lang="en">State encoder</span
+                  ><span data-lang="zh" lang="zh-Hans">状态编码器合计</span>
+                </td>
+                <td class="num"></td>
+                <td class="num">≈ 30M</td>
+              </tr>
+              <tr>
+                <td>
+                  <span data-lang="en">The policy today, for scale</span
+                  ><span data-lang="zh" lang="zh-Hans">现在的策略，作对比</span>
+                </td>
+                <td class="num">
+                  <span data-lang="en">causal transformer, 512 wide</span
+                  ><span data-lang="zh" lang="zh-Hans"
+                    >因果 Transformer，宽 512</span
+                  >
+                </td>
+                <td class="num">
+                  15.9M
+                  <span data-lang="en">trainable (measured)</span
+                  ><span data-lang="zh" lang="zh-Hans">可训练（实测）</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 4 · the heads -->
+      <section aria-labelledby="h-heads">
+        <span class="eyebrow">
+          <span data-lang="en">4 · the heads</span
+          ><span data-lang="zh" lang="zh-Hans">4 · 预测头</span>
+        </span>
+        <h2 id="h-heads">
+          <span data-lang="en">Targets the game itself gives</span
+          ><span data-lang="zh" lang="zh-Hans">目标由游戏自己给出</span>
+        </h2>
+        <p data-lang="en">
+          Nobody labels a frame. Every target is read off the recording by a
+          rule or an existing tool: colours, the HUD, a sound, a prompt, or what
+          the same recording shows a moment later. The heads are cheap; what
+          they buy is an encoder that must notice enemies, ink and eggs to score
+          well.
+        </p>
+        <p data-lang="zh" lang="zh-Hans">
+          没有人给任何一帧打标签。每个目标都由规则或现成工具从录像里读出来：颜色、HUD、声音、提示，或者同一段录像片刻之后的画面。预测头本身很便宜；它们换来的是一个必须注意到敌人、墨汁和蛋才能得分的编码器。
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>
+                  <span data-lang="en">Group</span
+                  ><span data-lang="zh" lang="zh-Hans">组</span>
+                </th>
+                <th>
+                  <span data-lang="en">Head</span
+                  ><span data-lang="zh" lang="zh-Hans">预测头</span>
+                </th>
+                <th>
+                  <span data-lang="en">Its target comes from</span
+                  ><span data-lang="zh" lang="zh-Hans">目标来自</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr style="--c: var(--head)">
+                <td class="group" rowspan="2">
+                  <span data-lang="en">Dense</span
+                  ><span data-lang="zh" lang="zh-Hans">逐格</span>
+                </td>
+                <td>
+                  <span data-lang="en"
+                    >Ink-ownership map, low resolution: own ink, Salmonid teal,
+                    neutral</span
+                  ><span data-lang="zh" lang="zh-Hans"
+                    >墨汁归属图，低分辨率：自己的墨汁、鲑鱼的青绿色墨汁、中性</span
+                  >
+                </td>
+                <td>
+                  <span data-lang="en"
+                    >Colour segmentation of the frame: the team's ink colour
+                    against the Salmonids' teal</span
+                  ><span data-lang="zh" lang="zh-Hans"
+                    >对画面做颜色分割：本队的墨汁颜色对鲑鱼的青绿色</span
+                  >
+                </td>
+              </tr>
+              <tr style="--c: var(--head)">
+                <td>
+                  <span data-lang="en">Objectness map</span
+                  ><span data-lang="zh" lang="zh-Hans">物体图</span>
+                </td>
+                <td>
+                  <span data-lang="en"
+                    >SAM 2's automatic masks, on a subset of frames at about 2
+                    Hz</span
+                  ><span data-lang="zh" lang="zh-Hans"
+                    >SAM 2 的自动分割掩码，只在一部分帧上做，约每秒 2 次</span
+                  >
+                </td>
+              </tr>
+              <tr style="--c: var(--time)">
+                <td class="group" rowspan="4">
+                  <span data-lang="en">State</span
+                  ><span data-lang="zh" lang="zh-Hans">状态</span>
+                </td>
+                <td>
+                  <span data-lang="en">Ink level</span
+                  ><span data-lang="zh" lang="zh-Hans">墨汁量</span>
+                </td>
+                <td>
+                  <span data-lang="en"
+                    >Three readings that should agree: the squid-form gauge
+                    beside the reticle, the tank ring on the character's back,
+                    and a counter of shots, swims and throws from the input,
+                    like an expert's mental counter</span
+                  ><span data-lang="zh" lang="zh-Hans"
+                    >三个应当一致的读数：鱿鱼形态时准星旁的墨汁计、角色背上墨汁罐的环，以及从输入数出来的开枪、游泳和投掷次数，就像高手心里的计数器</span
+                  >
+                </td>
+              </tr>
+              <tr style="--c: var(--time)">
+                <td>
+                  <span data-lang="en">Egg in hand</span
+                  ><span data-lang="zh" lang="zh-Hans">手上有蛋</span>
+                </td>
+                <td>
+                  <span data-lang="en"
+                    >The Golden Egg the player carries, visible over the
+                    character</span
+                  ><span data-lang="zh" lang="zh-Hans"
+                    >玩家正举着的金鲑鱼卵，在角色上方看得见</span
+                  >
+                </td>
+              </tr>
+              <tr style="--c: var(--time)">
+                <td>
+                  <span data-lang="en">Near the basket</span
+                  ><span data-lang="zh" lang="zh-Hans">在蛋筐旁</span>
+                </td>
+                <td>
+                  <span data-lang="en">The game's "Ⓐ deliver" prompt</span
+                  ><span data-lang="zh" lang="zh-Hans"
+                    >游戏在蛋筐旁显示的 Ⓐ 交付提示</span
+                  >
+                </td>
+              </tr>
+              <tr style="--c: var(--time)">
+                <td>
+                  <span data-lang="en"
+                    >The HUD: wave, timer, eggs delivered, quota, teammates
+                    alive</span
+                  ><span data-lang="zh" lang="zh-Hans"
+                    >HUD：波次、计时、已交付的蛋、定额、还站着的队友</span
+                  >
+                </td>
+                <td>
+                  <span data-lang="en"
+                    >The HUD reader that already feeds the corpus (<code
+                      >agentzero-corpus eggs</code
+                    >, 10 Hz)</span
+                  ><span data-lang="zh" lang="zh-Hans"
+                    >已经在给语料读 HUD 的读取器（<code
+                      >agentzero-corpus eggs</code
+                    >，每秒 10 次）</span
+                  >
+                </td>
+              </tr>
+              <tr style="--c: var(--seq)">
+                <td class="group" rowspan="5">
+                  <span data-lang="en">Predictive</span
+                  ><span data-lang="zh" lang="zh-Hans">预测</span>
+                </td>
+                <td>
+                  <span data-lang="en">A hit within 0.5 s</span
+                  ><span data-lang="zh" lang="zh-Hans">0.5 秒内命中</span>
+                </td>
+                <td>
+                  <span data-lang="en">The game's hit sound</span
+                  ><span data-lang="zh" lang="zh-Hans">游戏的命中音效</span>
+                </td>
+              </tr>
+              <tr style="--c: var(--seq)">
+                <td>
+                  <span data-lang="en">Being hit within 2 s</span
+                  ><span data-lang="zh" lang="zh-Hans">2 秒内被打中</span>
+                </td>
+                <td>
+                  <span data-lang="en">The damage the screen shows</span
+                  ><span data-lang="zh" lang="zh-Hans">画面上显示的受伤</span>
+                </td>
+              </tr>
+              <tr style="--c: var(--seq)">
+                <td>
+                  <span data-lang="en">Going down within 3 s</span
+                  ><span data-lang="zh" lang="zh-Hans">3 秒内倒地</span>
+                </td>
+                <td>
+                  <span data-lang="en"
+                    >The player's own icon in the HUD, and the screen</span
+                  ><span data-lang="zh" lang="zh-Hans"
+                    >HUD 里玩家自己的图标，以及画面</span
+                  >
+                </td>
+              </tr>
+              <tr style="--c: var(--seq)">
+                <td>
+                  <span data-lang="en">An egg pickup within 2 s</span
+                  ><span data-lang="zh" lang="zh-Hans">2 秒内捡到蛋</span>
+                </td>
+                <td>
+                  <span data-lang="en">"Egg in hand" turning on</span
+                  ><span data-lang="zh" lang="zh-Hans">“手上有蛋”从无变有</span>
+                </td>
+              </tr>
+              <tr style="--c: var(--seq)">
+                <td>
+                  <span data-lang="en"
+                    >The team's eggs delivered within 5 s</span
+                  ><span data-lang="zh" lang="zh-Hans">5 秒内全队交付的蛋</span>
+                </td>
+                <td>
+                  <span data-lang="en">The HUD's counter rising</span
+                  ><span data-lang="zh" lang="zh-Hans">HUD 计数器的增加</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 5 · training -->
+      <section aria-labelledby="h-train">
+        <span class="eyebrow">
+          <span data-lang="en">5 · training and running</span
+          ><span data-lang="zh" lang="zh-Hans">5 · 训练与运行</span>
+        </span>
+        <h2 id="h-train">
+          <span data-lang="en">One night on the other GPU</span
+          ><span data-lang="zh" lang="zh-Hans">在另一块 GPU 上跑一晚</span>
+        </h2>
+        <div class="results">
+          <div class="result">
+            <span class="k">
+              <span data-lang="en">Training data</span
+              ><span data-lang="zh" lang="zh-Hans">训练数据</span>
+            </span>
+            <span class="v">≈ 3M</span>
+            <span class="n">
+              <span data-lang="en"
+                >frames: Azu's 82 h of streams and the player's ~4 h, at 10
+                Hz</span
+              ><span data-lang="zh" lang="zh-Hans"
+                >帧：Azu 的 82 小时直播加玩家自己的约 4 小时，每秒 10 帧</span
+              >
+            </span>
+          </div>
+          <div class="result">
+            <span class="k">
+              <span data-lang="en">Where</span
+              ><span data-lang="zh" lang="zh-Hans">在哪里</span>
+            </span>
+            <span class="v">win11</span>
+            <span class="n">
+              <span data-lang="en"
+                >the Windows VM's RTX 4080 SUPER, through the experiment
+                queue</span
+              ><span data-lang="zh" lang="zh-Hans"
+                >Windows 虚拟机的 RTX 4080 SUPER，走实验队列</span
+              >
+            </span>
+          </div>
+          <div class="result">
+            <span class="k">
+              <span data-lang="en">Passes</span
+              ><span data-lang="zh" lang="zh-Hans">轮数</span>
+            </span>
+            <span class="v">2–3</span>
+            <span class="n">
+              <span data-lang="en">epochs over the frames</span
+              ><span data-lang="zh" lang="zh-Hans">遍历全部帧</span>
+            </span>
+          </div>
+          <div class="result">
+            <span class="k">
+              <span data-lang="en">Training time</span
+              ><span data-lang="zh" lang="zh-Hans">训练耗时</span>
+            </span>
+            <span class="v">≈ 4–8 h</span>
+            <span class="n">
+              <span data-lang="en">estimate until the first run</span
+              ><span data-lang="zh" lang="zh-Hans">第一次运行之前只是估计</span>
+            </span>
+          </div>
+          <div class="result">
+            <span class="k">
+              <span data-lang="en">Live</span
+              ><span data-lang="zh" lang="zh-Hans">实时</span>
+            </span>
+            <span class="v">≈ 4 ms</span>
+            <span class="n">
+              <span data-lang="en"
+                >a frame on the RTX 4070 SUPER, at 10 Hz, beside the
+                policy</span
+              ><span data-lang="zh" lang="zh-Hans"
+                >每帧，在 RTX 4070 SUPER 上，每秒 10 次，与策略并行</span
+              >
+            </span>
+          </div>
+          <div class="result">
+            <span class="k">
+              <span data-lang="en">Output</span
+              ><span data-lang="zh" lang="zh-Hans">输出</span>
+            </span>
+            <span class="v">17 × 0.1 s</span>
+            <span class="n">
+              <span data-lang="en"
+                >the state vector and 16 cells, held between updates</span
+              ><span data-lang="zh" lang="zh-Hans"
+                >状态向量和 16 格，两次更新之间保持不变</span
+              >
+            </span>
+          </div>
+        </div>
+        <p data-lang="en">
+          The policy keeps its 30 fps loop; the state encoder runs beside it on
+          every third frame, as the scene vector does today, and the policy
+          reads the newest state at each step. The budget is the point: 30M
+          parameters at 448 × 252 is small enough to train in a night and to run
+          beside the policy's 8 ms a frame without touching its timing.
+        </p>
+        <p data-lang="zh" lang="zh-Hans">
+          策略保持每秒 30
+          帧的循环；状态编码器与它并行，每三帧跑一次，和现在的画面向量一样，策略每一步都读最新的状态。预算本身就是要点：448
+          × 252 下的 3000 万参数小到一晚能训练完，也小到能与策略每帧 8 ms
+          并行而不影响它的时序。
+        </p>
+      </section>
+
+      <!-- 6 · before the policy -->
+      <section aria-labelledby="h-eval">
+        <span class="eyebrow">
+          <span data-lang="en">6 · evaluation</span
+          ><span data-lang="zh" lang="zh-Hans">6 · 评估</span>
+        </span>
+        <h2 id="h-eval">
+          <span data-lang="en">Before it touches the policy</span
+          ><span data-lang="zh" lang="zh-Hans">在它接入策略之前</span>
+        </h2>
+        <p data-lang="en">
+          The same probes that set the 0.71 ceiling are the gate. On the
+          held-out sessions, the trained encoder's state must:
+        </p>
+        <p data-lang="zh" lang="zh-Hans">
+          定下 0.71
+          这个上限的那组探针就是关卡。在留出对局上，训练好的编码器的状态必须：
+        </p>
+        <ol class="checks">
+          <li>
+            <div>
+              <b>
+                <span data-lang="en">Clearly beat 0.71 on a shot's start</span
+                ><span data-lang="zh" lang="zh-Hans"
+                  >在“开第一枪”上明显超过 0.71</span
+                >
+              </b>
+              <span data-lang="en"
+                >The question none of the frozen encoders answered: after a
+                second without a shot, does one start within 0.5 s? Read
+                linearly, on the player's held-out jobs.</span
+              ><span data-lang="zh" lang="zh-Hans"
+                >没有一个冻结编码器答得上来的问题：一秒没开枪之后，0.5
+                秒内会不会开枪？线性读出，在玩家的留出对局上。</span
+              >
+            </div>
+          </li>
+          <li>
+            <div>
+              <b>
+                <span data-lang="en">Explain stops and refills</span
+                ><span data-lang="zh" lang="zh-Hans">能解释停火与补墨</span>
+              </b>
+              <span data-lang="en"
+                >Why the player stops shooting and when the tank is refilled
+                should read off the state: an empty tank, a swim, an enemy
+                gone.</span
+              ><span data-lang="zh" lang="zh-Hans"
+                >玩家为什么停火、什么时候补墨，应当能从状态里读出来：墨汁空了、下潜游泳、敌人没了。</span
+              >
+            </div>
+          </li>
+          <li>
+            <div>
+              <b>
+                <span data-lang="en">Explain approaching enemies</span
+                ><span data-lang="zh" lang="zh-Hans">能解释逼近的敌人</span>
+              </b>
+              <span data-lang="en"
+                >A Salmonid closing in should show in the cells before the
+                player reacts, so that the policy can learn to act on it rather
+                than on the reaction once it is on screen.</span
+              ><span data-lang="zh" lang="zh-Hans"
+                >一条鲑鱼正在逼近，应当在玩家反应之前就在格子里显现，这样策略才能学会据此行动，而不是等反应出现在画面上再照搬。</span
+              >
+            </div>
+          </li>
+        </ol>
+        <p data-lang="en">
+          Only then does the state join the policy's tokens, and the policy is
+          trained again with it, scored as before on both held-out sets and on
+          the Switch.
+        </p>
+        <p data-lang="zh" lang="zh-Hans">
+          只有过了这三关，状态才加入策略的
+          token，策略再带着它重新训练，并像以前一样在两个留出集和实机上打分。
+        </p>
+      </section>
+
+      <!-- 7 · next -->
+      <section aria-labelledby="h-next" class="next">
+        <span class="eyebrow">
+          <span data-lang="en">7 · later, faintly</span
+          ><span data-lang="zh" lang="zh-Hans">7 · 之后的步骤，先略写</span>
+        </span>
+        <h2 id="h-next">
+          <span data-lang="en">What the same signals open up</span
+          ><span data-lang="zh" lang="zh-Hans">同样的信号还能带来什么</span>
+        </h2>
+        <div class="cards">
+          <article class="card">
+            <span class="tag">
+              <span data-lang="en">Next · object discovery</span
+              ><span data-lang="zh" lang="zh-Hans">之后 · 物体发现</span>
+            </span>
+            <p data-lang="en">
+              SAM 2's masks clustered by their DINOv2 features into kinds of
+              things, which the player only names: Chum, Steelhead, a Golden
+              Egg, the basket. A detector without boxes to draw.
+            </p>
+            <p data-lang="zh" lang="zh-Hans">
+              把 SAM 2 的掩码按 DINOv2
+              特征聚成一类类东西，玩家只需给它们起名：鲑鱼、炸弹鱼、金鲑鱼卵、蛋筐。一个不用画框的检测器。
+            </p>
+          </article>
+          <article class="card">
+            <span class="tag">
+              <span data-lang="en">Next · rewards for AWR</span
+              ><span data-lang="zh" lang="zh-Hans">之后 · 给 AWR 的奖励</span>
+            </span>
+            <p data-lang="en">
+              The same signals as rewards: eggs delivered, going down, a wave
+              cleared. Advantage-weighted regression then prefers the player's
+              moves that led somewhere.
+            </p>
+            <p data-lang="zh" lang="zh-Hans">
+              同样的信号作为奖励：交付的蛋、倒地、清掉一波。优势加权回归（AWR）于是会偏爱玩家那些有结果的操作。
+            </p>
+          </article>
+          <article class="card">
+            <span class="tag">
+              <span data-lang="en">Next · subgoals</span
+              ><span data-lang="zh" lang="zh-Hans">之后 · 子目标</span>
+            </span>
+            <p data-lang="en">
+              Pick up, deliver, clear, refill: the four things a shift is made
+              of, read off the state, so that the policy can be told, or tell
+              itself, which one it is doing.
+            </p>
+            <p data-lang="zh" lang="zh-Hans">
+              捡蛋、交付、清场、补墨：一次打工由这四件事组成，从状态里读出来，策略就能被告知、或者自己判断正在做哪一件。
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <footer>
+        <span data-lang="en">
+          The videos in <code>doc/state-encoder/</code> are rendered from this
+          page's canvas scene by <code>node doc/state-encoder/render.mjs</code>
+          (headless Chrome and ffmpeg, as the story's renderer does); "Live"
+          draws the same scene here. Language and theme are remembered in the
+          browser.
+        </span>
+        <span data-lang="zh" lang="zh-Hans">
+          <code>doc/state-encoder/</code> 里的视频由
+          <code>node doc/state-encoder/render.mjs</code>
+          从本页的画布场景渲染（无头 Chrome 加
+          ffmpeg，与故事页的渲染器相同）；“实时”模式在本页直接绘制同一场景。语言和主题的选择会保存在浏览器里。
+        </span>
+      </footer>
+    </main>
+
+    <script>
+      /* ------------------------------------------------------------ strings
+         The words the scripts draw: the diagram's and the scene's, in both
+         languages (the page's prose is in the markup, under data-lang). */
+      const STRINGS = {
+        en: {
+          nodes: {
+            frames: {
+              title: "Frames",
+              lines: ["10 Hz, the last 1.6 s: 16 frames", "448 × 252 each"],
+            },
+            encoder: {
+              title: "Frame encoder",
+              lines: [
+                "DINOv2 ViT-S/14, fully fine-tuned",
+                "32 × 18 patch tokens × 384",
+                "≈ 22M parameters",
+              ],
+            },
+            pool: {
+              title: "Pooling",
+              lines: ["per frame: 1 state vector", "+ 4 × 4 cells = 17 tokens"],
+            },
+            temporal: {
+              title: "Temporal transformer",
+              lines: [
+                "4 layers · 384 wide · 6 heads",
+                "16 frames × 17 tokens = 272",
+                "≈ 7M parameters",
+              ],
+            },
+            heads: {
+              title: "Heads · training targets only · ≈ 1–2M",
+              lines: [],
+            },
+            dense: {
+              title: "Dense",
+              lines: ["ink-ownership map", "objectness map (SAM 2, ~2 Hz)"],
+            },
+            state: {
+              title: "State",
+              lines: ["ink level · egg in hand", "near the basket · the HUD"],
+            },
+            predictive: {
+              title: "Predictive",
+              lines: [
+                "hit 0.5 s · hit by 2 s · down 3 s",
+                "egg pickup 2 s · team eggs 5 s",
+              ],
+            },
+            policy: {
+              title: "Policy (built)",
+              lines: [
+                "state vector + 16 cells, every 0.1 s,",
+                "projected beside the IDM tokens",
+                "causal transformer, 15.9M trainable",
+              ],
+            },
+            next: { title: "Later", lines: [] },
+            discovery: {
+              title: "Object discovery",
+              lines: ["SAM 2 + DINOv2 clusters,", "named by the player"],
+            },
+            rewards: {
+              title: "Rewards for AWR",
+              lines: ["from the same signals:", "eggs, downs, clears"],
+            },
+            subgoals: {
+              title: "Subgoals",
+              lines: ["pick up · deliver", "clear · refill"],
+            },
+          },
+          edges: {
+            toEncoder: "16 frames",
+            toPool: "576 × 384",
+            toTemporal: "272 tokens",
+            toHeads: "training only",
+            toPolicy: "every 0.1 s",
+            toNext: "later",
+          },
+          scene: {
+            eyebrow: "State encoder · planned",
+            title: "A 1.6-second window, through the network",
+            c1: "Every 0.1 s a frame arrives. The encoder keeps the last 1.6 s: 16 frames at 10 Hz.",
+            c2: "DINOv2 ViT-S/14, fine-tuned end to end: each 448 × 252 frame becomes 32 × 18 patch tokens of 384 numbers.",
+            c3: "Pooled per frame into one state vector and a 4 × 4 grid of cells: 17 tokens a frame, 272 a window.",
+            c4: "A 4-layer transformer (384 wide, 6 heads) reads the 16 frames together: what moved, what is running out, what comes next.",
+            c5: "Heads trained on signals the game itself gives, no human labels: ink maps, objectness, ink level, the HUD, and what happens next.",
+            c6: "Every 0.1 s the state vector and 16 cells join the IDM tokens in the policy. Planned; the numbers are estimates until measured.",
+            frames: "frames · 10 Hz",
+            ago: "−1.6 s",
+            now: "now",
+            encoder: "frame encoder",
+            encoderSub: "DINOv2 ViT-S/14 · 32 × 18 × 384",
+            encoderParams: "≈ 22M, fine-tuned",
+            pool: "pooling",
+            vector: "state vector",
+            cells: "4 × 4 cells",
+            stack: "16 frames × 17 tokens",
+            temporal: "temporal transformer",
+            temporalSub: "4 layers · 384 · 6 heads",
+            temporalParams: "≈ 7M",
+            layer: "layer {n}",
+            heads: "heads · ≈ 1–2M",
+            dense: "dense",
+            state: "state",
+            predictive: "predictive",
+            inkMap: "ink map",
+            objects: "objectness",
+            inkLevel: "ink level",
+            egg: "egg in hand",
+            basket: "near basket",
+            hud: "HUD",
+            hudValue: "W2 · 0:47 · 11/20",
+            alive: "teammates",
+            aliveValue: "3 up",
+            hit: "hit, 0.5 s",
+            hitBy: "hit by, 2 s",
+            down: "down, 3 s",
+            pickup: "pickup, 2 s",
+            team: "team eggs, 5 s",
+            example: "examples, not measured",
+            policy: "policy",
+            idmTokens: "IDM tokens",
+            stateToken: "state + 16 cells",
+            every: "every 0.1 s",
+            yes: "yes",
+            no: "no",
+          },
+        },
+        zh: {
+          nodes: {
+            frames: {
+              title: "画面帧",
+              lines: ["每秒 10 帧，最近 1.6 秒：16 帧", "每帧 448 × 252"],
+            },
+            encoder: {
+              title: "帧编码器",
+              lines: [
+                "DINOv2 ViT-S/14，整体微调",
+                "32 × 18 个 patch token × 384",
+                "约 2200 万参数",
+              ],
+            },
+            pool: {
+              title: "汇聚",
+              lines: ["每帧：1 个状态向量", "+ 4 × 4 格 = 17 个 token"],
+            },
+            temporal: {
+              title: "时序 Transformer",
+              lines: [
+                "4 层 · 宽 384 · 6 个注意力头",
+                "16 帧 × 17 个 token = 272",
+                "约 700 万参数",
+              ],
+            },
+            heads: {
+              title: "预测头 · 只在训练时用 · 约 100–200 万",
+              lines: [],
+            },
+            dense: {
+              title: "逐格",
+              lines: ["墨汁归属图", "物体图（SAM 2，约每秒 2 次）"],
+            },
+            state: {
+              title: "状态",
+              lines: ["墨汁量 · 手上有蛋", "在蛋筐旁 · HUD"],
+            },
+            predictive: {
+              title: "预测",
+              lines: [
+                "命中 0.5 秒 · 被打中 2 秒 · 倒地 3 秒",
+                "捡到蛋 2 秒 · 全队交付 5 秒",
+              ],
+            },
+            policy: {
+              title: "策略（已有）",
+              lines: [
+                "状态向量 + 16 格，每 0.1 秒一次，",
+                "投影后放在 IDM token 旁",
+                "因果 Transformer，可训练 1590 万",
+              ],
+            },
+            next: { title: "之后", lines: [] },
+            discovery: {
+              title: "物体发现",
+              lines: ["SAM 2 + DINOv2 聚类，", "只需玩家命名"],
+            },
+            rewards: {
+              title: "给 AWR 的奖励",
+              lines: ["来自同样的信号：", "蛋、倒地、清场"],
+            },
+            subgoals: {
+              title: "子目标",
+              lines: ["捡蛋 · 交付", "清场 · 补墨"],
+            },
+          },
+          edges: {
+            toEncoder: "16 帧",
+            toPool: "576 × 384",
+            toTemporal: "272 个 token",
+            toHeads: "只在训练时",
+            toPolicy: "每 0.1 秒",
+            toNext: "之后",
+          },
+          scene: {
+            eyebrow: "状态编码器 · 计划中",
+            title: "1.6 秒的窗口，流过整个网络",
+            c1: "每 0.1 秒来一帧。编码器保留最近 1.6 秒：每秒 10 帧，共 16 帧。",
+            c2: "DINOv2 ViT-S/14，端到端微调：每个 448 × 252 的画面变成 32 × 18 个 patch token，每个 384 个数。",
+            c3: "每帧汇聚成一个状态向量和 4 × 4 格：每帧 17 个 token，一个窗口 272 个。",
+            c4: "4 层 Transformer（宽 384，6 个注意力头）把 16 帧放在一起读：什么动了，什么快用完了，接下来会怎样。",
+            c5: "预测头的目标全部来自游戏自己给出的信号，不需要人工标注：墨汁图、物体图、墨汁量、HUD，以及接下来会发生什么。",
+            c6: "每 0.1 秒，状态向量和 16 格加入策略里的 IDM token 旁。这只是计划；数字在实测之前都是估计。",
+            frames: "画面帧 · 每秒 10 帧",
+            ago: "−1.6 秒",
+            now: "现在",
+            encoder: "帧编码器",
+            encoderSub: "DINOv2 ViT-S/14 · 32 × 18 × 384",
+            encoderParams: "约 2200 万，微调",
+            pool: "汇聚",
+            vector: "状态向量",
+            cells: "4 × 4 格",
+            stack: "16 帧 × 17 个 token",
+            temporal: "时序 Transformer",
+            temporalSub: "4 层 · 宽 384 · 6 个头",
+            temporalParams: "约 700 万",
+            layer: "第 {n} 层",
+            heads: "预测头 · 约 100–200 万",
+            dense: "逐格",
+            state: "状态",
+            predictive: "预测",
+            inkMap: "墨汁图",
+            objects: "物体图",
+            inkLevel: "墨汁量",
+            egg: "手上有蛋",
+            basket: "在蛋筐旁",
+            hud: "HUD",
+            hudValue: "W2 · 0:47 · 11/20",
+            alive: "队友",
+            aliveValue: "3 人站着",
+            hit: "命中，0.5 秒",
+            hitBy: "被打中，2 秒",
+            down: "倒地，3 秒",
+            pickup: "捡到蛋，2 秒",
+            team: "全队交付，5 秒",
+            example: "举例，非实测",
+            policy: "策略",
+            idmTokens: "IDM token",
+            stateToken: "状态 + 16 格",
+            every: "每 0.1 秒",
+            yes: "是",
+            no: "否",
+          },
+        },
+      };
+
+      const RENDERING = new URLSearchParams(location.search).has("render");
+      const REDUCED = matchMedia("(prefers-reduced-motion: reduce)").matches;
+      let LANG = document.documentElement.dataset.show === "zh" ? "zh" : "en";
+
+      /** The words of `block` ("nodes", "edges", "scene") in `lang`, English where one is missing */
+      function words(block, lang) {
+        const own = STRINGS[lang]?.[block] ?? {};
+        const en = STRINGS.en[block];
+        return (k) => own[k] ?? en[k] ?? k;
+      }
+
+      /* ------------------------------------------------------- text helpers */
+
+      /** Words of a string for wrapping: Latin words, or single CJK characters */
+      function tokens(str) {
+        return (
+          str.match(/[　-鿿＀-￯][、。，：；）」]*|[^\s　-鿿＀-￯]+\s*|\s+/g) ?? []
+        );
+      }
+
+      /** Lines of `str` no wider than `width` in the context's current font */
+      function wrap(ctx, str, width) {
+        const lines = [];
+        let line = "";
+        for (const word of tokens(str)) {
+          const next = line + word;
+          // Closing punctuation never starts a line
+          const closing = /^[、。！），：；？」]/.test(word);
+          if (
+            line &&
+            !closing &&
+            ctx.measureText(next.trimEnd()).width > width
+          ) {
+            lines.push(line.trimEnd());
+            line = word.trimStart();
+          } else line = next;
+        }
+        if (line.trim()) lines.push(line.trimEnd());
+        return lines;
+      }
+
+      const rootStyle = getComputedStyle(document.documentElement);
+      const SANS = rootStyle.getPropertyValue("--sans").trim();
+      const MONO = rootStyle.getPropertyValue("--mono").trim();
+
+      /* ------------------------------------------------------------ diagram
+         The architecture as an SVG built from STRINGS.nodes: a wide layout for
+         desktops (four parts in a row, the heads and the policy below) and a
+         tall one for phones (one column, the run-time path down the left). */
+
+      const SVG_NS = "http://www.w3.org/2000/svg";
+      const NODE_COLOR = {
+        frames: "video",
+        encoder: "video",
+        pool: "time",
+        temporal: "seq",
+        heads: "head",
+        dense: "head",
+        state: "head",
+        predictive: "head",
+        policy: "audio",
+        next: "faint",
+        discovery: "faint",
+        rewards: "faint",
+        subgoals: "faint",
+      };
+      const FONT = {
+        title: { size: 13, weight: 600 },
+        line: { size: 11.5, weight: 400 },
+        edge: { size: 11, weight: 500 },
+      };
+      const meter = document.createElement("canvas").getContext("2d");
+
+      function svgEl(name, attrs = {}, children = []) {
+        const node = document.createElementNS(SVG_NS, name);
+        for (const [k, v] of Object.entries(attrs))
+          if (v != null) node.setAttribute(k, v);
+        for (const child of children) node.append(child);
+        return node;
+      }
+
+      /** Text at (x, y) with one tspan per line, `lead` apart */
+      function svgText(x, y, lines, font, attrs = {}, lead = font.size + 4) {
+        const text = svgEl("text", {
+          x,
+          y,
+          "font-size": font.size,
+          "font-weight": font.weight,
+          ...attrs,
+        });
+        lines.forEach((line, i) => {
+          const span = svgEl("tspan", { x, dy: i ? lead : 0 });
+          span.textContent = line;
+          text.append(span);
+        });
+        return text;
+      }
+
+      /** The wrapped lines and height of node `key` in a box `w` wide */
+      function measureNode(key, w, lang, pad = 12) {
+        const n = words("nodes", lang)(key);
+        const inner = w - 2 * pad;
+        meter.font = `${FONT.title.weight} ${FONT.title.size}px ${SANS}`;
+        const title = wrap(meter, n.title, inner);
+        meter.font = `${FONT.line.weight} ${FONT.line.size}px ${SANS}`;
+        const lines = n.lines.flatMap((l) => wrap(meter, l, inner));
+        const h =
+          pad +
+          title.length * (FONT.title.size + 4) +
+          (lines.length ? 4 + lines.length * (FONT.line.size + 4) : 0) +
+          pad -
+          2;
+        return { title, lines, h };
+      }
+
+      /** A box for node `key` at (x, y), `w` wide, `m` as measured */
+      function nodeBox(key, x, y, w, m, { faint = false, group = false } = {}) {
+        const c = NODE_COLOR[key];
+        const g = svgEl("g", { opacity: faint ? 0.7 : 1 });
+        g.append(
+          svgEl("rect", {
+            x,
+            y,
+            width: w,
+            height: m.h,
+            rx: 8,
+            fill: c === "faint" ? "none" : `var(--${c}-bg)`,
+            stroke: c === "faint" ? "var(--faint)" : `var(--${c})`,
+            "stroke-dasharray": faint || group ? "5 4" : null,
+            "stroke-width": group ? 1 : 1.25,
+          }),
+        );
+        const pad = 12;
+        let ty = y + pad + FONT.title.size - 1;
+        g.append(
+          svgText(x + pad, ty, m.title, FONT.title, {
+            fill: c === "faint" ? "var(--muted)" : "var(--text)",
+          }),
+        );
+        ty += (m.title.length - 1) * (FONT.title.size + 4);
+        if (m.lines.length)
+          g.append(
+            svgText(x + pad, ty + 4 + FONT.line.size + 2, m.lines, FONT.line, {
+              fill: "var(--muted)",
+            }),
+          );
+        return g;
+      }
+
+      /** An arrow along `points`, with `label` beside its longest segment
+          (`rotate`: along a vertical segment, turned to read upward) */
+      function edge(
+        points,
+        label,
+        { faint = false, side = "above", rotate = false } = {},
+      ) {
+        const g = svgEl("g", { opacity: faint ? 0.6 : 1 });
+        const d = points
+          .map(([x, y], i) => `${i ? "L" : "M"}${x} ${y}`)
+          .join(" ");
+        g.append(
+          svgEl("path", {
+            d,
+            fill: "none",
+            stroke: "var(--muted)",
+            "stroke-width": 1.5,
+            "stroke-dasharray": faint ? "4 4" : null,
+            "marker-end": "url(#arrowhead)",
+          }),
+        );
+        if (label) {
+          let best = 0;
+          let at = [points[0], points[1]];
+          for (let i = 1; i < points.length; i++) {
+            const [a, b] = [points[i - 1], points[i]];
+            const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+            if (len > best) {
+              best = len;
+              at = [a, b];
+            }
+          }
+          const [a, b] = at;
+          const mx = (a[0] + b[0]) / 2;
+          const my = (a[1] + b[1]) / 2;
+          const vertical = Math.abs(b[1] - a[1]) > Math.abs(b[0] - a[0]);
+          const attrs = { fill: "var(--faint)", class: "mono" };
+          if (vertical && rotate) {
+            attrs["text-anchor"] = "middle";
+            attrs.transform = `rotate(-90 ${mx - 6} ${my})`;
+            g.append(svgText(mx - 6, my, [label], FONT.edge, attrs));
+          } else if (vertical) {
+            attrs["text-anchor"] = side === "left" ? "end" : "start";
+            g.append(
+              svgText(
+                mx + (side === "left" ? -8 : 8),
+                my + 4,
+                [label],
+                FONT.edge,
+                attrs,
+              ),
+            );
+          } else {
+            attrs["text-anchor"] = "middle";
+            g.append(
+              svgText(
+                mx,
+                side === "below" ? my + 15 : my - 7,
+                [label],
+                FONT.edge,
+                attrs,
+              ),
+            );
+          }
+        }
+        return g;
+      }
+
+      function arrowDefs() {
+        return svgEl("defs", {}, [
+          svgEl(
+            "marker",
+            {
+              id: "arrowhead",
+              viewBox: "0 0 10 10",
+              refX: 9,
+              refY: 5,
+              markerWidth: 7,
+              markerHeight: 7,
+              orient: "auto-start-reverse",
+            },
+            [svgEl("path", { d: "M0 0 L10 5 L0 10 z", fill: "var(--muted)" })],
+          ),
+        ]);
+      }
+
+      /** The wide layout: 960 units across */
+      function diagramWide(lang) {
+        const W = 960;
+        const E = words("edges", lang);
+        const row1 = [
+          ["frames", 20, 136],
+          ["encoder", 240, 184],
+          ["pool", 508, 144],
+          ["temporal", 736, 204],
+        ];
+        const m1 = row1.map(([k, , w]) => measureNode(k, w, lang));
+        const h1 = Math.max(...m1.map((m) => m.h));
+        const y1 = 20;
+        const g = svgEl("g");
+        row1.forEach(([k, x, w], i) => {
+          const m = m1[i];
+          m.h = h1;
+          g.append(nodeBox(k, x, y1, w, m));
+        });
+        for (let i = 1; i < row1.length; i++) {
+          const [, xa, wa] = row1[i - 1];
+          const [, xb] = row1[i];
+          const y = y1 + h1 / 2;
+          g.append(
+            edge(
+              [
+                [xa + wa, y],
+                [xb, y],
+              ],
+              E(["toEncoder", "toPool", "toTemporal"][i - 1]),
+            ),
+          );
+        }
+        // Row 2: the heads group (three boxes) and the policy
+        const y2 = y1 + h1 + 80;
+        const inner = ["dense", "state", "predictive"];
+        const gw = 610 - 20;
+        const iw = (gw - 2 * 14 - 2 * 12) / 3;
+        const mi = inner.map((k) => measureNode(k, iw, lang));
+        const ih = Math.max(...mi.map((m) => m.h));
+        const mh = measureNode("heads", gw, lang);
+        const groupH = mh.h + ih + 14;
+        g.append(
+          nodeBox("heads", 20, y2, gw, { ...mh, h: groupH }, { group: true }),
+        );
+        inner.forEach((k, i) => {
+          const x = 20 + 14 + i * (iw + 12);
+          g.append(nodeBox(k, x, y2 + mh.h, iw, { ...mi[i], h: ih }));
+        });
+        const mp = measureNode("policy", 290, lang);
+        const policyH = Math.max(mp.h, groupH);
+        const policyY = y2 + (groupH - policyH) / 2;
+        g.append(nodeBox("policy", 650, policyY, 290, { ...mp, h: policyH }));
+        // From the temporal transformer: down to the policy, and an elbow to the heads
+        const tx = 650 + 145;
+        g.append(
+          edge(
+            [
+              [tx, y1 + h1],
+              [tx, policyY],
+            ],
+            E("toPolicy"),
+            { side: "right" },
+          ),
+        );
+        const elbowY = y1 + h1 + 40;
+        g.append(
+          edge(
+            [
+              [tx - 40, y1 + h1],
+              [tx - 40, elbowY],
+              [20 + gw / 2, elbowY],
+              [20 + gw / 2, y2],
+            ],
+            E("toHeads"),
+            { side: "above" },
+          ),
+        );
+        // Row 3: later
+        const y3 = y2 + groupH + 64;
+        const later = [
+          ["discovery", 20, 290],
+          ["rewards", 335, 290],
+          ["subgoals", 650, 290],
+        ];
+        const ml = later.map(([k, , w]) => measureNode(k, w, lang));
+        const lh = Math.max(...ml.map((m) => m.h));
+        later.forEach(([k, x, w], i) =>
+          g.append(nodeBox(k, x, y3, w, { ...ml[i], h: lh }, { faint: true })),
+        );
+        g.append(
+          edge(
+            [
+              [20 + gw / 2, y2 + groupH],
+              [20 + gw / 2, y3],
+            ],
+            E("toNext"),
+            { faint: true, side: "right" },
+          ),
+        );
+        const H = y3 + lh + 20;
+        const svg = svgEl("svg", {
+          viewBox: `0 0 ${W} ${H}`,
+          role: "img",
+          "aria-label": "The state encoder's parts and what flows between them",
+        });
+        svg.append(arrowDefs(), g);
+        return svg;
+      }
+
+      /** The tall layout: 360 units across. The run-time path goes straight
+          down to the policy; the training branch runs down the left to the
+          heads, and what comes later hangs below them. */
+      function diagramTall(lang) {
+        const W = 360;
+        const E = words("edges", lang);
+        const g = svgEl("g");
+        const x = 20;
+        const w = 320;
+        const gx = 70; // boxes beside the training branch are indented
+        const gw = W - 20 - gx;
+        const gap = 44;
+        let y = 16;
+        /** A box at the current y; moves y past it */
+        const place = (key, bx, bw, opts) => {
+          const m = measureNode(key, bw, lang);
+          g.append(nodeBox(key, bx, y, bw, m, opts));
+          const box = { top: y, bottom: y + m.h, cx: bx + bw / 2 };
+          y = box.bottom;
+          return box;
+        };
+        const down = (cx, from, to, label, opts = {}) =>
+          g.append(
+            edge(
+              [
+                [cx, from],
+                [cx, to],
+              ],
+              label,
+              { side: "right", ...opts },
+            ),
+          );
+        /** A group box holding `keys` stacked, its title from `key` */
+        const group = (key, keys, opts) => {
+          const mh = measureNode(key, gw, lang);
+          const mi = keys.map((k) => measureNode(k, gw - 24, lang));
+          const h =
+            mh.h + mi.reduce((s, m) => s + m.h, 0) + 8 * (keys.length - 1) + 12;
+          g.append(nodeBox(key, gx, y, gw, { ...mh, h }, opts));
+          let iy = y + mh.h;
+          keys.forEach((k, i) => {
+            g.append(nodeBox(k, gx + 12, iy, gw - 24, mi[i], opts));
+            iy += mi[i].h + 8;
+          });
+          const box = { top: y, bottom: y + h, cx: gx + gw / 2 };
+          y = box.bottom;
+          return box;
+        };
+        let box = place("frames", x, w);
+        down(box.cx, box.bottom, box.bottom + gap, E("toEncoder"));
+        y += gap;
+        box = place("encoder", x, w);
+        down(box.cx, box.bottom, box.bottom + gap, E("toPool"));
+        y += gap;
+        box = place("pool", x, w);
+        down(box.cx, box.bottom, box.bottom + gap, E("toTemporal"));
+        y += gap;
+        const temporal = place("temporal", x, w);
+        y += gap + 6;
+        const policy = place("policy", gx, gw);
+        down(policy.cx, temporal.bottom, policy.top, E("toPolicy"));
+        y += 50;
+        const heads = group("heads", ["dense", "state", "predictive"], {
+          group: true,
+        });
+        const branchX = 40;
+        g.append(
+          edge(
+            [
+              [branchX, temporal.bottom],
+              [branchX, heads.top + 22],
+              [gx, heads.top + 22],
+            ],
+            E("toHeads"),
+            { side: "left", rotate: true },
+          ),
+        );
+        y += 50;
+        const later = group("next", ["discovery", "rewards", "subgoals"], {
+          faint: true,
+        });
+        down(heads.cx, heads.bottom, later.top, E("toNext"), { faint: true });
+        y += 16;
+        const svg = svgEl("svg", {
+          viewBox: `0 0 ${W} ${y}`,
+          role: "img",
+          "aria-label": "The state encoder's parts and what flows between them",
+        });
+        svg.append(arrowDefs(), g);
+        return svg;
+      }
+
+      function drawDiagram() {
+        const figure = document.getElementById("diagram");
+        figure.querySelector(".diagram-h").replaceChildren(diagramWide(LANG));
+        figure.querySelector(".diagram-v").replaceChildren(diagramTall(LANG));
+      }
+
+      /* -------------------------------------------------------------- scene
+         The flow of one window through the network, drawn from the time t
+         (seconds) alone, so the same code plays live here and renders the
+         videos in state-encoder/ (render.mjs drives this page in headless
+         Chrome through window.sceneRender, then ffmpeg encodes). */
+
+      const SCENE_W = 1280;
+      const SCENE_H = 720;
+      const SCENE_FPS = 30;
+
+      /** Colours of the dark board the scene is drawn on (the page's dark theme) */
+      const BOARD = {
+        bg: "#0f1216",
+        panel: "#161b21",
+        raise: "#1d232b",
+        grid: "#262c36",
+        rule: "#343b47",
+        ink: "#e7eaef",
+        ink2: "#9aa5b3",
+        ink3: "#6b7686",
+        blue: "#4d9bff",
+        teal: "#2fb5a4",
+        violet: "#a78bfa",
+        pink: "#e46f8e",
+        orange: "#f0a93a",
+        ownInk: "#f5b43c",
+        foeInk: "#1f9c86",
+        salmon: "#5c7a3e",
+        belly: "#d9caa0",
+      };
+      const FACE = {
+        sans: SANS,
+        mono: MONO,
+      };
+
+      const clamp = (x, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, x));
+      const lerp = (a, b, u) => a + (b - a) * u;
+      /** Progress of t through [a, b], 0 to 1 */
+      const span = (t, a, b) => clamp((t - a) / (b - a));
+      const ease = (u) =>
+        u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+      const easeOut = (u) => 1 - Math.pow(1 - u, 3);
+
+      /** A small seeded generator, so every render draws the same picture */
+      function seeded(seed) {
+        return () => {
+          seed = (seed + 0x6d2b79f5) | 0;
+          let x = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+          x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x;
+          return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
+        };
+      }
+
+      /** Mix two #rrggbb colours */
+      function mix(a, b, u) {
+        const p = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
+        const [x, y] = [p(a), p(b)];
+        return `rgb(${x.map((v, i) => Math.round(lerp(v, y[i], u))).join(",")})`;
+      }
+
+      function fontOf(size, weight = 400, face = "sans") {
+        return `${weight} ${size}px ${FACE[face]}`;
+      }
+
+      /** Text at (x, y) with options: size, weight, face, color, align, base, alpha */
+      function put(ctx, str, x, y, o = {}) {
+        ctx.save();
+        ctx.font = fontOf(o.size ?? 20, o.weight ?? 400, o.face ?? "sans");
+        ctx.fillStyle = o.color ?? BOARD.ink;
+        ctx.globalAlpha *= o.alpha ?? 1;
+        ctx.textAlign = o.align ?? "left";
+        ctx.textBaseline = o.base ?? "alphabetic";
+        if (o.spacing && "letterSpacing" in ctx) ctx.letterSpacing = o.spacing;
+        ctx.fillText(str, x, y);
+        ctx.restore();
+      }
+
+      function rrect(ctx, x, y, w, h, r) {
+        ctx.beginPath();
+        ctx.roundRect(x, y, w, h, r);
+      }
+
+      /** An arrow from (x1, y1) to (x2, y2) */
+      function arrow(ctx, x1, y1, x2, y2, color, width = 2, head = 9) {
+        const a = Math.atan2(y2 - y1, x2 - x1);
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.fillStyle = color;
+        ctx.lineWidth = width;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(
+          x2 - Math.cos(a) * head * 0.6,
+          y2 - Math.sin(a) * head * 0.6,
+        );
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(x2, y2);
+        ctx.lineTo(
+          x2 - Math.cos(a - 0.45) * head,
+          y2 - Math.sin(a - 0.45) * head,
+        );
+        ctx.lineTo(
+          x2 - Math.cos(a + 0.45) * head,
+          y2 - Math.sin(a + 0.45) * head,
+        );
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+
+      /** Background, eyebrow and title */
+      function drawHead(ctx, T) {
+        ctx.fillStyle = BOARD.bg;
+        ctx.fillRect(0, 0, SCENE_W, SCENE_H);
+        put(ctx, T("eyebrow").toUpperCase(), 56, 58, {
+          face: "mono",
+          size: 15,
+          weight: 500,
+          color: BOARD.ink3,
+          spacing: "0.14em",
+        });
+        put(ctx, T("title"), 56, 100, { size: 30, weight: 700 });
+      }
+
+      /** The caption of the moment, cross-faded, and the progress line */
+      function drawFoot(ctx, t, scene, T) {
+        for (const [a, b, key] of scene.captions) {
+          const alpha = Math.min(span(t, a, a + 0.35), 1 - span(t, b - 0.3, b));
+          if (alpha <= 0) continue;
+          ctx.save();
+          ctx.font = fontOf(23, 400, "sans");
+          const lines = wrap(ctx, T(key), SCENE_W - 112).slice(0, 2);
+          lines.forEach((line, i) =>
+            put(ctx, line, 56, 640 + i * 32 - (lines.length - 1) * 16, {
+              size: 23,
+              color: BOARD.ink2,
+              alpha,
+            }),
+          );
+          ctx.restore();
+        }
+        const x0 = 56;
+        const x1 = SCENE_W - 56;
+        ctx.fillStyle = BOARD.grid;
+        ctx.fillRect(x0, 694, x1 - x0, 2);
+        ctx.fillStyle = BOARD.ink3;
+        ctx.fillRect(x0, 694, (x1 - x0) * clamp(t / scene.duration), 2);
+        for (const [a] of scene.captions.slice(1)) {
+          ctx.fillStyle = BOARD.rule;
+          ctx.fillRect(x0 + ((x1 - x0) * a) / scene.duration - 1, 690, 2, 10);
+        }
+      }
+
+      /** Fade from and to the background at the loop's ends */
+      function drawFade(ctx, t, scene) {
+        const a = Math.max(
+          1 - span(t, 0, 0.45),
+          span(t, scene.duration - 0.5, scene.duration),
+        );
+        if (a <= 0) return;
+        ctx.save();
+        ctx.globalAlpha = a;
+        ctx.fillStyle = BOARD.bg;
+        ctx.fillRect(0, 0, SCENE_W, SCENE_H);
+        ctx.restore();
+      }
+
+      /* A stylised game frame: sky, ground, ink of both colours, a basket, a
+         few Salmonids closing in over the window, the reticle and the HUD.
+         Frame k of 16: the Salmonids come nearer as k grows. */
+      const SPLATS = (() => {
+        const rand = seeded(7);
+        const list = [];
+        for (let i = 0; i < 9; i++)
+          list.push({
+            x: 0.08 + rand() * 0.84,
+            y: 0.5 + rand() * 0.45,
+            rx: 0.06 + rand() * 0.1,
+            ry: 0.03 + rand() * 0.05,
+            own: i % 3 !== 0,
+          });
+        return list;
+      })();
+      const SALMONIDS = [
+        { x0: 0.92, y0: 0.52, x1: 0.68, y1: 0.6, s: 1 },
+        { x0: 0.8, y0: 0.47, x1: 0.56, y1: 0.55, s: 0.8 },
+        { x0: 0.2, y0: 0.5, x1: 0.3, y1: 0.58, s: 0.7 },
+      ];
+      function gameFrame(ctx, x, y, w, h, k, alpha = 1) {
+        const u = k / 15;
+        ctx.save();
+        ctx.globalAlpha *= alpha;
+        rrect(ctx, x, y, w, h, 4);
+        ctx.clip();
+        const sky = ctx.createLinearGradient(0, y, 0, y + h * 0.44);
+        sky.addColorStop(0, "#1a2a3f");
+        sky.addColorStop(1, "#2c4a66");
+        ctx.fillStyle = sky;
+        ctx.fillRect(x, y, w, h * 0.44);
+        ctx.fillStyle = "#3b414c";
+        ctx.fillRect(x, y + h * 0.44, w, h * 0.56);
+        for (const s of SPLATS) {
+          ctx.fillStyle = s.own ? BOARD.ownInk : BOARD.foeInk;
+          ctx.beginPath();
+          ctx.ellipse(
+            x + s.x * w,
+            y + s.y * h,
+            s.rx * w,
+            s.ry * h,
+            0,
+            0,
+            Math.PI * 2,
+          );
+          ctx.fill();
+        }
+        // The basket, left of centre
+        ctx.fillStyle = "#c98a2d";
+        ctx.fillRect(x + w * 0.14, y + h * 0.4, w * 0.1, h * 0.14);
+        ctx.fillStyle = "#e3a93c";
+        ctx.beginPath();
+        ctx.ellipse(
+          x + w * 0.19,
+          y + h * 0.4,
+          w * 0.055,
+          h * 0.03,
+          0,
+          0,
+          Math.PI * 2,
+        );
+        ctx.fill();
+        // Salmonids
+        for (const m of SALMONIDS) {
+          const mx = x + lerp(m.x0, m.x1, u) * w;
+          const my = y + lerp(m.y0, m.y1, u) * h;
+          const r = (0.045 + 0.03 * u) * m.s * w;
+          ctx.fillStyle = BOARD.salmon;
+          ctx.beginPath();
+          ctx.ellipse(mx, my, r, r * 0.8, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = BOARD.belly;
+          ctx.beginPath();
+          ctx.ellipse(mx, my + r * 0.25, r * 0.5, r * 0.3, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        // The reticle
+        ctx.strokeStyle = "rgba(255,255,255,0.85)";
+        ctx.lineWidth = Math.max(1, w / 150);
+        const cx = x + w / 2;
+        const cy = y + h * 0.47;
+        const cr = w * 0.03;
+        ctx.beginPath();
+        ctx.arc(cx, cy, cr, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(cx - cr * 1.8, cy);
+        ctx.lineTo(cx - cr * 0.8, cy);
+        ctx.moveTo(cx + cr * 0.8, cy);
+        ctx.lineTo(cx + cr * 1.8, cy);
+        ctx.stroke();
+        // The HUD: wave and timer at the top left, eggs at the top right
+        ctx.fillStyle = "rgba(0,0,0,0.45)";
+        ctx.fillRect(x + w * 0.03, y + h * 0.05, w * 0.2, h * 0.12);
+        ctx.fillRect(x + w * 0.74, y + h * 0.05, w * 0.23, h * 0.12);
+        ctx.fillStyle = "#f3e9c4";
+        ctx.fillRect(
+          x + w * 0.05,
+          y + h * 0.085,
+          w * 0.16 * (1 - 0.3 * u),
+          h * 0.045,
+        );
+        ctx.fillStyle = BOARD.orange;
+        for (let i = 0; i < 4; i++)
+          ctx.fillRect(
+            x + w * (0.76 + i * 0.05),
+            y + h * 0.085,
+            w * 0.035,
+            h * 0.045,
+          );
+        ctx.restore();
+      }
+
+      /** A tiny ring gauge at (x, y) showing `level` of 1 */
+      function ring(ctx, x, y, r, level, color, alpha = 1) {
+        ctx.save();
+        ctx.globalAlpha *= alpha;
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = BOARD.rule;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.strokeStyle = color;
+        ctx.beginPath();
+        ctx.arc(x, y, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * level);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      const SCENES = {};
+
+      SCENES.flow = {
+        duration: 15,
+        poster: 11.6,
+        captions: [
+          [0, 2.4, "c1"],
+          [2.4, 5.0, "c2"],
+          [5.0, 7.4, "c3"],
+          [7.4, 10.0, "c4"],
+          [10.0, 12.8, "c5"],
+          [12.8, 15, "c6"],
+        ],
+        draw(ctx, t, T) {
+          drawHead(ctx, T);
+          const rand = seeded(11);
+          const LABEL_Y = 146;
+          const label = (str, x, alpha = 1, color = BOARD.ink2) =>
+            put(ctx, str, x, LABEL_Y, { size: 15, weight: 600, color, alpha });
+          const small = (str, x, y, alpha = 1, color = BOARD.ink3, o = {}) =>
+            put(ctx, str, x, y, { size: 13, face: "mono", color, alpha, ...o });
+
+          /* A: the window of 16 frames, oldest at the top, newest at the bottom */
+          const SX = 56;
+          const SY = 160;
+          const TW = 150;
+          const TH = 84;
+          const STEP = 22;
+          const DX = 2.4; // each frame a little to the right: a deck
+          const arrive = (k) => 0.25 + k * 0.11;
+          label(T("frames"), SX, span(t, 0.1, 0.5));
+          for (let k = 0; k < 16; k++) {
+            const p = easeOut(span(t, arrive(k), arrive(k) + 0.3));
+            if (p <= 0) break;
+            const x = lerp(SX - 190, SX + k * DX, p);
+            const y = SY + k * STEP;
+            ctx.save();
+            ctx.shadowColor = "rgba(0,0,0,0.5)";
+            ctx.shadowBlur = 8;
+            ctx.shadowOffsetY = 2;
+            gameFrame(ctx, x, y, TW, TH, k, p);
+            ctx.restore();
+          }
+          small(T("ago"), SX + TW + 8, SY + 14, span(t, 0.3, 0.7));
+          small(
+            T("now"),
+            SX + 15 * DX + TW + 8,
+            SY + 15 * STEP + 14,
+            span(t, 1.9, 2.3),
+            BOARD.ink2,
+          );
+
+          /* B: the newest frame into the encoder: 32 × 18 patch tokens */
+          const EX = 300;
+          const EY = 160;
+          const CELL = 8;
+          const EW = 32 * CELL;
+          const EH = 18 * CELL;
+          const fly = ease(span(t, 2.4, 2.9));
+          if (fly > 0) {
+            const fx = lerp(SX + 15 * DX, EX, fly);
+            const fy = lerp(SY + 15 * STEP, EY, fly);
+            const fw = lerp(TW, EW, fly);
+            const fh = lerp(TH, EH, fly);
+            const tokenWave = span(t, 3.3, 4.6);
+            gameFrame(ctx, fx, fy, fw, fh, 15, 1 - 0.85 * tokenWave);
+            label(T("encoder"), EX, span(t, 2.6, 3.0));
+            const gridA = span(t, 2.9, 3.3);
+            if (gridA > 0) {
+              ctx.save();
+              ctx.globalAlpha = gridA * 0.6;
+              ctx.strokeStyle = BOARD.ink;
+              ctx.lineWidth = 0.5;
+              for (let i = 0; i <= 32; i++) {
+                ctx.beginPath();
+                ctx.moveTo(EX + i * CELL, EY);
+                ctx.lineTo(EX + i * CELL, EY + EH);
+                ctx.stroke();
+              }
+              for (let j = 0; j <= 18; j++) {
+                ctx.beginPath();
+                ctx.moveTo(EX, EY + j * CELL);
+                ctx.lineTo(EX + EW, EY + j * CELL);
+                ctx.stroke();
+              }
+              ctx.restore();
+            }
+            // Each patch becomes a token: a raster wave of blues
+            const dim = 1 - 0.55 * span(t, 5.0, 5.6);
+            for (let j = 0; j < 18; j++)
+              for (let i = 0; i < 32; i++) {
+                const at = (j * 32 + i) / 576;
+                const on = clamp((tokenWave - at) / 0.04);
+                const v = rand();
+                if (on <= 0) continue;
+                ctx.save();
+                ctx.globalAlpha = on * dim;
+                ctx.fillStyle = mix("#163055", BOARD.blue, 0.25 + 0.75 * v);
+                ctx.fillRect(
+                  EX + i * CELL + 0.5,
+                  EY + j * CELL + 0.5,
+                  CELL - 1,
+                  CELL - 1,
+                );
+                ctx.restore();
+              }
+            small(
+              T("encoderSub"),
+              EX,
+              EY + EH + 20,
+              span(t, 3.4, 3.8),
+              BOARD.ink2,
+            );
+            small(T("encoderParams"), EX, EY + EH + 40, span(t, 3.8, 4.2));
+          }
+
+          /* C: pooling: one state vector and 4 × 4 cells, then the window's 16 rows */
+          const PX = 600;
+          const PY = 160;
+          const poolA = span(t, 5.0, 5.6);
+          if (poolA > 0) {
+            label(T("pool"), PX, poolA);
+            // Converging lines from the patch grid
+            const conv = span(t, 5.0, 5.5) * (1 - span(t, 5.6, 6.0));
+            if (conv > 0) {
+              const r2 = seeded(3);
+              ctx.save();
+              ctx.globalAlpha = conv * 0.5;
+              ctx.strokeStyle = BOARD.teal;
+              ctx.lineWidth = 1;
+              for (let n = 0; n < 28; n++) {
+                const i = Math.floor(r2() * 32);
+                const j = Math.floor(r2() * 18);
+                ctx.beginPath();
+                ctx.moveTo(EX + i * CELL + CELL / 2, EY + j * CELL + CELL / 2);
+                ctx.lineTo(n % 2 ? PX + 6 : PX + 66, n % 2 ? PY + 56 : PY + 32);
+                ctx.stroke();
+              }
+              ctx.restore();
+            }
+            // The state vector: a column of 16 squares; the cells: 4 × 4
+            const vals = seeded(5);
+            for (let n = 0; n < 16; n++) {
+              const v = vals();
+              ctx.save();
+              ctx.globalAlpha = poolA;
+              ctx.fillStyle = mix("#143a36", BOARD.teal, 0.3 + 0.7 * v);
+              ctx.fillRect(PX, PY + n * 7, 12, 6);
+              ctx.restore();
+            }
+            for (let j = 0; j < 4; j++)
+              for (let i = 0; i < 4; i++) {
+                const v = vals();
+                ctx.save();
+                ctx.globalAlpha = poolA;
+                ctx.fillStyle = mix("#143a36", BOARD.teal, 0.3 + 0.7 * v);
+                ctx.fillRect(PX + 34 + i * 17, PY + j * 17, 16, 16);
+                ctx.restore();
+              }
+            small(T("vector"), PX, PY + 128, span(t, 5.4, 5.8));
+            small(T("cells"), PX + 34, PY + 84, span(t, 5.4, 5.8));
+            // The window's 16 rows: the older frames were pooled before
+            const SKY = 320;
+            small(T("stack"), PX, SKY - 12, span(t, 5.9, 6.3), BOARD.ink2);
+            for (let r = 0; r < 16; r++) {
+              const a = span(t, 5.8 + r * 0.07, 6.1 + r * 0.07);
+              if (a <= 0) continue;
+              const y = SKY + r * 14;
+              const rv = seeded(100 + r);
+              ctx.save();
+              ctx.globalAlpha = a * (r === 15 ? 1 : 0.7);
+              for (let n = 0; n < 8; n++) {
+                ctx.fillStyle = mix("#143a36", BOARD.teal, 0.3 + 0.7 * rv());
+                ctx.fillRect(PX + n * 5, y, 4, 10);
+              }
+              for (let j = 0; j < 4; j++)
+                for (let i = 0; i < 4; i++) {
+                  ctx.fillStyle = mix("#143a36", BOARD.teal, 0.3 + 0.7 * rv());
+                  ctx.fillRect(PX + 48 + i * 3, y + j * 2.5, 2.5, 2);
+                }
+              ctx.restore();
+            }
+            // The newest row, marked
+            const mark = span(t, 6.9, 7.2);
+            if (mark > 0)
+              small(T("now"), PX + 68, SKY + 15 * 14 + 10, mark, BOARD.ink2);
+          }
+
+          /* D: the temporal transformer: 4 layers, causal attention, a pulse down them */
+          const TX = 780;
+          const TY = 160;
+          const TWD = 220;
+          const THT = 380;
+          const tempA = span(t, 7.4, 7.9);
+          if (tempA > 0) {
+            label(T("temporal"), TX, tempA, BOARD.violet);
+            ctx.save();
+            ctx.globalAlpha = tempA;
+            ctx.fillStyle = BOARD.panel;
+            ctx.strokeStyle = BOARD.violet;
+            ctx.lineWidth = 1.5;
+            rrect(ctx, TX, TY, TWD, THT, 10);
+            ctx.fill();
+            ctx.stroke();
+            ctx.restore();
+            // Entering tokens: an arrow from the stack
+            const enter = span(t, 7.4, 7.8);
+            if (enter > 0)
+              arrow(
+                ctx,
+                PX + 100,
+                420,
+                lerp(PX + 100, TX - 6, enter),
+                420,
+                BOARD.teal,
+                2,
+              );
+            const LH = 40;
+            const layerY = (L) => TY + 22 + L * 88;
+            for (let L = 0; L < 4; L++) {
+              const pulse =
+                span(t, 7.9 + L * 0.45, 8.1 + L * 0.45) *
+                (1 - span(t, 8.4 + L * 0.45, 8.9 + L * 0.45));
+              const done = span(t, 8.4 + L * 0.45, 8.6 + L * 0.45);
+              const y = layerY(L);
+              ctx.save();
+              ctx.globalAlpha = tempA;
+              ctx.fillStyle = mix(
+                BOARD.raise,
+                "#3b2f6b",
+                0.35 * done + 0.65 * pulse,
+              );
+              rrect(ctx, TX + 14, y, TWD - 28, LH, 6);
+              ctx.fill();
+              ctx.restore();
+              put(
+                ctx,
+                T("layer").replace("{n}", String(L + 1)),
+                TX + 22,
+                y + 25,
+                {
+                  size: 13,
+                  face: "mono",
+                  color: BOARD.ink3,
+                  alpha: tempA,
+                },
+              );
+              // The 16 positions on the layer
+              const dotX = (p) => TX + 100 + p * 7;
+              for (let p = 0; p < 16; p++) {
+                ctx.save();
+                ctx.globalAlpha = tempA * (0.35 + 0.65 * Math.max(done, pulse));
+                ctx.fillStyle = p === 15 ? BOARD.ink : BOARD.violet;
+                ctx.beginPath();
+                ctx.arc(dotX(p), y + LH / 2, p === 15 ? 3 : 2, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+              }
+              // Causal attention of the newest position, drawn below the layer
+              if (pulse > 0 && L < 3) {
+                ctx.save();
+                ctx.globalAlpha = pulse * 0.9;
+                ctx.lineWidth = 1;
+                for (let p = 0; p < 15; p++) {
+                  const r = (dotX(15) - dotX(p)) / 2;
+                  ctx.strokeStyle = mix(
+                    "#3b2f6b",
+                    BOARD.violet,
+                    0.3 + 0.7 * (p / 15),
+                  );
+                  ctx.beginPath();
+                  ctx.arc(dotX(p) + r, y + LH, r, 0, Math.PI);
+                  ctx.stroke();
+                }
+                ctx.restore();
+              }
+            }
+            small(
+              T("temporalSub"),
+              TX + 14,
+              TY + THT - 30,
+              span(t, 9.2, 9.6),
+              BOARD.ink2,
+            );
+            small(
+              T("temporalParams"),
+              TX + 14,
+              TY + THT - 12,
+              span(t, 9.4, 9.8),
+            );
+          }
+
+          /* E: the heads light up with example outputs */
+          const HX = 1040;
+          const headsA = span(t, 10.0, 10.4);
+          if (headsA > 0) {
+            label(T("heads"), HX, headsA, BOARD.pink);
+            arrow(
+              ctx,
+              TX + TWD + 4,
+              350,
+              lerp(TX + TWD + 4, HX - 8, headsA),
+              350,
+              BOARD.pink,
+              2,
+            );
+            const item = (i) => span(t, 10.2 + i * 0.2, 10.5 + i * 0.2);
+            const group = (str, y, a) =>
+              put(ctx, str, HX, y, {
+                size: 12,
+                face: "mono",
+                weight: 600,
+                color: BOARD.pink,
+                alpha: a,
+              });
+            // Dense: the ink map and the objectness map, tiny grids
+            group(T("dense").toUpperCase(), 172, item(0));
+            const mapA = item(1);
+            const MW = 84;
+            const MH = 48;
+            const cols = 12;
+            const rows = 7;
+            const cw = MW / cols;
+            const ch = MH / rows;
+            for (let j = 0; j < rows; j++)
+              for (let i = 0; i < cols; i++) {
+                const u = (i + 0.5) / cols;
+                const v = (j + 0.5) / rows;
+                let fill = BOARD.rule;
+                for (const s of SPLATS)
+                  if (((u - s.x) / s.rx) ** 2 + ((v - s.y) / s.ry) ** 2 < 1.6)
+                    fill = s.own ? BOARD.ownInk : BOARD.foeInk;
+                if (v < 0.44) fill = BOARD.grid;
+                ctx.save();
+                ctx.globalAlpha = mapA;
+                ctx.fillStyle = fill;
+                ctx.fillRect(HX + i * cw, 182 + j * ch, cw - 0.5, ch - 0.5);
+                ctx.restore();
+                // Objectness: bright where the Salmonids and the basket are
+                let obj = 0.05;
+                for (const m of SALMONIDS)
+                  obj = Math.max(
+                    obj,
+                    1 - Math.hypot((u - m.x1) * 3, (v - m.y1) * 5),
+                  );
+                obj = Math.max(
+                  obj,
+                  1 - Math.hypot((u - 0.19) * 4, (v - 0.46) * 5),
+                );
+                ctx.save();
+                ctx.globalAlpha = item(2);
+                ctx.fillStyle = mix("#1a1d24", BOARD.pink, clamp(obj));
+                ctx.fillRect(
+                  HX + 100 + i * cw,
+                  182 + j * ch,
+                  cw - 0.5,
+                  ch - 0.5,
+                );
+                ctx.restore();
+              }
+            small(T("inkMap"), HX, 246, mapA);
+            small(T("objects"), HX + 100, 246, item(2));
+            // State
+            group(T("state").toUpperCase(), 276, item(3));
+            ring(ctx, HX + 9, 292, 7, 0.62, BOARD.teal, item(4));
+            small(`${T("inkLevel")}  62%`, HX + 24, 297, item(4), BOARD.ink2);
+            small(`${T("egg")}  ${T("yes")}`, HX, 318, item(5), BOARD.ink2);
+            small(`${T("basket")}  ${T("no")}`, HX, 339, item(6), BOARD.ink2);
+            small(
+              `${T("hud")}  ${T("hudValue")}`,
+              HX,
+              360,
+              item(7),
+              BOARD.ink2,
+            );
+            small(
+              `${T("alive")}  ${T("aliveValue")}`,
+              HX,
+              381,
+              item(7),
+              BOARD.ink2,
+            );
+            // Predictive: five bars
+            group(T("predictive").toUpperCase(), 410, item(8));
+            const bars = [
+              ["hit", 0.81],
+              ["hitBy", 0.12],
+              ["down", 0.03],
+              ["pickup", 0.44],
+              ["team", 0.67],
+            ];
+            bars.forEach(([k, p], i) => {
+              const a = item(9 + i);
+              if (a <= 0) return;
+              const y = 428 + i * 24;
+              small(T(k), HX, y + 11, a, BOARD.ink2);
+              const grow = easeOut(a);
+              ctx.save();
+              ctx.globalAlpha = a;
+              ctx.fillStyle = BOARD.grid;
+              ctx.fillRect(HX + 124, y + 2, 46, 10);
+              ctx.fillStyle = BOARD.pink;
+              ctx.fillRect(HX + 124, y + 2, 46 * p * grow, 10);
+              ctx.restore();
+              small(p.toFixed(2), HX + 176, y + 11, a, BOARD.ink);
+            });
+            small(T("example"), HX, 564, span(t, 12.6, 13.0));
+          }
+
+          /* F: the state token joins the IDM tokens in the policy, every 0.1 s */
+          const POY = 562;
+          const polA = span(t, 12.8, 13.2);
+          if (polA > 0) {
+            // From the transformer down to the policy
+            arrow(
+              ctx,
+              TX + 110,
+              TY + THT + 2,
+              TX + 110,
+              lerp(TY + THT + 2, POY - 2, polA),
+              BOARD.orange,
+              2,
+            );
+            ctx.save();
+            ctx.globalAlpha = polA;
+            ctx.fillStyle = BOARD.panel;
+            ctx.strokeStyle = BOARD.orange;
+            ctx.lineWidth = 1.5;
+            rrect(ctx, 300, POY, 700, 34, 8);
+            ctx.fill();
+            ctx.stroke();
+            ctx.restore();
+            put(ctx, T("policy"), 314, POY + 23, {
+              size: 15,
+              weight: 600,
+              color: BOARD.orange,
+              alpha: polA,
+            });
+            small(T("idmTokens"), 400, POY - 8, polA);
+            for (let n = 0; n < 20; n++) {
+              ctx.save();
+              ctx.globalAlpha = polA;
+              ctx.fillStyle = BOARD.rule;
+              ctx.fillRect(400 + n * 18, POY + 10, 14, 14);
+              ctx.restore();
+            }
+            // The state token slides in beside them, with its 16 cells
+            const slide = ease(span(t, 13.2, 13.9));
+            const sx = lerp(TX + 110, 772, slide);
+            const sy = lerp(POY - 20, POY + 10, slide);
+            ctx.save();
+            ctx.globalAlpha = polA;
+            ctx.shadowColor = BOARD.teal;
+            ctx.shadowBlur = 10 * (1 - slide) + 4;
+            ctx.fillStyle = BOARD.teal;
+            ctx.fillRect(sx, sy, 14, 14);
+            for (let j = 0; j < 4; j++)
+              for (let i = 0; i < 4; i++)
+                ctx.fillRect(sx + 20 + i * 4, sy + j * 4, 3, 3);
+            ctx.restore();
+            small(
+              T("stateToken"),
+              878,
+              POY - 8,
+              span(t, 13.6, 14.0),
+              BOARD.teal,
+              { align: "right" },
+            );
+            small(T("every"), 986, POY + 22, span(t, 13.8, 14.2), BOARD.ink2, {
+              align: "right",
+            });
+          }
+
+          drawFoot(ctx, t, this, T);
+          drawFade(ctx, t, this);
+        },
+      };
+
+      /** Draw scene `id` in `lang` at time `t` (seconds) */
+      function drawScene(ctx, id, lang, t) {
+        ctx.save();
+        SCENES[id].draw(ctx, t, words("scene", lang));
+        ctx.restore();
+      }
+
+      /* The hook render.mjs drives: each frame of a scene as a PNG */
+      window.sceneRender = {
+        scenes: Object.keys(SCENES),
+        /** Wait for the faces the scene draws with; says which loaded */
+        async ready() {
+          const faces = [
+            '400 20px "Inter"',
+            '600 20px "Inter"',
+            '700 20px "Inter"',
+            '400 20px "JetBrains Mono"',
+            '500 20px "JetBrains Mono"',
+            '600 20px "JetBrains Mono"',
+          ];
+          await Promise.all(
+            faces.map((f) => document.fonts.load(f).catch(() => null)),
+          );
+          await document.fonts.ready;
+          return faces.map((face) => ({
+            face,
+            loaded: document.fonts.check(face),
+          }));
+        },
+        info(id) {
+          const scene = SCENES[id];
+          if (!scene) return null;
+          return {
+            fps: SCENE_FPS,
+            duration: scene.duration,
+            frames: Math.round(scene.duration * SCENE_FPS),
+          };
+        },
+        frame(id, lang, i) {
+          this.canvas ??= Object.assign(document.createElement("canvas"), {
+            width: SCENE_W,
+            height: SCENE_H,
+          });
+          drawScene(this.canvas.getContext("2d"), id, lang, i / SCENE_FPS);
+          return this.canvas.toDataURL("image/png");
+        },
+      };
+
+      /* Scene figures: the rendered video by default (state-encoder/<scene>-<lang>.mp4),
+         playing while in view; "Live" draws the same scene with the code above,
+         with a slider to scrub it. */
+
+      const SCENE_FIGURES = [];
+
+      function sceneFigure(figure) {
+        const id = figure.dataset.scene;
+        const scene = SCENES[id];
+        const video = figure.querySelector("video");
+        const canvas = figure.querySelector("canvas");
+        const ctx = canvas.getContext("2d");
+        const controls = figure.querySelector(".live-controls");
+        const slider = controls.querySelector("input[type=range]");
+        const clock = controls.querySelector(".clock");
+        const playButton = controls.querySelector(".play");
+        let live = false;
+        let playing = !REDUCED;
+        let visible = false;
+        let t = scene.poster ?? 0;
+        let last = 0;
+        let frame = 0;
+
+        const draw = () => {
+          drawScene(ctx, id, LANG, t);
+          slider.value = String(Math.round((t / scene.duration) * 1000));
+          clock.textContent = `${t.toFixed(1)} s`;
+        };
+        const tick = (now) => {
+          frame = 0;
+          if (!live || !visible) return;
+          if (playing)
+            t = (t + Math.min(0.1, (now - last) / 1000)) % scene.duration;
+          last = now;
+          draw();
+          frame = requestAnimationFrame(tick);
+        };
+        const run = () => {
+          if (live && visible && !frame) {
+            last = performance.now();
+            frame = requestAnimationFrame(tick);
+          }
+        };
+        const setPlaying = (on) => {
+          playing = on;
+          playButton.setAttribute("aria-pressed", String(on));
+          run();
+        };
+        const show = (view) => {
+          live = view === "live";
+          for (const b of figure.querySelectorAll("[data-view]"))
+            b.setAttribute("aria-pressed", String(b.dataset.view === view));
+          video.hidden = live;
+          canvas.hidden = !live;
+          controls.hidden = !live;
+          if (live) {
+            video.pause();
+            draw();
+            run();
+          } else follow();
+        };
+        // The video plays while mostly in view, unless motion is reduced
+        const follow = () => {
+          if (live) return;
+          if (visible && !REDUCED) video.play().catch(() => {});
+          else video.pause();
+        };
+        const poster = () => {
+          const still = document.createElement("canvas");
+          still.width = SCENE_W;
+          still.height = SCENE_H;
+          drawScene(
+            still.getContext("2d"),
+            id,
+            LANG,
+            scene.poster ?? scene.duration / 2,
+          );
+          video.poster = still.toDataURL("image/jpeg", 0.82);
+        };
+
+        for (const b of figure.querySelectorAll("[data-view]"))
+          b.addEventListener("click", () => show(b.dataset.view));
+        playButton.addEventListener("click", () => setPlaying(!playing));
+        slider.addEventListener("input", () => {
+          t = (Number(slider.value) / 1000) * scene.duration;
+          setPlaying(false);
+          draw();
+        });
+        new IntersectionObserver(
+          ([entry]) => {
+            visible = entry.isIntersecting;
+            follow();
+            run();
+          },
+          { threshold: 0.5 },
+        ).observe(figure.querySelector(".screen"));
+        setPlaying(playing);
+
+        return {
+          /** Switch the video, poster and live drawing to the page's language */
+          language() {
+            const src = `state-encoder/${id}-${LANG}.mp4`;
+            if (!video.getAttribute("src")?.endsWith(src)) {
+              const at = video.currentTime;
+              const was = !video.paused;
+              video.src = src;
+              video.addEventListener(
+                "loadedmetadata",
+                () => {
+                  video.currentTime = Math.min(at, video.duration || at);
+                  if (was) video.play().catch(() => {});
+                },
+                { once: true },
+              );
+            }
+            document.fonts.ready.then(poster);
+            if (live) draw();
+          },
+        };
+      }
+
+      /* ---------------------------------------------------- language, theme */
+
+      function setLang(lang) {
+        LANG = lang;
+        const root = document.documentElement;
+        root.dataset.show = lang;
+        root.lang = lang === "zh" ? "zh-Hans" : "en";
+        try {
+          localStorage.setItem("agentzero-doc-lang", lang);
+        } catch {
+          // Storage may be off; the choice then lasts for this visit
+        }
+        for (const b of document.querySelectorAll("[data-pick-lang]"))
+          b.setAttribute("aria-pressed", String(b.dataset.pickLang === lang));
+        drawDiagram();
+        for (const figure of SCENE_FIGURES) figure.language();
+      }
+
+      function setTheme(theme) {
+        const root = document.documentElement;
+        if (theme === "auto") delete root.dataset.theme;
+        else root.dataset.theme = theme;
+        try {
+          if (theme === "auto") localStorage.removeItem("agentzero-doc-theme");
+          else localStorage.setItem("agentzero-doc-theme", theme);
+        } catch {
+          // Storage may be off
+        }
+        for (const b of document.querySelectorAll("[data-pick-theme]"))
+          b.setAttribute("aria-pressed", String(b.dataset.pickTheme === theme));
+      }
+
+      if (!RENDERING) {
+        for (const figure of document.querySelectorAll(
+          "figure.scene[data-scene]",
+        ))
+          SCENE_FIGURES.push(sceneFigure(figure));
+        for (const b of document.querySelectorAll("[data-pick-lang]"))
+          b.addEventListener("click", () => setLang(b.dataset.pickLang));
+        for (const b of document.querySelectorAll("[data-pick-theme]"))
+          b.addEventListener("click", () => setTheme(b.dataset.pickTheme));
+        setTheme(document.documentElement.dataset.theme ?? "auto");
+        setLang(LANG);
+        // The diagram measures text, so it is drawn again once the fonts are in
+        document.fonts.ready.then(drawDiagram);
+      }
+    </script>
+  </body>
+</html>
