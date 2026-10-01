@@ -843,6 +843,8 @@ main { padding: 12px 16px 40px; display: grid; gap: 12px; }
 .ctx img { width: 224px; max-width: 100%; border-radius: 4px; }
 .pos { border: 1px solid var(--line); border-radius: 3px; background: var(--bg); }
 .named { border-color: var(--accent); }
+.chips { margin: 0 0 8px; color: var(--muted); font-size: 12.5px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.chip { padding: 2px 8px; border-radius: 12px; font-size: 12.5px; }
 """
 
 SHEET_SCRIPT = """
@@ -869,6 +871,13 @@ try {
 } catch (e) {}
 collect();
 document.addEventListener("input", save);
+document.addEventListener("click", (event) => {
+  const chip = event.target.closest("[data-fill]");
+  if (!chip) return;
+  const input = chip.closest("[data-cluster]").querySelector("input[type=text]");
+  input.value = chip.dataset.fill;
+  collect(); save();
+});
 document.querySelector("#save").addEventListener("click", () => {
   const blob = new Blob([JSON.stringify(collect(), null, 1) + "\\n"], { type: "application/json" });
   const a = document.createElement("a");
@@ -906,6 +915,8 @@ def write_sheet(
     options: tuple[str, ...] = SALMONIDS,
     examples: int = 24,
     contexts: int = 3,
+    suggestions: dict[int, list[tuple[str, float]]] | None = None,
+    shown: list[int] | None = None,
 ) -> Path:
     """A naming sheet (see the module) of masks: ``entry`` (an index into
     ``entry_names``), ``frame`` (the store frame), ``box``, ``thumb`` and
@@ -937,7 +948,7 @@ def write_sheet(
     cards = []
     for c in chain_order(centres, sizes):
         members = np.flatnonzero(label == c)
-        if not len(members):
+        if not len(members) or (shown is not None and int(c) not in shown):
             continue
         crops, frames_html = [], []
         for n, i in enumerate(chosen[int(c)]):
@@ -961,6 +972,10 @@ def write_sheet(
         entries_n = len(set(masks["entry"][members].tolist()))
         hint = (hints or {}).get(int(c), "")
         hint_note = f", round 1: {html.escape(hint)}" if hint else ""
+        chips = "".join(
+            f'<button type="button" class="chip" data-fill="{html.escape(name)}" title="similarity {sim:.2f}">{html.escape(name)} {sim:.2f}</button>'
+            for name, sim in (suggestions or {}).get(int(c), [])
+        )
         cards.append(
             f"""<section class="card" data-cluster="{c}">
 <div class="head"><span class="id">#{c}</span>
@@ -968,6 +983,7 @@ def write_sheet(
 <label><input type="checkbox"> mixed</label>
 <span class="meta">{len(members)} masks in {entries_n} entries, {sessions:.0%} yours, median area {area:.2f}% of the frame{hint_note}</span>
 {position_svg(masks["box"][members])}</div>
+{f'<div class="chips">like: {chips}</div>' if chips else ""}
 <div class="crops">{"".join(crops)}</div>
 <div class="ctx">{"".join(frames_html)}</div></section>"""
         )
@@ -1137,6 +1153,123 @@ def round_two(
         note,
         hints=hints,
         options=options,
+    )
+
+
+CARRY = 0.85
+"""Cosine similarity of a new cluster's centre to a named centre from which
+that name carries over and the cluster is not shown again (a round 2
+group's centre lies at 0.92 from its round 1 parent's, the median; centres
+of different names rarely pass 0.7)."""
+
+UNSURE = 0.05
+"""A carried cluster is shown anyway when a centre of another name comes
+within this of the best."""
+
+
+def references(
+    out: Path, seeds_dir: Path | None = None
+) -> tuple[np.ndarray, list[str]]:
+    """Every named centre so far, unit length, and its name: round 1's
+    clusters (``object-names.json``), round 2's (``object-names-2.json``)
+    and the mean of the player's Inkspector boxes of each kind (``boxes:
+    <kind>``, :mod:`agentzero.state.seeds`)."""
+    vecs, names = [], []
+    for clusters, named in (
+        ("clusters.npz", "object-names.json"),
+        ("clusters-2.npz", "object-names-2.json"),
+    ):
+        if not (out / clusters).is_file() or not (out / named).is_file():
+            continue
+        centres = np.load(out / clusters)["centres"]
+        for c, entry in json.loads((out / named).read_text())["clusters"].items():
+            name = (entry.get("name") or "").strip()
+            if name:
+                vecs.append(centres[int(c)])
+                names.append(name)
+    if seeds_dir is not None and (seeds_dir / "seed-embeddings.npy").is_file():
+        rows = json.loads((seeds_dir / "seed-boxes.json").read_text())
+        emb = np.load(seeds_dir / "seed-embeddings.npy")
+        for kind in sorted({r["class"] for r in rows}):
+            mean = emb[[i for i, r in enumerate(rows) if r["class"] == kind]].mean(0)
+            vecs.append(mean / (np.linalg.norm(mean) + 1e-6))
+            names.append(f"boxes: {kind}")
+    return np.stack(vecs).astype(np.float32), names
+
+
+def round_three(
+    relaxed: Path,
+    store: Path,
+    out: Path,
+    seeds_dir: Path | None = None,
+    k: int = 128,
+    seed: int = 0,
+) -> Path:
+    """Round 3: the relaxed pass's masks clustered afresh; a cluster whose
+    centre lies within :data:`CARRY` of a named centre takes that name and
+    is not shown, unless a centre of another name comes within
+    :data:`UNSURE`; the rest go on a sheet with the nearest names as
+    suggestions (``sheet-3.html``, ``object-names-3.json``), and
+    ``clusters-3.npz`` keeps every cluster with the name it carried."""
+    masks, entry_names = load_pass(relaxed, store)
+    y = masks["pca"].astype(np.float32)
+    y /= np.linalg.norm(y, axis=1, keepdims=True) + 1e-6
+    centres, label, _ = kmeans(y, k, seed)
+    similarity = (y * centres[label]).sum(1)
+    ref, ref_names = references(out, seeds_dir)
+    sim = centres @ ref.T
+    carried, shown, suggestions = {}, [], {}
+    for c in range(k):
+        order = np.argsort(-sim[c])
+        best = order[0]
+        rivals = [j for j in order[1:] if ref_names[j] != ref_names[best]]
+        unsure = rivals and sim[c, rivals[0]] >= sim[c, best] - UNSURE
+        if sim[c, best] >= CARRY and not unsure:
+            carried[c] = ref_names[best]
+            continue
+        shown.append(c)
+        seen, chips = set(), []
+        for j in order:
+            if ref_names[j] not in seen:
+                seen.add(ref_names[j])
+                chips.append((ref_names[j].removeprefix("boxes: "), float(sim[c, j])))
+            if len(chips) >= 4:
+                break
+        suggestions[c] = chips
+    np.savez(
+        out / "clusters-3.npz",
+        label=label,
+        similarity=similarity,
+        centres=centres,
+        carried=np.array([carried.get(c, "") for c in range(k)]),
+    )
+    options = tuple(
+        dict.fromkeys(
+            SALMONIDS + tuple(n for n in ref_names if not n.startswith("boxes: "))
+        )
+    )
+    note = (
+        f"Round 3: {len(y)} things of the relaxed pass (SAM 2 kept the ones it was less sure of, "
+        f"and the ones at the frame's edge), every 2 s of your sessions, in {k} groups; "
+        f"{len(carried)} groups were close to one you already named and keep that name, the "
+        f"{len(shown)} below are new or unsure. A click on a suggestion fills the name; "
+        '"junk" drops a group. Hover a picture for its source.'
+    )
+    print(f"{len(carried)} groups carried, {len(shown)} shown", flush=True)
+    return write_sheet(
+        out / "sheet-3.html",
+        store,
+        masks,
+        entry_names,
+        label,
+        similarity,
+        centres,
+        f"{out.name}-3",
+        "object-names-3.json",
+        note,
+        options=options,
+        suggestions=suggestions,
+        shown=shown,
     )
 
 
