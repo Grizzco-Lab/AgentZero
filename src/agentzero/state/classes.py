@@ -3,7 +3,7 @@
 The store-wide pass (:func:`agentzero.state.discover.write_pass`) leaves
 every mask SAM 2 found on its frames (1 Hz in the player's sessions,
 0.5 Hz in the corpus) with its cluster. The clusters become groups by
-the names the player gave them on the naming sheet (``names.json``: the
+the names the player gave them on the naming sheet (``object-names.json``: the
 same name merges clusters, "junk" drops one, an unnamed cluster is
 dropped once any cluster has a name; without names every cluster is a
 group of its own). Masks less like their cluster's centre than
@@ -24,7 +24,7 @@ spreads them over an entry's store frames for training.
 
 Usage::
 
-    uv run python -m agentzero.state.classes [--names runs/state/discover/names.json]
+    uv run python -m agentzero.state.classes [--names object-names.json]
 """
 
 import argparse
@@ -50,7 +50,7 @@ ROWS, COLS = FRAME[0] // PATCH, FRAME[1] // PATCH
 
 def groups_of(k: int, names: dict | None) -> tuple[np.ndarray, list[dict]]:
     """Each cluster's group (-1: dropped) and the groups, ``{name,
-    clusters}`` each, from ``names.json``'s content (None: every cluster
+    clusters}`` each, from ``object-names.json``'s content (None: every cluster
     its own group)."""
     table = np.full(k, -1, np.int16)
     if not names or not names.get("clusters"):
@@ -235,7 +235,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Class-aware object targets.")
     parser.add_argument("--masks", type=Path, default=MASKS)
     parser.add_argument("--clusters", type=Path, default=OUT / "clusters.npz")
-    parser.add_argument("--names", type=Path, help="the naming sheet's names.json")
+    parser.add_argument(
+        "--names", type=Path, help="the naming sheet's object-names.json"
+    )
     parser.add_argument("--min-similarity", type=float, default=MIN_SIMILARITY)
     args = parser.parse_args()
     write_classes(args.masks, args.clusters, args.names, args.min_similarity)

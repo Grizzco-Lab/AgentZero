@@ -894,7 +894,7 @@ groups instead of drawing boxes:
   them into 64 clusters, and the naming sheet (`sheet.html`: example
   crops with the mask outlined, frames with the box, where on screen,
   a name field, alike clusters side by side) saves the names as
-  `names.json` (the same name merges clusters, "junk" drops one). The
+  `object-names.json` (the same name merges clusters, "junk" drops one). The
   store-wide pass (`--pass`: 1 Hz in the player's sessions, 0.25 to
   0.5 Hz in the corpus) keeps every mask with its cluster and its
   embedding in the clusters' PCA space, so that names or a new
@@ -912,7 +912,8 @@ groups instead of drawing boxes:
   going down, pickups, deliveries, the waves, and with the class
   targets each group of things appearing on screen (`see:<group>`); the
   sound sheet (`sounds.html`: clips, the mean shape, when each event
-  comes with it, what each sound warns of) takes names the same way.
+  comes with it, what each sound warns of) takes names the same way
+  (`sound-names.json`).
 
 The v2 model hears and sees by kind: each frame gets one more token, its
 0.1 s of sound through a small MLP (a learned "no sound" token where
@@ -927,7 +928,7 @@ sound.
 uv run python -m agentzero.state.discover --masks                     # 40 frames an entry (GPU)
 uv run python -m agentzero.state.discover --cluster 64 --sheet        # clusters and the naming sheet
 uv run python -m agentzero.state.discover --pass [--sessions-only] [--max-minutes N]   # every entry (GPU)
-uv run python -m agentzero.state.classes [--names runs/state/discover/names.json]      # class targets
+uv run python -m agentzero.state.classes [--names object-names.json]            # class targets
 uv run python -m agentzero.state.audio --sessions-only                # the sessions' sound
 uv run python -m agentzero.state.sounds [--classes runs/state-masks]  # sound groups, what they warn of, the sheet
 uv run agentzero-state-train --out runs/state/v2 --audio --classes runs/state-masks --objects runs/state-objects

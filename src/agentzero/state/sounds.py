@@ -477,10 +477,10 @@ def write_sheet(out: Path, store: Path, kinds, lift, count, examples: int = 6) -
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Name the sounds</title><style>{SHEET_STYLE}</style></head>
-<body data-run="{html.escape(out.name)}-sounds">
+<body data-run="{html.escape(out.name)}-sounds" data-file="sound-names.json">
 <header><h1>Name the sounds</h1>
 <span class="note">{len(label)} sound onsets in your sessions, grouped into {k} kinds by their spectrum (alike kinds next to each other). Each clip starts 0.5 s before the onset. The table says which events come with the sound and when, as the event's rate over its rate at any onset (red: the sound comes first, a warning). Name what you recognise, tick "mixed" when a group holds several sounds, then save.</span>
-<button class="primary" id="save">Save names.json</button></header>
+<button class="primary" id="save">Save sound-names.json</button></header>
 <main>{warned}{"".join(cards)}</main>
 <script>{SHEET_SCRIPT}</script></body></html>
 """

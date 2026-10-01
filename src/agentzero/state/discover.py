@@ -26,7 +26,7 @@ they look, so that a person names groups instead of drawing boxes.
    the mask outlined, frames with the box drawn, where on screen the
    cluster's masks sit, a name field (suggestions from the Salmonids'
    names) and a "mixed" mark; the page saves the names as JSON
-   (``names.json``: the cluster number to ``{name, mixed}``) and keeps
+   (``object-names.json``: the cluster number to ``{name, mixed}``) and keeps
    them in the browser meanwhile. Clusters given one name merge.
 
 Usage::
@@ -839,7 +839,7 @@ document.addEventListener("input", save);
 document.querySelector("#save").addEventListener("click", () => {
   const blob = new Blob([JSON.stringify(collect(), null, 1) + "\\n"], { type: "application/json" });
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob); a.download = "names.json"; a.click();
+  a.href = URL.createObjectURL(blob); a.download = document.body.dataset.file || "names.json"; a.click();
   URL.revokeObjectURL(a.href);
 });
 """
@@ -925,10 +925,10 @@ def sheet(out: Path, store: Path, examples: int = 24, contexts: int = 3) -> Path
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Name the objects</title><style>{SHEET_STYLE}</style></head>
-<body data-run="{html.escape(run)}">
+<body data-run="{html.escape(run)}" data-file="object-names.json">
 <header><h1>Name the objects</h1>
 <span class="note">{len(data["frame"])} things SAM 2 found on {len(frames)} frames, grouped into {k} clusters by DINOv2 (alike clusters next to each other). Type a name for each cluster you recognise (the same name merges clusters, "junk" drops one), tick "mixed" when it holds several kinds, then save. Hover a picture for its source.</span>
-<button class="primary" id="save">Save names.json</button></header>
+<button class="primary" id="save">Save object-names.json</button></header>
 <datalist id="names">{options}</datalist>
 <main>{"".join(cards)}</main>
 <script>{SHEET_SCRIPT}</script></body></html>
