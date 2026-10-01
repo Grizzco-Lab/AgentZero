@@ -386,10 +386,11 @@ def test_class_targets_of_a_mask():
                 "0": {"name": "Steelhead"},
                 "2": {"name": "Steelhead"},
                 "3": {"name": "junk"},
+                "1": {"name": "Cohock + Steelhead", "mixed": True},
             }
         },
     )
-    assert table.tolist() == [0, -1, 0, -1] and groups[0]["name"] == "Steelhead"
+    assert table.tolist() == [1, 0, 1, -1] and groups[1]["name"] == "Steelhead"
     assert classes.groups_of(2, None)[0].tolist() == [0, 1]
 
 

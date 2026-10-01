@@ -139,8 +139,9 @@ def shapes(mel: np.ndarray, index: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return np.array(out, np.float32), np.array(balance, np.float32)
 
 
-SEEN_GAP = 2
-"""Pass frames a group must be absent before it counts as appearing."""
+SEEN_GAP = 10
+"""Pass frames (10 s in the sessions) a group must be absent before it
+counts as appearing: an arrival, not a flicker of the masks."""
 
 
 def appearances(present: np.ndarray, frames: np.ndarray) -> dict[int, np.ndarray]:

@@ -5,8 +5,9 @@ every mask SAM 2 found on its frames (1 Hz in the player's sessions,
 0.5 Hz in the corpus) with its cluster. The clusters become groups by
 the names the player gave them on the naming sheet (``object-names.json``: the
 same name merges clusters, "junk" drops one, an unnamed cluster is
-dropped once any cluster has a name; without names every cluster is a
-group of its own). Masks less like their cluster's centre than
+dropped once any cluster has a name; a cluster marked mixed keeps its
+name, which says what it mixes, "Cohock + Steelhead"; without names every
+cluster is a group of its own). Masks less like their cluster's centre than
 :data:`MIN_SIMILARITY` are left out. Per pass frame (:func:`frame_targets`):
 
 - ``class_map`` uint8 ``[rows, cols]``: per 14 x 14 patch, 1 + the group
@@ -60,7 +61,7 @@ def groups_of(k: int, names: dict | None) -> tuple[np.ndarray, list[dict]]:
     by_name: dict[str, list[int]] = {}
     for c, entry in sorted(names["clusters"].items(), key=lambda kv: int(kv[0])):
         name = (entry.get("name") or "").strip()
-        if not name or name.lower() == "junk" or entry.get("mixed"):
+        if not name or name.lower() == "junk":
             continue
         by_name.setdefault(name, []).append(int(c))
     groups = [{"name": n, "clusters": cs} for n, cs in sorted(by_name.items())]
