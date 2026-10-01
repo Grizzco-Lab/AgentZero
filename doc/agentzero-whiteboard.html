@@ -9502,6 +9502,101 @@
           the rest of his jobs (d-cells-rest, 60 h) were encoded through the
           night in case a full-data run was wanted; it is not, on this evidence.
         </p>
+        <h3>The ink level: the gauge read right, and an expert's counter</h3>
+        <p>
+          You said the bot shoots without purpose, wastes ink and never refills,
+          and that a player always knows the tank: the lifesaver on the back
+          shows it, and in the head there is a counter of what the last shots
+          and throws cost since the tank was last seen full. The first reading
+          of the squid-form gauge (right of the reticle while you swim) was not
+          to be trusted: 38.5% of its readings were exactly 0, almost none
+          between 0.7 and 0.95, and an input-only drain fitted to it missed by
+          0.56. Looked at frame by frame (<code>ink_gauge2.py</code>,
+          <code>runs/scores/ink-gauge2.jsonl</code>), that reader had five
+          faults: it counted "light" rows, which a yellow team's fill is not (it
+          took yellow for the cost line) and a dark team's barely is; it
+          accepted the edge template's weak matches, which on a busy background
+          a real tank scores (0.3 to 0.45) and a bright wall scores too (the 1.0
+          readings); it read the glass over the team's own ink, half as bright
+          as the fill, as empty or as full by chance; it read the tank through
+          its appearance (an X across it, then the fill fading in over ten
+          frames) and through the low-ink blink (the fill at 0.6 of its
+          brightness for a third of a second); and its scale took the whole
+          inside for the tank. The reader now validates a match by the tank
+          itself (a dark neck and rims, a whitish line at the 70% mark, which
+          also sets the scale), learns each session's fill colour from its
+          brightest bottom rows (a light tint of the team's ink: magenta,
+          orange, yellow, purple, blue), and reads three states: a bright fill
+          (read), no fill over dark glass (a trusted empty), and no bright fill
+          over bright glass (ambiguous, null, unless the whole swim shows no
+          fill, which no blink can). The X and the fade-in are flagged and left
+          out. Across the 27 job sessions it looks at 54,606 swimming frames
+          (every second frame ZL is held), finds the tank in sight on 17,543 of
+          them (a third: it shows only while submerged in the team's ink, and
+          you hold ZL most of the time; a squid on dry ground shows no gauge and
+          does not refill), and reads a level on 13,185 (3,733 ambiguous, 625
+          under the X, 145 fade-in edges): 32% read 0, 700 lie between 0.7 and
+          0.95, and 15 read full. Its scale checks out against the game: within
+          swims the tank refills at a median 0.0119 per video frame (IQR 0.0112
+          to 0.0132, 484 refills), full in 2.8 s, where the game's swim-form
+          refill is 3 s (0.0111).
+        </p>
+        <p>
+          <b>What the gauge says about you.</b> Of the 445 swims whose first ten
+          frames show the gauge, 54% start below 0.1 and 65% below 0.25 (median
+          0.00, 0.4% above 0.75): more often than not you shoot the tank empty
+          and only then swim. And you leave before it is half full: the highest
+          reading of a sighting is 0.45 at the median, 17% of sightings reach
+          0.7, none reach 0.9; within a wave's first 5 s the gauge reads 0.45 at
+          the median (69 waves, 3% above 0.9). The level you are at does not
+          change when you surface: at a frame with the gauge in sight you start
+          a shot within 0.5 s at 21% of frames below 0.1, 20% at 0.1 to 0.25,
+          16% at 0.25 to 0.5 and 21% at 0.5 to 0.75 (4,419 / 1,103 / 3,851 /
+          3,531 frames): the situation decides, not the tank. So the ink
+          explains when you stop shooting (empty) and not when you stop
+          refilling. The policies do not read the tank either way: on those same
+          frames f12-yes's P(ZR) is 0.133 below 0.1, 0.111, 0.092 and 0.080 up
+          the levels (advbs 0.169, 0.131, 0.125, 0.105), highest where the tank
+          is emptiest, because it follows the shooting it has just seen, not the
+          tank.
+        </p>
+        <p>
+          <b>The counter.</b> Between sightings the level is kept from your
+          input the way a player does (<code>ink_model.py</code>): Grizzco's
+          banner before each wave names the weapon
+          (<code>weapon_banner.py</code>: Lean's flat icons from the lab's
+          cache, matched by normalised correlation 7 to 9 s before the
+          countdown; the rotations' four weapons match at 0.79 to 0.98, nothing
+          else above 0.65), Lean's Salmon Run table gives what it costs (per
+          shot over its RepeatFrame for shooters, blasters, dualies, sloshers
+          and brushes; a swing plus rolling for rollers; a charge capped at the
+          full charge for chargers, stringers and splatanas; a charge for
+          splatlings; the weapon's InkRecoverStop), a bomb takes 70%, an egg
+          throw (A, or R with the egg in hand) a fitted share, the tank stays
+          for the recovery stop, then refills fast only while the gauge is in
+          sight and slowly otherwise. The banner names 62 of the 81 waves (the
+          rest have no banner in the recording or an Xtrawave). When the gauge
+          comes back in sight the counter is off by 0.20 on average (per session
+          0.16 to 0.29, no bias) with the fitted drain, 0.23 with Lean's costs
+          on the named waves, and the fit prefers the egg throw at 0.5 to 0.7, R
+          at 0.7 and the 10 s human refill; an input-only counter without a
+          sight of the tank is that uncertain, since a shot into nothing and a
+          shot that hits cost the same but a stretch on dry ground and a stretch
+          submerged refill differently, and the gauge shows only while
+          submerged. The counter's level on every frame of every session is in
+          <code>runs/scores/ink/&lt;session&gt;.jsonl</code> (its README has the
+          format) for the state encoder's targets, with the gauge's readings
+          marked, so that a model can learn the level where it is seen and be
+          judged where it is not.
+        </p>
+        <p>
+          <b>What is not done.</b> The lifesaver on the back, which shows the
+          level in human form, is legible at 720p from behind and hidden by the
+          egg in the net and in squid form; it is not read yet, and it would
+          close most of the counter's gaps. The egg throw's cost is fitted, not
+          measured (Inkipedia: it needs 70% and takes less). The 360p sessions
+          of 25 September read with a row of 0.025; 720p would halve that.
+        </p>
         <!-- night results -->
         <!-- /night 2026-09-29 -->
       </section>
