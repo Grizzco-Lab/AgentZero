@@ -18,7 +18,8 @@ on them are NaN and simply do not count.
 
 **Sound and classes** (v2). ``--audio`` gives the model each frame's
 sound (:mod:`agentzero.state.audio`, ``audio.npz`` of the entries that
-have it; a window's sound is dropped at a rate of ``--audio-drop`` and its
+have it, of the kinds ``--audio-from`` names: ``session`` the game's sound
+alone, ``job`` Azu's mix; a window's sound is dropped at a rate of ``--audio-drop`` and its
 level moved by up to :data:`AUDIO_GAIN_DB`, so that the model also works
 without it and at another volume); ``--classes DIR`` the class targets of
 the store-wide pass (:mod:`agentzero.state.classes`, ``classes.npz`` per
@@ -122,8 +123,10 @@ class StoreWindows(Dataset):
         classes: Path | None = None,
         groups: int = 0,
         weapons: dict | None = None,
+        audio_from: tuple[str, ...] = ("session", "job"),
     ):
         self.store = store
+        self.audio_from = audio_from
         self.objects = objects
         self.ink = ink
         self.audio = audio
@@ -132,6 +135,7 @@ class StoreWindows(Dataset):
         self.weapons = weapons
         self.context = context
         self.entries = []
+        self.kinds: list[str | None] = []
         self.windows = []
         for row in rows:
             entry = store / row["name"]
@@ -139,6 +143,7 @@ class StoreWindows(Dataset):
                 continue
             k = len(self.entries)
             self.entries.append((entry, row.get("own_icon"), row["name"]))
+            self.kinds.append(row.get("kind"))
             self.windows += [
                 (k, s) for s in range(0, row["frames"] - context + 1, stride)
             ]
@@ -167,7 +172,7 @@ class StoreWindows(Dataset):
             if self.classes is not None:
                 classes = read_classes(self.classes / name, self.groups)
             sound = None
-            if self.audio:
+            if self.audio and self.kinds[k] in self.audio_from:
                 mel = open_mel(entry)
                 if mel is not None:
                     sound = (mel[0], mel[1], t_s)
@@ -526,6 +531,11 @@ def main() -> None:
         help="rate of windows trained without sound",
     )
     parser.add_argument(
+        "--audio-from",
+        default="session,job",
+        help="the entries whose sound the model hears: session (the game's alone), job (Azu's mix)",
+    )
+    parser.add_argument(
         "--classes",
         type=Path,
         help="the class targets' folder (groups.json, classes.npz)",
@@ -578,6 +588,7 @@ def main() -> None:
         "classes": args.classes,
         "groups": groups,
         "weapons": weapons,
+        "audio_from": tuple(args.audio_from.split(",")),
     }
     train = StoreWindows(
         args.store,
