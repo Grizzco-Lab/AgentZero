@@ -878,6 +878,62 @@ state: 0.71), a throw's start, the next turn, a shot's stop and a swim's
 start (the refill), on the encoder's state, its cells and its frame token,
 against the pretrained backbone before training.
 
+### v2: what is on screen, by kind, and the game's sound
+
+What decides shooting and moving is the scene: which Salmonids and
+threats are where, where the teammates are, and what the player hears
+coming. Two label-free pieces add that, and the player only names
+groups instead of drawing boxes:
+
+- **Things on screen** (`agentzero.state.discover`): SAM 2.1 tiny
+  prompted with a grid of points on 40 frames of every store entry; each
+  mask that SAM 2 is sure of, holds when its threshold moves, covers
+  0.03 to 12% of the frame, touches no edge and is not the HUD gets a
+  DINOv2 embedding (the square crop around it at 224 x 224: the class
+  token and the patch tokens under the mask); spherical k-means groups
+  them into 64 clusters, and the naming sheet (`sheet.html`: example
+  crops with the mask outlined, frames with the box, where on screen,
+  a name field, alike clusters side by side) saves the names as
+  `names.json` (the same name merges clusters, "junk" drops one). The
+  store-wide pass (`--pass`: 1 Hz in the player's sessions, 0.25 to
+  0.5 Hz in the corpus) keeps every mask with its cluster and its
+  embedding in the clusters' PCA space, so that names or a new
+  clustering need no GPU; `agentzero.state.classes` turns them into the
+  class targets: per patch the group covering it (`class_map`), per
+  frame which groups are on screen (`present`) and the one nearest the
+  crosshair, its offset and size (`nearest`).
+- **The game's sound** (`agentzero.state.audio`): each session's sound
+  (Opus, the game's alone) as a log-mel spectrogram, 64 bands at 100
+  columns a second, both channels (`audio.npz` beside the frames); a
+  store frame hears the 0.1 s up to it. `agentzero.state.sounds` finds
+  the onsets (spectral flux peaks, about four a second), groups them by
+  what each adds over the sound before it, and lines every group up with
+  what happens around it: the player's presses, deaths, a crew member
+  going down, pickups, deliveries, the waves, and with the class
+  targets each group of things appearing on screen (`see:<group>`); the
+  sound sheet (`sounds.html`: clips, the mean shape, when each event
+  comes with it, what each sound warns of) takes names the same way.
+
+The v2 model hears and sees by kind: each frame gets one more token, its
+0.1 s of sound through a small MLP (a learned "no sound" token where
+there is none: Azu's streams, early sessions, and a quarter of the
+training windows so that it works without), and three more heads: the
+class map from the patch tokens, `present` and `nearest` from the state;
+one more predictive head, `crew_down_3s` (the HUD's players standing fall
+within 3 s). The probe's `--mute` scores a hearing model without its
+sound.
+
+```bash
+uv run python -m agentzero.state.discover --masks                     # 40 frames an entry (GPU)
+uv run python -m agentzero.state.discover --cluster 64 --sheet        # clusters and the naming sheet
+uv run python -m agentzero.state.discover --pass [--sessions-only] [--max-minutes N]   # every entry (GPU)
+uv run python -m agentzero.state.classes [--names runs/state/discover/names.json]      # class targets
+uv run python -m agentzero.state.audio --sessions-only                # the sessions' sound
+uv run python -m agentzero.state.sounds [--classes runs/state-masks]  # sound groups, what they warn of, the sheet
+uv run agentzero-state-train --out runs/state/v2 --audio --classes runs/state-masks --objects runs/state-objects
+uv run python -m agentzero.state.probe --features runs/state/v2/best.pt --name v2 --mute --out runs/state/probe
+```
+
 ## Experiment queue
 
 What runs on the GPU (and any long CPU job), what waits and why, and what came
