@@ -182,8 +182,20 @@ def hud_cells() -> np.ndarray:
     return out
 
 
+RELAXED = {"min_iou": 0.5, "min_stability": 0.7, "edge": False}
+"""The filters of the relaxed pass (:func:`write_pass`'s ``filters``): the
+audit of the player's labelled frames found SAM 2's score below 0.8 for
+half to two thirds of the Salmonids, and the edge rule dropping a third
+of the Stingers and Steelheads."""
+
+
 def keep_masks(
-    logits: torch.Tensor, scores: torch.Tensor, hud: torch.Tensor
+    logits: torch.Tensor,
+    scores: torch.Tensor,
+    hud: torch.Tensor,
+    min_iou: float = MIN_IOU,
+    min_stability: float = MIN_STABILITY,
+    edge: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """The kept masks of one frame (see the module).
 
@@ -192,6 +204,8 @@ def keep_masks(
             the frame's size.
         scores: float ``[P]``, SAM 2's scores of those masks.
         hud: bool ``[rows, cols]``, the patches whose masks are the HUD's.
+        min_iou, min_stability: the least score and stability.
+        edge: whether a mask touching the frame's edge is dropped.
 
     Returns:
         bool masks ``[M, H, W]``, their scores ``[M]`` and stabilities
@@ -203,9 +217,9 @@ def keep_masks(
     inner = (logits > 1).flatten(1).sum(1).float()
     outer = (logits > -1).flatten(1).sum(1).float()
     stability = inner / outer.clamp(min=1)
-    edge = (masks[:, 0].any(1) | masks[:, -1].any(1) | masks[:, :, 0].any(1)) | masks[
-        :, :, -1
-    ].any(1)
+    touches = (
+        masks[:, 0].any(1) | masks[:, -1].any(1) | masks[:, :, 0].any(1)
+    ) | masks[:, :, -1].any(1)
     ys = torch.arange(h, device=logits.device, dtype=torch.float32)
     xs = torch.arange(w, device=logits.device, dtype=torch.float32)
     weight = masks.float()
@@ -217,11 +231,11 @@ def keep_masks(
         (cx // PATCH).long().clamp(0, hud.shape[1] - 1),
     ]
     ok = (
-        (scores >= MIN_IOU)
-        & (stability >= MIN_STABILITY)
+        (scores >= min_iou)
+        & (stability >= min_stability)
         & (area >= MIN_AREA)
         & (area <= MAX_AREA)
-        & ~edge
+        & ~(touches & edge)
         & ~under_hud
     )
     index = torch.nonzero(ok).flatten()
@@ -269,7 +283,12 @@ class Discoverer:
     """SAM 2 and DINOv2 on one device, the prompts a grid of ``grid``
     points."""
 
-    def __init__(self, device: torch.device, grid: tuple[int, int] = DENSE_GRID):
+    def __init__(
+        self,
+        device: torch.device,
+        grid: tuple[int, int] = DENSE_GRID,
+        filters: dict | None = None,
+    ):
         from transformers import Dinov2Model, Sam2Model, Sam2Processor
 
         from agentzero.state.model import BACKBONE, MEAN, STD
@@ -294,6 +313,7 @@ class Discoverer:
         self.points = torch.from_numpy(points)[None].to(device, dtype)  # [1, P, 1, 2]
         self.labels = torch.ones(1, len(points), 1, dtype=torch.long, device=device)
         self.hud = torch.from_numpy(hud_cells()).to(device)
+        self.filters = filters
 
     @torch.no_grad()
     def masks_batch(self, frames: torch.Tensor) -> list[tuple[torch.Tensor, ...]]:
@@ -325,7 +345,9 @@ class Discoverer:
             logits = F.interpolate(
                 torch.cat(low)[:, None], FRAME, mode="bilinear", align_corners=False
             )[:, 0]
-            out.append(keep_masks(logits, torch.cat(scores), self.hud))
+            out.append(
+                keep_masks(logits, torch.cat(scores), self.hud, **(self.filters or {}))
+            )
         return out
 
     def masks(self, frame: np.ndarray) -> tuple[torch.Tensor, ...]:
@@ -466,6 +488,10 @@ JOB_EVERY = 20
 """Store frames between the pass's frames: 1 Hz in the player's sessions,
 0.5 Hz in the corpus's jobs."""
 
+RELAXED_GRID = (15, 27)
+"""The relaxed pass's prompts: a point every 17 store pixels (the audit
+found a third of the Snatchers between the 12 x 21 grid's points)."""
+
 PASS_BATCH = 4
 """Frames through SAM 2's image encoder at once in the pass."""
 
@@ -491,6 +517,9 @@ def write_pass(
     limit: int = 0,
     job_every: int = JOB_EVERY,
     max_minutes: float = 0.0,
+    session_every: int = SESSION_EVERY,
+    grid: tuple[int, int] = PASS_GRID,
+    filters: dict | None = None,
 ) -> None:
     """Every entry's masks, the player's sessions first, as
     ``<out>/<entry name>/masks.npz``: each mask's store ``frame``,
@@ -505,7 +534,7 @@ def write_pass(
     mean = torch.from_numpy(clusters["mean"]).to(device)
     axes = torch.from_numpy(clusters["axes"]).to(device)
     centres = torch.from_numpy(clusters["centres"]).to(device)
-    model = Discoverer(device, PASS_GRID)
+    model = Discoverer(device, grid, filters)
     names = [entry_name(store, e) for e in entries(store)]
     names = sorted(names, key=lambda n: (not n.startswith("sessions/"), n))
     if sessions_only:
@@ -521,7 +550,7 @@ def write_pass(
             break
         started = time.time()
         meta = json.loads((store / name / "meta.json").read_text())
-        every = SESSION_EVERY if meta.get("kind") == "session" else job_every
+        every = session_every if meta.get("kind") == "session" else job_every
         index = np.arange(0, meta["frames"], every)
         decoder = VideoDecoder(
             str(store / name / "frames.mp4"), dimension_order="NHWC", seek_mode="exact"
@@ -1142,6 +1171,17 @@ def main() -> None:
         default=0,
         help="stop before an entry after this long",
     )
+    parser.add_argument(
+        "--relaxed",
+        action="store_true",
+        help="the relaxed filters and a finer grid (RELAXED, RELAXED_GRID)",
+    )
+    parser.add_argument(
+        "--session-every",
+        type=int,
+        default=SESSION_EVERY,
+        help="store frames between a session's pass frames",
+    )
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--cpu", action="store_true")
     args = parser.parse_args()
@@ -1164,6 +1204,9 @@ def main() -> None:
             args.limit,
             args.job_every,
             args.max_minutes,
+            args.session_every,
+            RELAXED_GRID if args.relaxed else PASS_GRID,
+            RELAXED if args.relaxed else None,
         )
 
 
