@@ -117,6 +117,9 @@ SALMONIDS = (
     "Goldie",
     "Griller",
     "Mudmouth",
+    "Gold Mudmouth",
+    "Chinook",
+    "Mothership",
     "Cohozuna",
     "Horrorboros",
     "Megalodontia",
@@ -133,6 +136,7 @@ SALMONIDS = (
     "HUD",
     "Flyfish missile",
     "Steelhead bomb",
+    "Big Shot cannon",
     "Drizzler storm",
     "egg cannon",
     "junk",
@@ -858,85 +862,253 @@ def chain_order(centres: np.ndarray, sizes: np.ndarray) -> list[int]:
     return order
 
 
-def sheet(out: Path, store: Path, examples: int = 24, contexts: int = 3) -> Path:
-    """Step 3 (see the module)."""
-    data = np.load(out / "masks.npz")
-    clusters = np.load(out / "clusters.npz")
-    frames = json.loads((out / "frames.json").read_text())
-    label, similarity = clusters["label"].astype(int), clusters["similarity"]
-    k = len(clusters["centres"])
-    entry_names = sorted({f["entry"] for f in frames})
-    entry_index = {n: i for i, n in enumerate(entry_names)}
-    entry_of = np.array([entry_index[frames[f]["entry"]] for f in data["frame"]])
-    chosen: dict[int, tuple[list[int], list[int]]] = {}
+def write_sheet(
+    path: Path,
+    store: Path,
+    masks: dict[str, np.ndarray],
+    entry_names: list[str],
+    label: np.ndarray,
+    similarity: np.ndarray,
+    centres: np.ndarray,
+    run: str,
+    file: str,
+    note: str,
+    hints: dict[int, str] | None = None,
+    options: tuple[str, ...] = SALMONIDS,
+    examples: int = 24,
+    contexts: int = 3,
+) -> Path:
+    """A naming sheet (see the module) of masks: ``entry`` (an index into
+    ``entry_names``), ``frame`` (the store frame), ``box``, ``thumb`` and
+    ``area`` per mask, each mask's cluster (``label``) and its similarity
+    to the cluster's centre. ``hints`` prefill a cluster's name field;
+    the page saves ``file`` and keeps the names in the browser under
+    ``run``."""
+    k = len(centres)
+    chosen: dict[int, list[int]] = {}
     for c in range(k):
         members = np.flatnonzero(label == c)
-        picked = pick_examples(members, similarity, entry_of, examples)
-        chosen[c] = (picked, picked[:contexts])
-    # Decode every needed frame once, entry by entry
-    needed: dict[str, set[int]] = {}
-    for picked, _ in chosen.values():
+        chosen[c] = pick_examples(members, similarity, masks["entry"], examples)
+    needed: dict[int, set[int]] = {}
+    for picked in chosen.values():
         for i in picked:
-            f = frames[data["frame"][i]]
-            needed.setdefault(f["entry"], set()).add(f["frame"])
-    pictures: dict[tuple[str, int], np.ndarray] = {}
-    for name, ks in needed.items():
+            needed.setdefault(int(masks["entry"][i]), set()).add(int(masks["frame"][i]))
+    pictures: dict[tuple[int, int], np.ndarray] = {}
+    times: dict[int, np.ndarray] = {}
+    for e, ks in needed.items():
+        name = entry_names[e]
         decoder = VideoDecoder(
             str(store / name / "frames.mp4"), dimension_order="NHWC", seek_mode="exact"
         )
         ks = sorted(ks)
         for kk, picture in zip(ks, decoder.get_frames_at(ks).data.numpy()):
-            pictures[(name, kk)] = picture
+            pictures[(e, kk)] = picture
+        times[e] = np.load(store / name / "signals.npz")["t_s"]
     sizes = np.bincount(label, minlength=k)
     cards = []
-    for c in chain_order(clusters["centres"], sizes):
+    for c in chain_order(centres, sizes):
         members = np.flatnonzero(label == c)
-        picked, ctx = chosen[int(c)]
+        if not len(members):
+            continue
         crops, frames_html = [], []
-        for i in picked:
-            f = frames[data["frame"][i]]
-            picture = pictures[(f["entry"], f["frame"])]
-            title = html.escape(f"{f['entry']} at {f['t_s']:.1f} s")
+        for n, i in enumerate(chosen[int(c)]):
+            e, kk = int(masks["entry"][i]), int(masks["frame"][i])
+            picture = pictures[(e, kk)]
+            title = html.escape(f"{entry_names[e]} at {float(times[e][kk]):.1f} s")
             crops.append(
-                f'<img alt="" title="{title}" src="{jpeg(crop_picture(picture, data["box"][i], data["thumb"][i]))}">'
+                f'<img alt="" title="{title}" src="{jpeg(crop_picture(picture, masks["box"][i], masks["thumb"][i]))}">'
             )
-            if i in ctx:
+            if n < contexts:
                 frames_html.append(
-                    f'<img alt="" title="{title}" src="{jpeg(context_picture(picture, data["box"][i]), 75)}">'
+                    f'<img alt="" title="{title}" src="{jpeg(context_picture(picture, masks["box"][i]), 75)}">'
                 )
         sessions = np.mean(
-            [frames[f]["entry"].startswith("sessions/") for f in data["frame"][members]]
+            [
+                entry_names[int(e)].startswith("sessions/")
+                for e in masks["entry"][members]
+            ]
         )
-        area = float(np.median(data["area"][members])) * 100
-        entries_n = len({frames[f]["entry"] for f in data["frame"][members]})
+        area = float(np.median(masks["area"][members].astype(np.float32))) * 100
+        entries_n = len(set(masks["entry"][members].tolist()))
+        hint = (hints or {}).get(int(c), "")
+        hint_note = f", round 1: {html.escape(hint)}" if hint else ""
         cards.append(
             f"""<section class="card" data-cluster="{c}">
 <div class="head"><span class="id">#{c}</span>
-<input type="text" list="names" placeholder="name" aria-label="name of cluster {c}">
+<input type="text" list="names" placeholder="name" value="{html.escape(hint)}" aria-label="name of cluster {c}">
 <label><input type="checkbox"> mixed</label>
-<span class="meta">{len(members)} masks in {entries_n} entries, {sessions:.0%} yours, median area {area:.2f}% of the frame</span>
-{position_svg(data["box"][members])}</div>
+<span class="meta">{len(members)} masks in {entries_n} entries, {sessions:.0%} yours, median area {area:.2f}% of the frame{hint_note}</span>
+{position_svg(masks["box"][members])}</div>
 <div class="crops">{"".join(crops)}</div>
 <div class="ctx">{"".join(frames_html)}</div></section>"""
         )
-    options = "".join(f'<option value="{html.escape(n)}">' for n in SALMONIDS)
-    run = out.name
+    datalist = "".join(f'<option value="{html.escape(n)}">' for n in options)
     page = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Name the objects</title><style>{SHEET_STYLE}</style></head>
-<body data-run="{html.escape(run)}" data-file="object-names.json">
+<body data-run="{html.escape(run)}" data-file="{html.escape(file)}">
 <header><h1>Name the objects</h1>
-<span class="note">{len(data["frame"])} things SAM 2 found on {len(frames)} frames, grouped into {k} clusters by DINOv2 (alike clusters next to each other). Type a name for each cluster you recognise (the same name merges clusters, "junk" drops one), tick "mixed" when it holds several kinds, then save. Hover a picture for its source.</span>
-<button class="primary" id="save">Save object-names.json</button></header>
-<datalist id="names">{options}</datalist>
+<span class="note">{note}</span>
+<button class="primary" id="save">Save {html.escape(file)}</button></header>
+<datalist id="names">{datalist}</datalist>
 <main>{"".join(cards)}</main>
 <script>{SHEET_SCRIPT}</script></body></html>
 """
-    path = out / "sheet.html"
     path.write_text(page)
-    print(f"done; {path} ({path.stat().st_size / 1e6:.1f} MB)", flush=True)
+    print(f"sheet: {path} ({path.stat().st_size / 1e6:.1f} MB)", flush=True)
     return path
+
+
+def sheet(out: Path, store: Path) -> Path:
+    """Step 3 (see the module): the sheet of the discovery's clusters."""
+    data = np.load(out / "masks.npz")
+    clusters = np.load(out / "clusters.npz")
+    frames = json.loads((out / "frames.json").read_text())
+    entry_names = sorted({f["entry"] for f in frames})
+    entry_index = {n: i for i, n in enumerate(entry_names)}
+    masks = {
+        "entry": np.array([entry_index[frames[f]["entry"]] for f in data["frame"]]),
+        "frame": np.array([frames[f]["frame"] for f in data["frame"]]),
+        "box": data["box"],
+        "thumb": data["thumb"],
+        "area": data["area"],
+    }
+    k = len(clusters["centres"])
+    note = (
+        f"{len(data['frame'])} things SAM 2 found on {len(frames)} frames, grouped into {k} "
+        "clusters by DINOv2 (alike clusters next to each other). Type a name for each cluster "
+        'you recognise (the same name merges clusters, "junk" drops one), tick "mixed" when it '
+        "holds several kinds, then save. Hover a picture for its source."
+    )
+    return write_sheet(
+        out / "sheet.html",
+        store,
+        masks,
+        entry_names,
+        clusters["label"].astype(int),
+        clusters["similarity"],
+        clusters["centres"],
+        out.name,
+        "object-names.json",
+        note,
+    )
+
+
+def load_pass(masks_dir: Path, store: Path) -> tuple[dict[str, np.ndarray], list[str]]:
+    """Every mask of the store-wide pass (:func:`write_pass`): ``entry`` (an
+    index into the names returned), ``frame``, ``box``, ``thumb``, ``area``,
+    ``cluster`` (round 1's) and ``pca``."""
+    names, parts = (
+        [],
+        {k: [] for k in ("entry", "frame", "box", "thumb", "area", "cluster", "pca")},
+    )
+    for path in sorted(masks_dir.rglob("masks.npz")):
+        data = np.load(path)
+        if not len(data["frame"]):
+            continue
+        e = len(names)
+        names.append(path.parent.relative_to(masks_dir).as_posix())
+        parts["entry"].append(np.full(len(data["frame"]), e, np.int32))
+        for key in ("frame", "box", "thumb", "area", "cluster", "pca"):
+            parts[key].append(data[key])
+    return {k: np.concatenate(v) for k, v in parts.items()}, names
+
+
+LEFT_OUT = ("junk", "salmonid ink", "own ink", "terrain", "hud", "wall")
+"""Round 1's names whose clusters round 2 leaves out (the ground, the inks,
+the HUD and what the player called junk, but a junk cluster marked mixed).
+"background" stays in: the audit of the labelled frames found most of the
+Slammin' Lids SAM 2 kept there."""
+
+
+def round_two(
+    masks_dir: Path,
+    store: Path,
+    out: Path,
+    names_path: Path,
+    left_out: tuple[str, ...] = LEFT_OUT,
+    per_cluster: int = 1500,
+    seed: int = 0,
+) -> Path:
+    """Round 2 (see the module): the pass's masks of every cluster round 1
+    named as a thing, each cluster split again (spherical k-means in the
+    same PCA space, about one sub-cluster per ``per_cluster`` masks, two to
+    eight, four or more for a cluster marked mixed), a sheet whose name
+    fields start with round 1's name (``sheet-2.html``,
+    ``object-names-2.json``) and ``clusters-2.npz`` (each sub-cluster's
+    centre and round 1's cluster)."""
+    named = json.loads(names_path.read_text())["clusters"]
+    masks, entry_names = load_pass(masks_dir, store)
+
+    def base(name: str) -> str:
+        return name.split("[")[0].strip().lower()
+
+    keep = {
+        int(c)
+        for c, e in named.items()
+        if (e.get("name") or "").strip()
+        and (
+            base(e["name"]) not in left_out
+            or (base(e["name"]) == "junk" and e.get("mixed"))
+        )
+    }
+    rows = np.flatnonzero(np.isin(masks["cluster"].astype(int), sorted(keep)))
+    y = masks["pca"][rows].astype(np.float32)
+    y /= np.linalg.norm(y, axis=1, keepdims=True) + 1e-6
+    label = np.zeros(len(rows), np.int64)
+    centres, parent, hints = [], [], {}
+    for c in sorted(keep):
+        sel = np.flatnonzero(masks["cluster"][rows] == c)
+        mixed = bool(named[str(c)].get("mixed"))
+        k = int(np.clip(round(len(sel) / per_cluster), 4 if mixed else 2, 8))
+        k = min(k, max(1, len(sel) // 20))
+        sub_centres, sub_label, _ = kmeans(y[sel], k, seed)
+        for j in range(k):
+            hints[len(centres)] = named[str(c)]["name"].strip()
+            label[sel[sub_label == j]] = len(centres)
+            centres.append(sub_centres[j])
+            parent.append(c)
+    centres = np.stack(centres)
+    similarity = (y * centres[label]).sum(1)
+    np.savez(
+        out / "clusters-2.npz",
+        rows=rows,
+        label=label,
+        similarity=similarity,
+        centres=centres,
+        parent=np.array(parent),
+    )
+    sub = {k: v[rows] for k, v in masks.items()}
+    options = tuple(
+        dict.fromkeys(
+            SALMONIDS
+            + tuple(e.get("name", "").strip() for e in named.values() if e.get("name"))
+        )
+    )
+    note = (
+        f"Round 2: {len(rows)} things of the clusters you named as things in round 1 (the junk, "
+        "the inks, terrain, walls and the HUD left out; mixed junk and background kept, where "
+        "the labelled frames show Chums, Goldies and Slammin' Lids went), from every second of your "
+        f"sessions and every 4 s of Azu's jobs, each cluster split again into {len(centres)} "
+        "groups. Each name starts as your round 1 name: change it where a group is something "
+        'else (a Salmonid of its own, "Big Shot cannon"), keep it where it is right, "junk" drops '
+        "a group. Hover a picture for its source."
+    )
+    return write_sheet(
+        out / "sheet-2.html",
+        store,
+        sub,
+        entry_names,
+        label,
+        similarity,
+        centres,
+        f"{out.name}-2",
+        "object-names-2.json",
+        note,
+        hints=hints,
+        options=options,
+    )
 
 
 def main() -> None:
