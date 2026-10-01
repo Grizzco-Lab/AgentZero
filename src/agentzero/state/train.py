@@ -67,7 +67,10 @@ JITTER = 0.15
 
 
 class StoreWindows(Dataset):
-    """Windows of ``context`` store frames with their targets."""
+    """Windows of ``context`` store frames with their targets. Each entry's
+    targets and ink maps are read in the worker that first needs them and
+    kept there (the main process holds only the window list, so spawned
+    workers, on Windows, start light)."""
 
     def __init__(self, store: Path, rows: list[dict], context: int, stride: int):
         self.store = store
@@ -78,26 +81,36 @@ class StoreWindows(Dataset):
             entry = store / row["name"]
             if not (entry / "ink.npz").is_file():
                 continue
-            own = row.get("own_icon")
-            targets = T.entry_targets(entry, own)
-            ink = np.load(entry / "ink.npz")["ink"]
-            frames = min(row["frames"], len(ink))
             k = len(self.entries)
-            self.entries.append((entry / "frames.mp4", targets, ink))
-            self.windows += [(k, s) for s in range(0, frames - context + 1, stride)]
+            self.entries.append((entry, row.get("own_icon")))
+            self.windows += [
+                (k, s) for s in range(0, row["frames"] - context + 1, stride)
+            ]
         self._decoders: dict[int, VideoDecoder] = {}
+        self._data: dict[int, tuple[dict, np.ndarray]] = {}
 
     def __len__(self) -> int:
         return len(self.windows)
 
+    def data(self, k: int) -> tuple[dict, np.ndarray]:
+        """An entry's targets and ink maps."""
+        if k not in self._data:
+            entry, own = self.entries[k]
+            self._data[k] = (
+                T.entry_targets(entry, own),
+                np.load(entry / "ink.npz")["ink"],
+            )
+        return self._data[k]
+
     def __getitem__(self, index: int) -> dict:
         k, start = self.windows[index]
-        video, targets, ink = self.entries[k]
+        entry, _ = self.entries[k]
+        targets, ink = self.data(k)
         if k not in self._decoders:
             self._decoders[k] = VideoDecoder(
-                str(video), seek_mode="exact", num_ffmpeg_threads=1
+                str(entry / "frames.mp4"), seek_mode="exact", num_ffmpeg_threads=1
             )
-        stop = start + self.context
+        stop = min(start + self.context, len(ink))
         frames = self._decoders[k].get_frames_in_range(start, stop).data
         return {
             "frames": frames,
@@ -343,7 +356,7 @@ def main() -> None:
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         optimizer.step()
-        running["loss_total"] = running.get("loss_total", 0.0) + float(loss)
+        running["loss_total"] = running.get("loss_total", 0.0) + float(loss.detach())
         for name, value in parts.items():
             running[name] = running.get(name, 0.0) + value
         if (step + 1) % 10 == 0:
