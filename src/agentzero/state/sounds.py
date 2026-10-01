@@ -139,10 +139,40 @@ def shapes(mel: np.ndarray, index: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return np.array(out, np.float32), np.array(balance, np.float32)
 
 
-def events_of(store: Path, entry: Path) -> dict[str, np.ndarray]:
+SEEN_GAP = 2
+"""Pass frames a group must be absent before it counts as appearing."""
+
+
+def appearances(present: np.ndarray, frames: np.ndarray) -> dict[int, np.ndarray]:
+    """Per group, the store frames where it appears: present at a pass
+    frame after :data:`SEEN_GAP` pass frames without it.
+
+    Args:
+        present: ``[F, G]`` per pass frame (:mod:`agentzero.state.classes`).
+        frames: the pass frames' store frames ``[F]``.
+    """
+    on = present > 0.5
+    out = {}
+    for g in range(on.shape[1]):
+        before = np.zeros(len(on), bool)
+        for lag in range(1, SEEN_GAP + 1):
+            before[lag:] |= on[:-lag, g]
+        before[:SEEN_GAP] = True  # unknown before the first frames
+        out[g] = frames[on[:, g] & ~before]
+    return out
+
+
+def events_of(
+    store: Path,
+    entry: Path,
+    classes_dir: Path | None = None,
+    groups: list[dict] | None = None,
+) -> dict[str, np.ndarray]:
     """Event times (store frames) of a session entry: ``press:<button>``
-    onsets, ``death``, ``pickup``, ``delivery``, ``wave_start``,
-    ``wave_end``."""
+    onsets, ``death``, ``crew_down`` (:func:`agentzero.state.targets.crew_drops`),
+    ``pickup``, ``delivery``, ``wave_start``, ``wave_end`` and, with the
+    class targets of the store-wide pass, ``see:<group>`` where a group
+    appears on screen (:func:`appearances`)."""
     meta = json.loads((entry / "meta.json").read_text())
     session = load_session(Path(meta["video"]).parent)
     segment = next(s for s in session.segments if s.video.name == meta["segment"])
@@ -155,6 +185,7 @@ def events_of(store: Path, entry: Path) -> dict[str, np.ndarray]:
     own, _, _ = T.own_icon_of(store, entry, meta)
     targets = T.entry_targets(entry, own)
     out["death"] = np.flatnonzero(T.onsets(targets["own_down"]))
+    out["crew_down"] = np.flatnonzero(T.crew_drops(targets["alive"]))
     out["pickup"] = np.flatnonzero(T.onsets(targets["egg_in_hand"]))
     delivered = np.load(entry / "signals.npz")["delivered"]
     out["delivery"] = np.flatnonzero(
@@ -168,6 +199,15 @@ def events_of(store: Path, entry: Path) -> dict[str, np.ndarray]:
     out["wave_end"] = np.array(
         [round(w["end_s"] * FPS) for w in meta.get("waves", [])], int
     )
+    path = (
+        None
+        if classes_dir is None
+        else classes_dir / entry_name(store, entry) / "classes.npz"
+    )
+    if path is not None and path.is_file() and groups:
+        data = np.load(path)
+        for g, times in appearances(data["present"], data["frames"]).items():
+            out[f"see:{groups[g]['name']}"] = times
     return out
 
 
@@ -205,6 +245,79 @@ def correlograms(
     base = count.sum(1, keepdims=True) / max(len(label), 1)
     lift = rate / np.maximum(base, 1e-9)
     return kinds, lift, count
+
+
+WARN_WINDOW = 30
+"""Store frames (3 s) before an event in which a sound counts as its
+warning."""
+
+
+def warnings(
+    onset_frame: np.ndarray,
+    onset_entry: np.ndarray,
+    label: np.ndarray,
+    k: int,
+    events: list[dict[str, np.ndarray]],
+    frames: list[int],
+    kinds: list[str],
+    least: int = 4,
+) -> dict[str, list[dict]]:
+    """Per event kind, the clusters heard in the :data:`WARN_WINDOW` before
+    its events more often than in that long before any frame: ``share``
+    of the events with one, its ``lift`` over the share of all frames
+    with one, and the ``lead_s`` from the cluster's last onset to the
+    event (the median); clusters before at least ``least`` events with a
+    lift of 1.5 or more, the highest lift first."""
+    heard = []  # per entry: bool [frames, k], an onset of the cluster in the window before
+    for e, n in enumerate(frames):
+        here = onset_entry == e
+        last = np.full((n, k), -(10**9))
+        f, lab = onset_frame[here], label[here]
+        keep = (f >= 0) & (f < n)
+        last[f[keep], lab[keep]] = f[keep]
+        np.maximum.accumulate(last, axis=0, out=last)
+        heard.append(last)
+    base = np.zeros(k)
+    total = 0
+    for last in heard:
+        t = np.arange(len(last))[:, None]
+        base += ((t - last) < WARN_WINDOW).sum(0)
+        total += len(last)
+    base /= max(total, 1)
+    out = {}
+    for kind in kinds:
+        hits = np.zeros(k)
+        leads: list[list[float]] = [[] for _ in range(k)]
+        n_events = 0
+        for e, ev in enumerate(events):
+            times = ev.get(kind, np.zeros(0, int))
+            times = times[(times > 0) & (times < frames[e])]
+            for t in times:
+                before = heard[e][t - 1]  # onsets strictly before the event
+                lead = t - before
+                near = lead <= WARN_WINDOW
+                hits += near
+                for c in np.flatnonzero(near):
+                    leads[c].append(lead[c] / FPS)
+                n_events += 1
+        rows = []
+        for c in range(k):
+            if hits[c] < least or base[c] <= 0:
+                continue
+            share = hits[c] / max(n_events, 1)
+            lift = share / base[c]
+            if lift >= 1.5:
+                rows.append(
+                    {
+                        "cluster": c,
+                        "share": round(float(share), 3),
+                        "lift": round(float(lift), 2),
+                        "lead_s": round(float(np.median(leads[c])), 1),
+                        "count": int(hits[c]),
+                    }
+                )
+        out[kind] = sorted(rows, key=lambda r: -r["lift"])[:6]
+    return out
 
 
 def ogg_clip(video: Path, t_s: float, before: float = 0.5, after: float = 1.5) -> str:
@@ -340,6 +453,26 @@ def write_sheet(out: Path, store: Path, kinds, lift, count, examples: int = 6) -
 <table><tr><th>event</th><th>the sound comes</th><th>lift</th><th>n</th></tr>{"".join(rows)}</table></div>
 <div class="clips">{"".join(clips)}</div></div></section>"""
         )
+    summary = json.loads((out / "sounds.json").read_text())
+    warned_rows = []
+    for kind, rows in sorted(summary.get("warned_by", {}).items()):
+        if not rows or kind.startswith("press:"):
+            continue
+        cells = ", ".join(
+            f"#{r['cluster']} {r['lead_s']:.1f} s ahead (before {r['share']:.0%} of them, x{r['lift']:.1f})"
+            for r in rows[:3]
+        )
+        total = summary.get("events", {}).get(kind, 0)
+        warned_rows.append(
+            f"<tr><td>{html.escape(kind)}</td><td>{total}</td><td>{html.escape(cells)}</td></tr>"
+        )
+    warned = (
+        '<section class="card"><div class="head"><span class="id">What each sound warns of</span>'
+        '<span class="meta">per event, the groups heard in the 3 s before it more often than before any moment (the median lead, the share of the events, the lift over chance)</span></div>'
+        f"<table><tr><th>event</th><th>events</th><th>sounds before it</th></tr>{''.join(warned_rows)}</table></section>"
+        if warned_rows
+        else ""
+    )
     page = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -348,7 +481,7 @@ def write_sheet(out: Path, store: Path, kinds, lift, count, examples: int = 6) -
 <header><h1>Name the sounds</h1>
 <span class="note">{len(label)} sound onsets in your sessions, grouped into {k} kinds by their spectrum (most frequent first). Each clip starts 0.5 s before the onset. The table says which events come with the sound and when, as the event's rate over its rate at any onset (red: the sound comes first, a warning). Name what you recognise, tick "mixed" when a group holds several sounds, then save.</span>
 <button class="primary" id="save">Save names.json</button></header>
-<main>{"".join(cards)}</main>
+<main>{warned}{"".join(cards)}</main>
 <script>{SHEET_SCRIPT}</script></body></html>
 """
     path = out / "sounds.html"
@@ -357,21 +490,16 @@ def write_sheet(out: Path, store: Path, kinds, lift, count, examples: int = 6) -
     return path
 
 
-def discover(store: Path, out: Path, k: int, sheet: bool = True) -> dict:
-    """Steps 1 to 4 (see the module) over every session entry with sound."""
+def discover(store: Path, out: Path, k: int) -> None:
+    """Steps 1 and 2 (see the module) over every session entry with sound:
+    ``sounds.npz`` (each onset's entry, column, strength, shape, left
+    share and cluster) and ``sounds.json``'s entries."""
     out.mkdir(parents=True, exist_ok=True)
-    names, rows = (
-        [],
-        {
-            "entry": [],
-            "column": [],
-            "strength": [],
-            "shape": [],
-            "balance": [],
-            "start_s": [],
-        },
-    )
-    events, frames = [], []
+    names = []
+    rows: dict[str, list] = {
+        key: []
+        for key in ("entry", "column", "strength", "shape", "balance", "start_s")
+    }
     for entry in entries(store):
         name = entry_name(store, entry)
         if not name.startswith("sessions/") or not (entry / "audio.npz").is_file():
@@ -388,8 +516,6 @@ def discover(store: Path, out: Path, k: int, sheet: bool = True) -> dict:
         rows["shape"].append(shape.astype(np.float16))
         rows["balance"].append(balance)
         rows["start_s"].append(np.full(len(index), float(audio["start_s"]), np.float32))
-        events.append(events_of(store, entry))
-        frames.append(len(np.load(entry / "signals.npz")["t_s"]))
         print(
             f"{name}: {len(index)} onsets ({len(index) / (len(mel) / HOPS_PER_S):.1f} a second)",
             flush=True,
@@ -407,12 +533,6 @@ def discover(store: Path, out: Path, k: int, sheet: bool = True) -> dict:
             best = (centres, label, fit)
     centres, label, fit = best
     similarity = (y * centres[label]).sum(1)
-    onset_frame = np.round(
-        (arrays["column"] / HOPS_PER_S + arrays["start_s"]) * FPS
-    ).astype(int)
-    kinds, lift, count = correlograms(
-        onset_frame, arrays["entry"].astype(int), label, k, events, frames
-    )
     np.savez(
         out / "sounds.npz",
         **arrays,
@@ -421,28 +541,68 @@ def discover(store: Path, out: Path, k: int, sheet: bool = True) -> dict:
         centres=centres,
         mean=mean,
         axes=axes,
+    )
+    (out / "sounds.json").write_text(
+        json.dumps({"entries": names, "onsets": len(label), "k": k}, indent=1) + "\n"
+    )
+    print(f"{len(label)} onsets in {len(names)} sessions, {k} clusters", flush=True)
+
+
+def associate(store: Path, out: Path, classes_dir: Path | None = None) -> dict:
+    """Step 3 (see the module): ``associations.npz`` (the lift and counts
+    per event kind, cluster and lag) and the summary in ``sounds.json``:
+    each cluster's peaks and, per event kind, the clusters whose sound
+    comes before it most often beyond chance (``warned_by``)."""
+    from agentzero.state.classes import read_groups
+
+    data = np.load(out / "sounds.npz")
+    summary = json.loads((out / "sounds.json").read_text())
+    names = summary["entries"]
+    label = data["label"].astype(int)
+    k = int(label.max()) + 1
+    groups = read_groups(classes_dir) if classes_dir is not None else []
+    events, frames = [], []
+    for name in names:
+        entry = store / name
+        events.append(events_of(store, entry, classes_dir, groups))
+        frames.append(len(np.load(entry / "signals.npz")["t_s"]))
+    onset_frame = np.round(
+        (data["column"] / HOPS_PER_S + data["start_s"]) * FPS
+    ).astype(int)
+    kinds, lift, count = correlograms(
+        onset_frame, data["entry"].astype(int), label, k, events, frames
+    )
+    np.savez(
+        out / "associations.npz",
+        kinds=np.array(kinds),
         lift=lift.astype(np.float32),
         count=count.astype(np.int32),
+        lags=LAGS,
     )
-    summary = {
-        "entries": names,
-        "onsets": len(label),
-        "k": k,
-        "kinds": kinds,
-        "lags_s": (LAGS / FPS).tolist(),
-        "clusters": {
-            str(c): {
-                "size": int((label == c).sum()),
-                "peaks": peaks(kinds, lift, count, c)[:6],
-            }
-            for c in range(k)
-        },
-    }
+    totals = {kind: int(sum(len(e.get(kind, [])) for e in events)) for kind in kinds}
+    warned = warnings(
+        onset_frame, data["entry"].astype(int), label, k, events, frames, kinds
+    )
+    summary.update(
+        {
+            "kinds": kinds,
+            "events": totals,
+            "lags_s": (LAGS / FPS).tolist(),
+            "clusters": {
+                str(c): {
+                    "size": int((label == c).sum()),
+                    "peaks": peaks(kinds, lift, count, c)[:6],
+                }
+                for c in range(k)
+            },
+            "warned_by": warned,
+            "classes": None if classes_dir is None else str(classes_dir),
+        }
+    )
     (out / "sounds.json").write_text(json.dumps(summary, indent=1) + "\n")
-    if sheet:
-        write_sheet(out, store, kinds, lift, count)
     print(
-        f"done; {len(label)} onsets in {len(names)} sessions, {k} clusters", flush=True
+        f"associations: {len(kinds)} event kinds, {sum(totals.values())} events",
+        flush=True,
     )
     return summary
 
@@ -453,9 +613,24 @@ def main() -> None:
     parser.add_argument("--store", type=Path, default=STORE)
     parser.add_argument("--out", type=Path, default=OUT)
     parser.add_argument("--k", type=int, default=48)
+    parser.add_argument(
+        "--recluster", action="store_true", help="find and group the onsets again"
+    )
+    parser.add_argument(
+        "--classes",
+        type=Path,
+        help="the class targets' folder, for the see:<group> events",
+    )
     parser.add_argument("--no-sheet", action="store_true")
     args = parser.parse_args()
-    discover(args.store, args.out, args.k, not args.no_sheet)
+    if args.recluster or not (args.out / "sounds.npz").is_file():
+        discover(args.store, args.out, args.k)
+    associate(args.store, args.out, args.classes)
+    if not args.no_sheet:
+        data = np.load(args.out / "associations.npz")
+        write_sheet(
+            args.out, args.store, data["kinds"].tolist(), data["lift"], data["count"]
+        )
 
 
 if __name__ == "__main__":
