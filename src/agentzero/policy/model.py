@@ -55,9 +55,11 @@ from agentzero.idm.actions import (
     GYRO_BINS,
     GYRO_NAMES,
     STICK_BINS,
+    STICK_CLASSES,
     TURN_BINS,
     TURN_NAMES,
     probabilities,
+    stick_class_grid,
 )
 from agentzero.idm.model import (
     CHUNK_FRAMES,
@@ -154,6 +156,16 @@ class PolicyConfig:
     frame's vector; :data:`HUD_CELLS`), 0 for none: added to the token
     through ``cell_proj``, which starts at zero, so a policy starts as one
     without them (``agentzero-policy-tokens --cells``)."""
+    stick_joint: bool = False
+    """The left stick as one categorical, rest or a partial or full push in
+    one of 16 directions (:func:`~agentzero.idm.actions.stick_class`,
+    :data:`~agentzero.idm.actions.STICK_CLASSES`: the ``stick_joint`` head
+    and logits), instead of a head per axis: rest against a push the policy
+    spreads over directions is one class against the others, not each
+    axis's rest bin against its other bins (``agentzero-policy-tokens
+    --stick-joint``); ``sticks``' lx and ly rows are then the log of the
+    marginals of the pairs of bins the classes decode into. Not with
+    ``chunk``."""
     chunk: int = 1
     """Target frames predicted at each position (action chunking, as ACT):
     the action ``lead`` frames later and the ``chunk - 1`` after it, the
@@ -396,6 +408,25 @@ def split_chunk(chunk: torch.Tensor, turn: bool) -> dict[str, torch.Tensor]:
     return out
 
 
+STICK_GRID = torch.from_numpy(stick_class_grid()).float()
+"""The pair of bins each joint left stick class decodes into
+(:func:`~agentzero.idm.actions.stick_class_grid`)."""
+
+
+def stick_logits(heads: nn.ModuleDict, x: torch.Tensor) -> torch.Tensor:
+    """``[..., 4, STICK_BINS]`` stick logits from the states ``x``: a head
+    per axis, or, with a joint left stick (``stick_joint``), for lx and ly
+    the log of the marginals of the pairs of bins its classes decode into
+    (float32), beside the right stick's heads."""
+    if "stick_joint" not in heads:
+        return torch.stack([heads[n](x) for n in STICK_NAMES], -2)
+    classes = torch.softmax(heads["stick_joint"](x).float(), -1)
+    pairs = torch.einsum("...c,cxy->...xy", classes, STICK_GRID.to(classes.device))
+    marginals = torch.stack([pairs.sum(-1), pairs.sum(-2)], -2)
+    right = [heads[n](x).float() for n in STICK_NAMES[2:]]
+    return torch.cat([marginals.clamp(min=1e-12).log(), torch.stack(right, -2)], -2)
+
+
 class Policy(nn.Module):
     """The policy network (see the module docs)."""
 
@@ -436,9 +467,17 @@ class Policy(nn.Module):
             self.transformer = encoder_layers(
                 width, c.heads, c.mlp_ratio, c.dropout, c.layers
             )
+        if c.stick_joint and c.chunk > 1:
+            raise ValueError("a joint left stick does not chunk")
+        sticks = (
+            {"stick_joint": nn.Linear(width, STICK_CLASSES)}
+            | {name: nn.Linear(width, STICK_BINS) for name in STICK_NAMES[2:]}
+            if c.stick_joint
+            else {name: nn.Linear(width, STICK_BINS) for name in STICK_NAMES}
+        )
         self.heads = nn.ModuleDict(
             {"buttons": nn.Linear(width, len(BUTTON_NAMES))}
-            | {name: nn.Linear(width, STICK_BINS) for name in STICK_NAMES}
+            | sticks
             | {name: nn.Linear(width, GYRO_BINS) for name in GYRO_NAMES}
             | (
                 {name: nn.Linear(width, TURN_BINS) for name in TURN_NAMES}
@@ -572,9 +611,11 @@ class Policy(nn.Module):
         heads = self.heads if heads is None else heads
         outputs = {
             "buttons": heads["buttons"](x),
-            "sticks": torch.stack([heads[n](x) for n in STICK_NAMES], -2),
+            "sticks": stick_logits(heads, x),
             "gyro": torch.stack([heads[n](x) for n in GYRO_NAMES], -2),
         }
+        if "stick_joint" in heads:
+            outputs["stick_joint"] = heads["stick_joint"](x)
         if self.config.turn:
             outputs["turn"] = torch.stack([heads[n](x) for n in TURN_NAMES], -2)
         if not extra:
@@ -605,8 +646,9 @@ class Policy(nn.Module):
         Returns:
             The IDM's outputs (``buttons`` ``[B, T, 22]``, ``sticks``
             ``[B, T, 4, STICK_BINS]``, ``gyro`` ``[B, T, 3, GYRO_BINS]``,
-            ``turn`` ``[B, T, 2, TURN_BINS]``); position ``i`` has seen
-            frames up to its own only.
+            ``turn`` ``[B, T, 2, TURN_BINS]``; with a joint left stick
+            also ``stick_joint`` ``[B, T, STICK_CLASSES]``); position ``i``
+            has seen frames up to its own only.
         """
         return self.temporal(self.tokens(frames, history))
 

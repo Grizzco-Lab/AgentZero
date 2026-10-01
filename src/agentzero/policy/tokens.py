@@ -45,6 +45,12 @@ shapes what the transformer keeps; the actions are read as before, so the
 checkpoint plays as any v1 (the head rides along as ``future_head``). On
 36.4 h of Azu it scored as the same recipe without it.
 
+``--stick-joint`` (with ``--init-idm``) gives the policy a joint left stick
+(:class:`~agentzero.policy.model.PolicyConfig` ``stick_joint``): one
+categorical, rest or a partial or full push in one of 16 directions, instead
+of a head per axis, trained with its class's cross-entropy; a checkpoint
+with one keeps it in the second stage.
+
 ``--stream`` reads the corpus's windows from disk instead of keeping its
 tokens (and scene features) on the GPU (:mod:`agentzero.policy.stream`:
 packed once as int8, read a batch at a time by ``--workers`` DataLoader
@@ -57,7 +63,7 @@ Usage::
         [--cache .cache/corpus/v4] --out runs/policy/v1-azu [--steps N]
         [--future-weight 1] [--stream [--workers 2]] [--scene .cache/corpus/scene]
         [--save-every N] [--consistency-weight 0] [--weight-decay 0.05]
-        [--scene-noise 0.5] [--scene-dropout 0.3]
+        [--scene-noise 0.5] [--scene-dropout 0.3] [--stick-joint]
     uv run agentzero-policy-tokens --init runs/policy/v1-azu/best.pt
         --out runs/policy/v1 [--steps N] [--future-weight 1]
 """
@@ -842,6 +848,12 @@ def main() -> None:
         help="target frames predicted at once (action chunking; --init-idm)",
     )
     parser.add_argument(
+        "--stick-joint",
+        action="store_true",
+        help="the left stick as one categorical: rest, or a partial or full "
+        "push in one of 16 directions (--init-idm; a checkpoint with one keeps it)",
+    )
+    parser.add_argument(
         "--horizons",
         type=int,
         nargs="*",
@@ -996,6 +1008,7 @@ def main() -> None:
             rope=args.rope,
             edges=args.edge_weight > 0,
             chunk=args.chunk,
+            stick_joint=args.stick_joint,
             horizons=tuple(args.horizons),
             mask_token=args.present_dropout > 0,
             adversary=args.adversary_weight > 0,
@@ -1026,6 +1039,8 @@ def main() -> None:
             raise SystemExit(f"{args.init} has no mask token (--present-dropout)")
         if args.adversary_weight > 0 and not model.config.adversary:
             raise SystemExit(f"{args.init} has no adversary (--adversary-weight)")
+        if args.stick_joint and not model.config.stick_joint:
+            raise SystemExit(f"{args.init} has a head per stick axis (--stick-joint)")
         if bool(model.config.cells) != bool(args.cells):
             raise SystemExit(
                 f"{args.init} {'reads' if model.config.cells else 'does not read'} grid cells (--cells)"

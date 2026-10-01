@@ -54,7 +54,7 @@ one of two ways:
 taking each axis's most likely bin welds the stick to rest wherever the
 policy spreads a push over directions: each axis's rest bin is then its
 most likely one although rest as a whole is not (the player's controller
-rests in the bins :data:`STICK_REST_BINS`, so the push mass is one less
+rests in the bins :data:`~agentzero.idm.actions.STICK_REST_BINS`, so the push mass is one less
 the product of those two bins' probabilities). Open loop on the player's
 held-out jobs (advbs, true context) the push mass passes one half at 93%
 of the frames, and at 16% of those both axes' most likely bins are rest;
@@ -118,7 +118,14 @@ import numpy as np
 from scipy.special import expit, logit
 
 from agentzero.data.controller import BUTTON_NAMES
-from agentzero.idm.actions import STICK, STICK_BINS, STICK_CENTER
+from agentzero.idm.actions import (
+    STICK,
+    STICK_BINS,
+    STICK_CENTER,
+    STICK_REST_BINS,
+    stick_class_grid,
+    stick_rest,
+)
 
 FRAME_MS = 1000 / 30
 """Duration of a frame at the policy's 30 fps."""
@@ -261,30 +268,15 @@ PRESS_BAND = (0.5, 1.5)
 """How many presses a tuned latch may make, as shares of the player's."""
 
 
-STICK_REST_BINS = (5, 4)
-"""The left stick's rest as bins (lx, ly): the player's Pro Controller rests
-its left stick at about (2070, 1885) raw, in lx's centre bin and in the bin
-below ly's (1707 to 1978), in their sessions and in the IDM's labels of the
-corpus alike (21 to 27% of the frames, the most frequent pair; the next
-pairs are full pushes); so a policy rests the stick there, at
-:func:`stick_rest`."""
-
-
-def stick_rest() -> np.ndarray:
-    """float ``[2]``: the left stick at rest, raw (lx, ly): the centres of
-    :data:`STICK_REST_BINS` (2100, 1847.2), what decoding sends while the
-    policy rests it."""
-    return STICK.centers()[list(STICK_REST_BINS)].astype(np.float64)
-
-
 def joint_stick(probs: dict[str, np.ndarray]) -> np.ndarray:
     """float ``[..., STICK_BINS, STICK_BINS]``: the probability of each pair
     of the left stick's bins (lx, ly), from
-    :func:`~agentzero.idm.actions.probabilities`: a joint head's
-    (``stick_joint``), else the product of the two axes' heads, independent
-    as they are trained."""
+    :func:`~agentzero.idm.actions.probabilities`: a joint head's classes
+    (``stick_joint``) on the pairs they decode into
+    (:func:`~agentzero.idm.actions.stick_class_grid`), else the product of
+    the two axes' heads, independent as they are trained."""
     if "stick_joint" in probs:
-        return np.asarray(probs["stick_joint"])
+        return np.einsum("...c,cxy->...xy", probs["stick_joint"], stick_class_grid())
     sticks = np.asarray(probs["sticks"])
     return sticks[..., 0, :, None] * sticks[..., 1, None, :]
 
@@ -304,7 +296,7 @@ class StickSmoother:
     """The left stick through an exponential moving average of its vector
     from rest (see the module docs), frame by frame as live play needs it:
     ``smooth = weight * stick + (1 - weight) * smooth``. A stick at rest
-    (:func:`stick_rest`, the rest bins' centres) rests at once and the
+    (:func:`~agentzero.idm.actions.stick_rest`, the rest bins' centres) rests at once and the
     average starts again from there, as a player lets go; the average of
     sticks within the 12-bit range stays in it. ``weight`` 0 (or 1) leaves
     the stick as it is.
@@ -489,7 +481,7 @@ where the push mass equals :data:`STICK_THRESHOLD` (:class:`StickSampler`),
 at each temperature they were calibrated at (:func:`stick_odds` between
 them). Calibrated as :data:`SAMPLE_ODDS` were: on the player's three
 held-out jobs of 2026-09-27 (20 minutes the game follows; a frame pushed
-when its pair of bins is not :data:`STICK_REST_BINS`), open loop on each
+when its pair of bins is not :data:`~agentzero.idm.actions.STICK_REST_BINS`), open loop on each
 policy's probabilities read with the true context (the product of its two
 axes'), so that the draws start pushes as often (21.0 a minute) and hold
 them as long (71.6 frames on average) as the player: per checkpoint (advbs,
@@ -567,7 +559,7 @@ class StickSampler:
     ``threshold``, scaled by ``press``; pushed, it is let go with the
     inverse, scaled by ``release``, after ``min_hold`` frames. While pushed,
     the stick's direction and length come from the push mass alone (each
-    pair of bins a vector from rest, :func:`stick_rest`): at a push's start
+    pair of bins a vector from rest, :func:`~agentzero.idm.actions.stick_rest`): at a push's start
     one of :data:`STICK_SECTORS` directions is drawn from their masses at
     temperature ``aim`` and a quantile ``u`` at random; each frame after,
     the direction is the mass's circular mean within :data:`STICK_CONE` of

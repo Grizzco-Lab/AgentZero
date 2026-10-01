@@ -18,8 +18,19 @@ import torch
 
 from agentzero.data.controller import BUTTON_NAMES
 from agentzero.data.dataset import open_video_file
-from agentzero.idm.actions import STICK, STICK_CENTER, probabilities, turn
-from agentzero.idm.model import IDM, IDMConfig
+from agentzero.idm.actions import (
+    STICK,
+    STICK_CENTER,
+    STICK_CLASSES,
+    decode_probabilities,
+    probabilities,
+    stick_class,
+    stick_class_grid,
+    stick_class_vectors,
+    targets,
+    turn,
+)
+from agentzero.idm.model import IDM, IDMConfig, idm_loss
 from agentzero.idm.predict import predict_frames
 from agentzero.policy import play
 from agentzero.policy.actions import (
@@ -67,6 +78,7 @@ from agentzero.policy.model import (
     Stream,
     chunk_probabilities,
     init_from_idm,
+    load_policy,
     rotate,
     split_chunk,
     temporal_ensemble,
@@ -599,6 +611,103 @@ def test_rotary_policy_streams_with_kept_keys_and_values():
     torch.testing.assert_close(near, far, atol=1e-4, rtol=1e-4)
 
 
+def test_stick_classes():
+    rest = stick_rest()
+    # Rest in the rest bins; a push by its direction and length
+    sticks = np.array(
+        [
+            [2070.0, 1885.0],  # the player's rest
+            [rest[0] + 1500, rest[1]],  # full right
+            [rest[0], rest[1] + 1500],  # full up
+            [rest[0] - 600, rest[1]],  # partial left
+            [rest[0] + 1000, rest[1] - 1000],  # full, down right
+        ]
+    )
+    np.testing.assert_array_equal(stick_class(sticks), [0, 17, 21, 9, 31])
+    torch.testing.assert_close(
+        stick_class(torch.from_numpy(sticks).float()), torch.tensor([0, 17, 21, 9, 31])
+    )
+    # Each class decodes into a pair of bins of its own, rest into the rest bins
+    grid = stick_class_grid()
+    assert grid.shape == (STICK_CLASSES, 11, 11) and (grid.sum((1, 2)) == 1).all()
+    assert grid[0, 5, 4] == 1
+    assert len({tuple(np.argwhere(g)[0]) for g in grid}) == STICK_CLASSES
+    # A class's decoded push is that class again
+    pushes = stick_rest() + stick_class_vectors()
+    np.testing.assert_array_equal(stick_class(pushes), np.arange(STICK_CLASSES))
+
+
+@torch.no_grad()
+def test_joint_stick_head():
+    torch.manual_seed(0)
+    model = Policy(replace(TINY, stick_joint=True, rope=True), pretrained=False).eval()
+    assert "stick_joint" in model.heads and "lx" not in model.heads
+    assert "rx" in model.heads and "ry" in model.heads
+    frames = random_frames(2, 6)
+    out = model(frames)
+    assert out["stick_joint"].shape == (2, 6, STICK_CLASSES)
+    # lx's and ly's rows are the marginals of the classes' pairs of bins
+    probs = probabilities(out)
+    classes = probs["stick_joint"]
+    assert classes.shape == (2, 6, STICK_CLASSES)
+    pairs = joint_stick(probs)
+    np.testing.assert_allclose(pairs.sum((-2, -1)), 1, atol=1e-5)
+    np.testing.assert_allclose(pairs[..., 5, 4], classes[..., 0], atol=1e-6)
+    np.testing.assert_allclose(probs["sticks"][..., 0, :], pairs.sum(-1), atol=1e-5)
+    np.testing.assert_allclose(probs["sticks"][..., 1, :], pairs.sum(-2), atol=1e-5)
+    # Decoded: the most likely class's push
+    decoded = decode_probabilities(probs)
+    best = classes.argmax(-1)
+    np.testing.assert_allclose(
+        decoded["sticks"][..., :2], stick_rest() + stick_class_vectors()[best], atol=0.1
+    )
+    # The loss: the class's cross-entropy in place of lx's and ly's
+    sticks = torch.tensor([3360.0, 3360.0, 2100.0, 2100.0]).expand(2, 6, 4)
+    batch = {
+        "buttons": torch.zeros(2, 6, 22, dtype=torch.bool),
+        "sticks": sticks,
+        "gyro": torch.zeros(2, 6, 3),
+    }
+    target = targets(batch)
+    assert (target["stick_class"] == stick_class(np.array([3360.0, 3360.0]))).all()
+    losses = idm_loss(out, target, torch.ones(2, 6, dtype=torch.bool))
+    joint = torch.nn.functional.cross_entropy(
+        out["stick_joint"].flatten(0, 1), target["stick_class"].flatten()
+    )
+    right = torch.nn.functional.cross_entropy(
+        out["sticks"][..., 2:, :].flatten(0, 2),
+        target["sticks"][..., 2:].flatten(),
+        reduction="none",
+    ).view(12, 2)
+    expected = (joint + (0.5 * right[:, 0] + right[:, 1]).mean()) / 4
+    torch.testing.assert_close(losses["sticks"], expected, atol=1e-5, rtol=1e-5)
+    # Live as over the whole stream
+    stream = Stream(model)
+    steps = [stream.step(frame) for frame in frames[0]]
+    torch.testing.assert_close(
+        steps[-1]["stick_joint"][:, 0],
+        out["stick_joint"][:1, -1],
+        atol=1e-4,
+        rtol=1e-4,
+    )
+    with pytest.raises(ValueError):
+        Policy(replace(TINY, stick_joint=True, chunk=3), pretrained=False)
+
+
+def test_joint_stick_checkpoint_round_trip(tmp_path):
+    torch.manual_seed(0)
+    model = Policy(replace(TINY, stick_joint=True), pretrained=False).eval()
+    path = tmp_path / "best.pt"
+    torch.save({"config": model.config.to_dict(), "model": model.state_dict()}, path)
+    loaded = load_policy(path)
+    assert loaded.config.stick_joint
+    frames = random_frames(1, 4)
+    with torch.no_grad():
+        torch.testing.assert_close(
+            loaded(frames)["stick_joint"], model(frames)["stick_joint"]
+        )
+
+
 def test_policy_starts_from_an_idm():
     torch.manual_seed(0)
     idm = IDM(
@@ -711,10 +820,11 @@ def test_joint_stick():
     np.testing.assert_allclose(joint.sum((-2, -1)), 1)
     np.testing.assert_allclose(joint.sum(-1), sticks[:, 0])
     np.testing.assert_allclose(joint.sum(-2), sticks[:, 1])
-    own = g.dirichlet(np.ones(121), 3).reshape(3, 11, 11)
-    np.testing.assert_array_equal(
-        joint_stick({"sticks": sticks, "stick_joint": own}), own
-    )
+    # A joint head's classes, each on the pair it decodes into
+    classes = g.dirichlet(np.ones(STICK_CLASSES), 3)
+    pairs = joint_stick({"sticks": sticks, "stick_joint": classes})
+    np.testing.assert_allclose(pairs.sum((-2, -1)), 1)
+    np.testing.assert_allclose(pairs[:, 5, 4], classes[:, 0])
 
 
 def test_stick_odds():

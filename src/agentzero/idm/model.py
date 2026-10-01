@@ -709,7 +709,11 @@ def idm_loss(
     averaged over x and y, and ``consistency``, a smooth L1 between the
     turn the gyro and stick predictions imply (:func:`implied_turn`) and the
     true one, per axis in units of :data:`TURN_NORM`; both over clips whose
-    session has a turn fit. So each group's loss is per button or per axis,
+    session has a turn fit. A policy's joint left stick
+    (``outputs["stick_joint"]``, ``[..., STICK_CLASSES]`` logits, see
+    :class:`~agentzero.policy.model.PolicyConfig`) takes the cross-entropy
+    of its class (``targets["stick_class"]``) in lx's place and none in
+    ly's. So each group's loss is per button or per axis,
     whatever the batch size and number of frames; the total is their sum
     weighted by :data:`LOSS_WEIGHTS`.
 
@@ -785,6 +789,15 @@ def idm_loss(
         ce = F.cross_entropy(
             logits.flatten(0, -2), target.flatten(), reduction="none"
         ).view(target.shape)
+        if group == "sticks" and "stick_joint" in outputs:
+            # A joint left stick: its class's cross-entropy in lx's place
+            # (it holds both axes), none in ly's
+            joint = F.cross_entropy(
+                outputs["stick_joint"].float().flatten(0, -2),
+                targets["stick_class"].flatten(),
+                reduction="none",
+            ).view(target.shape[:-1])
+            ce = torch.stack([joint, torch.zeros_like(joint), *ce.unbind(-1)[2:]], -1)
         w = ce.new_tensor(axis_weights[group])
         losses[group] = (ce * w * frame_weights[group]).mean(-1).sum() / frames
     if "turn" in outputs and "turn" in targets:

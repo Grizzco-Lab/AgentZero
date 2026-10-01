@@ -117,6 +117,86 @@ class MuLawBins:
 STICK = MuLawBins(STICK_BINS, STICK_CENTER, STICK_RANGE, STICK_MU)
 """Bins shared by all four stick axes."""
 
+STICK_REST_BINS = (5, 4)
+"""The left stick's rest as bins (lx, ly): the player's Pro Controller rests
+its left stick at about (2070, 1885) raw, in lx's centre bin and in the bin
+below ly's (1707 to 1978), in their sessions and in the IDM's labels of the
+corpus alike (21 to 27% of the frames, the most frequent pair; the next
+pairs are full pushes); so a policy rests the stick there, at
+:func:`stick_rest`."""
+
+STICK_DIRECTIONS = 16
+"""Directions of the joint left stick's classes (:func:`stick_class`), 22.5
+degrees apart, the first to the right."""
+
+STICK_FULL_FROM = 1000.0
+"""Raw distance from :func:`stick_rest` from which a push counts as full in
+the joint left stick's classes: the IDM's labels of the corpus push less
+only at 0.1% of their pushed frames (their pairs of bins lie at 1260 to 1969
+from rest, or under 900), and the player's pushes mostly read 1300 to 1650."""
+
+STICK_LENGTHS = (650.0, 1500.0)
+"""The raw distance from rest a joint class's push decodes to, partial and
+full: about the middle of the partial pushes (250 to 1000) and the player's
+full pushes (the corpus's pairs read 1534 at the median)."""
+
+STICK_CLASSES = 1 + 2 * STICK_DIRECTIONS
+"""Classes of the joint left stick: rest, then a partial and a full push in
+each direction (:func:`stick_class`)."""
+
+
+def stick_rest() -> np.ndarray:
+    """float ``[2]``: the left stick at rest, raw (lx, ly): the centres of
+    :data:`STICK_REST_BINS` (2100, 1847.2), what decoding sends while the
+    policy rests it."""
+    return STICK.centers()[list(STICK_REST_BINS)].astype(np.float64)
+
+
+def stick_class(sticks):
+    """The joint left stick's class of raw sticks ``[..., >= 2]`` (lx, ly
+    first), long or int64 ``[...]``: 0 (rest) in the pair
+    :data:`STICK_REST_BINS`, else ``1 + 16 * full + direction``, the
+    direction (of :data:`STICK_DIRECTIONS`) the push points to from
+    :func:`stick_rest` and ``full`` 1 from :data:`STICK_FULL_FROM` on."""
+    lib = torch if isinstance(sticks, torch.Tensor) else np
+    rest = stick_rest()
+    bins = STICK.encode(sticks[..., :2])
+    resting = (bins[..., 0] == STICK_REST_BINS[0]) & (
+        bins[..., 1] == STICK_REST_BINS[1]
+    )
+    x = sticks[..., 0] - rest[0]
+    y = sticks[..., 1] - rest[1]
+    step = 2 * np.pi / STICK_DIRECTIONS
+    if lib is torch:
+        direction = torch.round(torch.atan2(y, x) / step).long() % STICK_DIRECTIONS
+        full = (torch.hypot(x, y) >= STICK_FULL_FROM).long()
+    else:
+        direction = np.rint(np.arctan2(y, x) / step).astype(np.int64) % STICK_DIRECTIONS
+        full = (np.hypot(x, y) >= STICK_FULL_FROM).astype(np.int64)
+    pushed = 1 + STICK_DIRECTIONS * full + direction
+    return lib.where(resting, lib.zeros_like(pushed), pushed)
+
+
+def stick_class_vectors() -> np.ndarray:
+    """float ``[STICK_CLASSES, 2]``: each joint class's push from rest, raw
+    (rest none; a push :data:`STICK_LENGTHS` long along its direction)."""
+    k = np.arange(STICK_DIRECTIONS) * 2 * np.pi / STICK_DIRECTIONS
+    unit = np.stack([np.cos(k), np.sin(k)], 1)
+    return np.concatenate([np.zeros((1, 2)), *(unit * r for r in STICK_LENGTHS)])
+
+
+def stick_class_grid() -> np.ndarray:
+    """float ``[STICK_CLASSES, STICK_BINS, STICK_BINS]``: which pair of lx's
+    and ly's bins each joint class decodes into (one 1 each; rest into
+    :data:`STICK_REST_BINS`), to read a joint head's probabilities as a
+    head per axis's (their product's shape, and marginals)."""
+    raw = stick_rest() + stick_class_vectors()
+    bins = STICK.encode(np.clip(raw, 0, 4095))
+    grid = np.zeros((STICK_CLASSES, STICK_BINS, STICK_BINS))
+    grid[np.arange(STICK_CLASSES), bins[:, 0], bins[:, 1]] = 1.0
+    return grid
+
+
 GYRO = MuLawBins(GYRO_BINS, 0.0, GYRO_MAX_DEG, GYRO_MU)
 """Bins shared by all three gyro axes."""
 
@@ -219,14 +299,17 @@ def targets(batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
 
     Returns:
         ``buttons`` float ``[B, T, 22]`` (0 or 1), ``sticks`` long
-        ``[B, T, 4]`` and ``gyro`` long ``[B, T, 3]`` bin indices; with
-        ``turn_coef`` also ``turn`` long ``[B, T, 2]`` bin indices, the turn
-        itself as ``turn_value`` ``[B, T, 2]``, ``turn_coef`` (NaN replaced
-        by 0) and ``turn_known`` bool ``[B]``.
+        ``[B, T, 4]`` and ``gyro`` long ``[B, T, 3]`` bin indices,
+        ``stick_class`` long ``[B, T]``, the left stick's joint class
+        (:func:`stick_class`); with ``turn_coef`` also ``turn`` long ``[B,
+        T, 2]`` bin indices, the turn itself as ``turn_value`` ``[B, T,
+        2]``, ``turn_coef`` (NaN replaced by 0) and ``turn_known`` bool
+        ``[B]``.
     """
     out = {
         "buttons": batch["buttons"].float(),
         "sticks": STICK.encode(batch["sticks"].float()),
+        "stick_class": stick_class(batch["sticks"].float()),
         "gyro": GYRO.encode(batch["gyro"].float()),
     }
     if "turn_coef" in batch:
@@ -247,10 +330,13 @@ def probabilities(outputs: dict[str, torch.Tensor]) -> dict[str, np.ndarray]:
     """The model's logits as probabilities: ``buttons`` float ``[..., 22]``
     (each button's sigmoid), ``sticks`` ``[..., 4, STICK_BINS]``, ``gyro``
     ``[..., 3, GYRO_BINS]`` and, from models with a turn head, ``turn``
-    ``[..., 2, TURN_BINS]`` (softmax over each axis's bins). Probabilities,
-    unlike decoded actions, can be averaged over windows."""
+    ``[..., 2, TURN_BINS]`` (softmax over each axis's bins); from a policy
+    with a joint left stick, ``stick_joint`` ``[..., STICK_CLASSES]``
+    (:func:`stick_class`; its ``sticks``' lx and ly are the classes' pairs
+    of bins' marginals). Probabilities, unlike decoded actions, can be
+    averaged over windows."""
     probs = {"buttons": torch.sigmoid(outputs["buttons"].float()).cpu().numpy()}
-    for key in ("sticks", "gyro", "turn"):
+    for key in ("sticks", "gyro", "turn", "stick_joint"):
         if key in outputs:
             probs[key] = torch.softmax(outputs[key].float(), -1).cpu().numpy()
     return probs
@@ -307,9 +393,11 @@ def decode_probabilities(
     continuous rotation, which a model split between turning left and right
     pulls towards zero; ``mode`` takes the centre of its most likely bin,
     ``sample`` of a bin drawn from its probabilities with ``rng`` (the
-    sticks' bins drawn too). Roll comes out as 0 plus the bias (the
-    controller's typical reading) unless ``roll``, for models trained on it
-    (v1).
+    sticks' bins drawn too). A joint left stick (``stick_joint``) takes its
+    most likely class (drawn with ``sample``), rest or a push of
+    :data:`STICK_LENGTHS` along its direction. Roll comes out as 0 plus the
+    bias (the controller's typical reading) unless ``roll``, for models
+    trained on it (v1).
 
     Returns:
         numpy arrays with the leading dimensions of the inputs:
@@ -326,11 +414,18 @@ def decode_probabilities(
     gyro = read_bins(probs["gyro"], GYRO.centers(), aim, rng)
     if not roll:
         gyro[..., 0] = 0.0
+    sticks = STICK.centers()[stick_bins]
+    if "stick_joint" in probs:  # the left stick's most likely (or drawn) class
+        classes = probs["stick_joint"]
+        chosen = sample_bins(classes, rng) if aim == "sample" else classes.argmax(-1)
+        sticks[..., :2] = np.clip(stick_rest() + stick_class_vectors()[chosen], 0, 4095)
+        stick_bins = stick_bins.copy()
+        stick_bins[..., :2] = STICK.encode(sticks[..., :2])
     decoded = {
         "button_probs": probs["buttons"],
         "buttons": probs["buttons"]
         > (BUTTON_THRESHOLD if thresholds is None else thresholds),
-        "sticks": STICK.centers()[stick_bins],
+        "sticks": sticks,
         "stick_bins": stick_bins,
         "gyro": (gyro + (0.0 if gyro_bias is None else gyro_bias)).astype(np.float32),
     }

@@ -577,7 +577,12 @@ starts and stops follow the push mass's odds only to the power 0.3; at
 `--stick-temperature 3` (odds calibrated there as well) the draws follow it
 as loosely, push as often and as long on your jobs but time it worse
 (starts F1 0.13), and push 31% of that run. `--stick mode` takes each
-frame's most likely bins as before.
+frame's most likely bins as before. A policy trained with
+`agentzero-policy-tokens --stick-joint` has one head for the left stick
+instead of one per axis: rest, or a partial or full push in one of 16
+directions (33 classes, `stick_class` in `src/agentzero/idm/actions.py`);
+the draws read its rest class's probability as the push mass, `--stick
+mode` its most likely class.
 
 ## Salmon Run detector
 
