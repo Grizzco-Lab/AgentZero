@@ -9190,6 +9190,131 @@
           fine-tuned on them is the cheaper path.
         </p>
         <p>
+          <b>Stronger encoders see no more.</b> The same examples and targets
+          read by frozen image encoders bigger and sharper than the policy's:
+          DINOv2 ViT-B/14 and ViT-L/14 on the whole frame at 910 × 518 (65 × 37
+          patches) and on the crosshair's region at the recording's own pixels
+          (448 × 448 of 1280 × 720, 32 × 32 patches), and SigLIP 2 so400m at 512
+          × 512; each as pooled vectors, cells and the patches at the reticle
+          unpooled, probed by ridge and by the small network
+          (<code>enc_frames.py</code>, <code>enc_probe.py</code>; DINOv3 is
+          gated on Hugging Face and left out). The best rows, ridge / network:
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>On your held-out jobs</th>
+                <th>A shot starts (AUC)</th>
+                <th>A throw starts (AUC)</th>
+                <th>The camera turns left next (AUC)</th>
+                <th>How far (r)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>The policy's own probability</td>
+                <td class="num">0.65</td>
+                <td class="num">0.93</td>
+                <td class="num">–</td>
+                <td class="num">–</td>
+              </tr>
+              <tr>
+                <td>The policy's state (8 s of history)</td>
+                <td class="num">0.71 / 0.72</td>
+                <td class="num">0.93 / 0.94</td>
+                <td class="num">0.75 / 0.75</td>
+                <td class="num">0.46 / 0.47</td>
+              </tr>
+              <tr>
+                <td>SigLIP 2 base, the scene vector (256 × 256)</td>
+                <td class="num">0.64 / 0.65</td>
+                <td class="num">0.90 / 0.87</td>
+                <td class="num">0.60 / 0.58</td>
+                <td class="num">0.19 / 0.19</td>
+              </tr>
+              <tr>
+                <td>IDM ResNet-18, its map at the reticle (360p)</td>
+                <td class="num">0.69 / 0.66</td>
+                <td class="num">0.82 / 0.81</td>
+                <td class="num">0.60 / 0.60</td>
+                <td class="num">0.23 / 0.23</td>
+              </tr>
+              <tr>
+                <td>
+                  DINOv2 ViT-B/14, whole frame (65 × 37 patches), 3 × 5 cells
+                </td>
+                <td class="num">0.67 / 0.66</td>
+                <td class="num">0.92 / 0.89</td>
+                <td class="num">0.63 / 0.60</td>
+                <td class="num">0.22 / 0.20</td>
+              </tr>
+              <tr>
+                <td>
+                  DINOv2 ViT-B/14, the crosshair at the recording's pixels,
+                  central 4 × 4
+                </td>
+                <td class="num">0.66 / 0.63</td>
+                <td class="num">0.83 / 0.80</td>
+                <td class="num">0.56 / 0.53</td>
+                <td class="num">0.13 / 0.10</td>
+              </tr>
+              <tr>
+                <td>DINOv2 ViT-L/14, whole frame, 3 × 5 cells</td>
+                <td class="num">0.67 / 0.63</td>
+                <td class="num">0.92 / 0.88</td>
+                <td class="num">0.62 / 0.60</td>
+                <td class="num">0.22 / 0.22</td>
+              </tr>
+              <tr>
+                <td>
+                  DINOv2 ViT-L/14, whole frame, 4 × 4 patches at the reticle
+                </td>
+                <td class="num">0.65 / 0.60</td>
+                <td class="num">0.82 / 0.80</td>
+                <td class="num">0.58 / 0.55</td>
+                <td class="num">0.13 / 0.12</td>
+              </tr>
+              <tr>
+                <td>DINOv2 ViT-L/14, the crosshair, 4 × 4 cells</td>
+                <td class="num">0.66 / 0.66</td>
+                <td class="num">0.89 / 0.88</td>
+                <td class="num">0.60 / 0.58</td>
+                <td class="num">0.17 / 0.19</td>
+              </tr>
+              <tr>
+                <td>SigLIP 2 so400m (512 × 512), whole frame, 3 × 5 cells</td>
+                <td class="num">0.64 / 0.64</td>
+                <td class="num">0.92 / 0.90</td>
+                <td class="num">0.61 / 0.59</td>
+                <td class="num">0.21 / 0.20</td>
+              </tr>
+              <tr>
+                <td>SigLIP 2 so400m, the crosshair, pooled</td>
+                <td class="num">0.69 / 0.69</td>
+                <td class="num">0.87 / 0.87</td>
+                <td class="num">0.53 / 0.53</td>
+                <td class="num">0.07 / 0.08</td>
+              </tr>
+              <tr>
+                <td>SigLIP 2 so400m, the crosshair, 4 × 4 cells</td>
+                <td class="num">0.68 / 0.67</td>
+                <td class="num">0.90 / 0.88</td>
+                <td class="num">0.60 / 0.58</td>
+                <td class="num">0.17 / 0.17</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          Every set of every encoder reads a shot's start at 0.62 to 0.69, no
+          better than the policy's own small encoder: resolution, a model ten
+          times as big, the crosshair at full resolution change nothing. Throws
+          are read by all of them; the next turn by none as well as by the
+          history in the policy's state. A frozen image encoder will not make
+          the bot start shooting.
+        </p>
+        <p>
           <b>The buttons come from the picture, the camera from the motion.</b>
           The held-out sets read again with one input taken away
           (<code>ablate_inputs.py</code>): the picture (every frame vector
