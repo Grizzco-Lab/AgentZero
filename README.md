@@ -1142,6 +1142,24 @@ check had found ev1 pressing B 23 times a minute against your 5, but
 over the whole 0.95 h you press it 30 times a minute. ev1-all's fitted
 draws are alike (on the test video: B 27.0, R 22.7, A 7.0, ZL 25.2).
 
+**Latency on an idle GPU.** `agentzero-play` was run as the studio's
+online mode runs it on a video (`--video --realtime --dry-run --json`),
+on 120 s of your held-out session 2026-09-27_14-04-14. The GPU was
+otherwise idle: one other job, paused, held only its memory. Times in
+ms; the frame's age is from when it was handed out to when its action
+was ready:
+
+| | Model, median / p95 / p99 | Frame's age, median / p95 / p99 | Frames skipped |
+|---|---|---|---|
+| ev1 | 7.5 / 13.9 / 23.9 | 7.6 / 14.1 / 25.0 | 9 of 3,600 |
+| ev1-all | 6.8 / 7.8 / 8.4 | 6.9 / 7.9 / 8.5 | 5 |
+| advbs (a frame policy, for reference) | 7.3 / 11.2 / 13.4 | 7.4 / 11.3 / 13.6 | 2 |
+
+ev1's state encoder runs on every third frame. Those frames take 12.3
+ms at the median and 17.9 at p95, the others 7.0 and 9.5. Every policy
+answers well within a frame (33 ms) at p95. The live capture's own
+hand-off (`--shared-frames`) comes on top, as for any policy.
+
 ```bash
 # The encoder's state and object slots of the store's entries and the test jobs (GPU)
 uv run python -m agentzero.policy.objects --checkpoint runs/state/v2d/best.pt \
@@ -1186,6 +1204,10 @@ holds the 41 groups of rounds 1 and 2 (SHA-1 `cf97260`). v2d predicts the
   missiles or bombs. So this tests v2d's slots, not objects in general.
 - On your sessions they rank the movement's starts better and ZR's
   starts worse (your quick re-presses).
+- For live play, ev1's and ev1-all's checkpoints keep their draws fitted
+  on Azu's validation videos: the hazard scales and the other buttons'
+  odds. On an idle GPU, ev1's action is ready 7.6 ms after its frame at
+  the median and 14.1 ms at p95; ev1-all's 6.9 and 7.9 ms.
 
 **What the objects cover.** The slots are only as good as the class map,
 which the encoder agent measured right on 42% of the object patches.
@@ -1214,6 +1236,14 @@ circles, and the Steelhead's bombs are in no group v2d predicts. The
 detector was no better: there is no `runs/detect/best`, and the debug
 runs reached mAP50 0.02 and 0.004 on a held-out session.
 
+Getting hit is round 3's damage-taken indicator: the group of cluster 50
+in `runs/state-masks-relaxed/groups.json`, matched by that id. It will
+enter as its own screen share, by its group's index, once the features
+come from an encoder that predicts round 3's groups (v6). It is stuff
+(no slots), and the shares leave out only the top corners' HUD (the
+crew's panel, the special gauge), where none of its patches lie. v2d
+cannot predict it: it predicts round 1's clusters.
+
 **Replaying the bot's standstill.** The bot's run of 30 September 20:51
 (advbs, live) never walked. Its frames were replayed through every
 policy, each drawn 8 times from rest over its 63 s of frames:
@@ -1240,7 +1270,12 @@ gives frame policies 34 to 53% moving and event policies 58 to 68%.
 
 **First readings on Azu's test video** (KD6OO2oZyxA, 11 jobs, 1.24 h in
 waves). Neither the frame policies nor the encoder ever saw this video.
-The truth is the IDM's labels, read as the event states.
+Every frame policy's first stage held it out (`azu-held-out.txt`, on the
+VM too). Their second stage, f12-yes's and advbs's, read your sessions
+alone. The truth is the IDM's labels, read as the event states. Every
+policy here reads that same IDM's tokens, which may favour all of them
+alike against its labels; your sessions, with true input, are the
+check that does not share it.
 
 The event policies are ev1, ev1-noobj (no slots) and ev1-tok (no encoder
 input). Each trained on the 155 jobs of the state store (13.9 h in
