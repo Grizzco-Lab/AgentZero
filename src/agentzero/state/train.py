@@ -57,6 +57,7 @@ from agentzero.state.model import (
     save_checkpoint,
     state_loss,
 )
+from agentzero.state.objectness import OBJECTS, load_objects
 from agentzero.state.store import STORE, read_index
 
 PATIENCE = 6
@@ -72,8 +73,16 @@ class StoreWindows(Dataset):
     kept there (the main process holds only the window list, so spawned
     workers, on Windows, start light)."""
 
-    def __init__(self, store: Path, rows: list[dict], context: int, stride: int):
+    def __init__(
+        self,
+        store: Path,
+        rows: list[dict],
+        context: int,
+        stride: int,
+        objects: Path = OBJECTS,
+    ):
         self.store = store
+        self.objects = objects
         self.context = context
         self.entries = []
         self.windows = []
@@ -82,30 +91,32 @@ class StoreWindows(Dataset):
             if not (entry / "ink.npz").is_file():
                 continue
             k = len(self.entries)
-            self.entries.append((entry, row.get("own_icon")))
+            self.entries.append((entry, row.get("own_icon"), row["name"]))
             self.windows += [
                 (k, s) for s in range(0, row["frames"] - context + 1, stride)
             ]
         self._decoders: dict[int, VideoDecoder] = {}
-        self._data: dict[int, tuple[dict, np.ndarray]] = {}
+        self._data: dict[int, tuple[dict, np.ndarray, np.ndarray | None]] = {}
 
     def __len__(self) -> int:
         return len(self.windows)
 
-    def data(self, k: int) -> tuple[dict, np.ndarray]:
-        """An entry's targets and ink maps."""
+    def data(self, k: int) -> tuple[dict, np.ndarray, np.ndarray | None]:
+        """An entry's targets, ink maps and objectness maps (None without)."""
         if k not in self._data:
-            entry, own = self.entries[k]
+            entry, own, name = self.entries[k]
+            ink = np.load(entry / "ink.npz")["ink"]
             self._data[k] = (
                 T.entry_targets(entry, own),
-                np.load(entry / "ink.npz")["ink"],
+                ink,
+                load_objects(self.objects / name, len(ink)),
             )
         return self._data[k]
 
     def __getitem__(self, index: int) -> dict:
         k, start = self.windows[index]
-        entry, _ = self.entries[k]
-        targets, ink = self.data(k)
+        entry, _, _ = self.entries[k]
+        targets, ink, objects = self.data(k)
         if k not in self._decoders:
             self._decoders[k] = VideoDecoder(
                 str(entry / "frames.mp4"), seek_mode="exact", num_ffmpeg_threads=1
@@ -115,6 +126,11 @@ class StoreWindows(Dataset):
         return {
             "frames": frames,
             "ink": torch.from_numpy(ink[start:stop]),
+            "objects": torch.from_numpy(
+                objects[start:stop]
+                if objects is not None
+                else np.full((stop - start, *ink.shape[1:3]), np.nan, np.float32)
+            ),
             **{
                 key: torch.from_numpy(value[start:stop])
                 for key, value in targets.items()
@@ -187,9 +203,13 @@ def validate(model: StateEncoder, loader: DataLoader, device: torch.device) -> d
         with torch.autocast(device.type, torch.bfloat16, enabled=device.type == "cuda"):
             out = model(frames)
         targets = {
-            k: v.to(device) for k, v in batch.items() if k not in ("frames", "ink")
+            k: v.to(device)
+            for k, v in batch.items()
+            if k not in ("frames", "ink", "objects")
         }
-        loss, parts = state_loss(out, targets, batch["ink"].to(device))
+        loss, parts = state_loss(
+            out, targets, batch["ink"].to(device), batch["objects"].to(device)
+        )
         totals["loss_total"] = totals.get("loss_total", 0.0) + float(loss) * len(frames)
         for name, value in parts.items():
             totals[name] = totals.get(name, 0.0) + value * len(frames)
@@ -229,6 +249,9 @@ def main() -> None:
     """Command line entry point."""
     parser = argparse.ArgumentParser(description="Train the state encoder.")
     parser.add_argument("--store", type=Path, default=STORE)
+    parser.add_argument(
+        "--objects", type=Path, default=OBJECTS, help="the objectness maps' folder"
+    )
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--splits", type=Path, default=Path("splits.json"))
     parser.add_argument("--steps", type=int, default=10000)
@@ -272,12 +295,16 @@ def main() -> None:
     args.out.mkdir(parents=True, exist_ok=True)
     index = read_index(args.store)
     rows = split_rows(index, args.splits, args.hold_out)
-    train = StoreWindows(args.store, rows["train"], args.context, args.stride)
+    train = StoreWindows(
+        args.store, rows["train"], args.context, args.stride, args.objects
+    )
     if args.limit_windows:
         train.windows = train.windows[: args.limit_windows]
     vals = {}
     for part in ("val", "val_azu"):
-        data = StoreWindows(args.store, rows[part], args.context, args.context)
+        data = StoreWindows(
+            args.store, rows[part], args.context, args.context, args.objects
+        )
         if len(data):
             step = max(1, len(data) // args.val_windows)
             data.windows = data.windows[::step][: args.val_windows]
@@ -347,11 +374,15 @@ def main() -> None:
             group["lr"] = base * factor
         frames = jitter(batch["frames"].to(device, non_blocking=True))
         targets = {
-            k: v.to(device) for k, v in batch.items() if k not in ("frames", "ink")
+            k: v.to(device)
+            for k, v in batch.items()
+            if k not in ("frames", "ink", "objects")
         }
         with torch.autocast(device.type, torch.bfloat16, enabled=device.type == "cuda"):
             out = model(frames)
-        loss, parts = state_loss(out, targets, batch["ink"].to(device))
+        loss, parts = state_loss(
+            out, targets, batch["ink"].to(device), batch["objects"].to(device)
+        )
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)

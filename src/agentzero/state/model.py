@@ -21,8 +21,10 @@ spatial part).
 ``eggs``, ``alive``, ``wave``, ``egg_in_hand``, ``near_basket``,
 ``own_down``) and the predictive heads (``pickup_2s``, ``delivery_5s``,
 ``death_3s``), one logit each but ``alive`` (5 classes) and ``wave`` (6:
-0 unused and 1 to 5); from each patch token: the dense head ``ink``, two
-logits (team ink, enemy ink) whose sigmoids are the patch's shares.
+0 unused and 1 to 5); from each patch token: the dense heads ``ink``, two
+logits (team ink, enemy ink) whose sigmoids are the patch's shares, and
+``objects``, one logit for the share of the patch under SAM 2's masks
+(:mod:`agentzero.state.objectness`, on the frames that have a map).
 :mod:`agentzero.state.targets` defines the targets; the loss
 (:func:`state_loss`) is binary cross-entropy on the binary heads and the
 ink shares, cross-entropy on ``alive`` and ``wave``, smooth L1 on
@@ -84,6 +86,7 @@ CLASS_HEADS = {"alive": 5, "wave": 6}
 
 LOSS_WEIGHTS = {
     "ink": 1.0,
+    "objects": 0.5,
     "timer": 1.0,
     "eggs": 1.0,
     "alive": 0.5,
@@ -205,6 +208,7 @@ class StateEncoder(nn.Module):
         self.temporal = Temporal(self.config)
         width = self.config.width
         self.ink_head = nn.Linear(width, 2)
+        self.objects_head = nn.Linear(width, 1)
         heads: dict[str, nn.Module] = {}
         for name in self.config.binary_heads:
             heads[name] = nn.Linear(width, 1)
@@ -245,7 +249,12 @@ class StateEncoder(nn.Module):
         tokens, patches = self.encode_frames(frames)
         out = self.temporal(tokens)
         state = out[:, :, 0]
-        result = {"ink": self.ink_head(patches), "state": state, "cells": out[:, :, 1:]}
+        result = {
+            "ink": self.ink_head(patches),
+            "objects": self.objects_head(patches).squeeze(-1),
+            "state": state,
+            "cells": out[:, :, 1:],
+        }
         for name, head in self.heads.items():
             logits = head(state)
             result[name] = logits.squeeze(-1) if logits.shape[-1] == 1 else logits
@@ -264,6 +273,7 @@ def state_loss(
     output: dict[str, torch.Tensor],
     targets: dict[str, torch.Tensor],
     ink: torch.Tensor | None,
+    objects: torch.Tensor | None = None,
     weights: dict[str, float] = LOSS_WEIGHTS,
 ) -> tuple[torch.Tensor, dict[str, float]]:
     """The weighted loss (see the module) and each part's value.
@@ -272,12 +282,20 @@ def state_loss(
         output: :meth:`StateEncoder.forward`'s.
         targets: float ``[B, T]`` per head, NaN where unknown.
         ink: uint8 ``[B, T, rows, cols, 2]`` ink shares, or None.
+        objects: float ``[B, T, rows, cols]`` objectness shares, NaN on
+            frames without a map, or None.
     """
     parts: dict[str, torch.Tensor] = {}
     if ink is not None and "ink" in output:
         shares = ink.float() / 255
         logits = output["ink"].float()
         parts["ink"] = F.binary_cross_entropy_with_logits(logits, shares)
+    if objects is not None and "objects" in output:
+        known = ~torch.isnan(objects)
+        each = F.binary_cross_entropy_with_logits(
+            output["objects"].float(), torch.nan_to_num(objects), reduction="none"
+        )
+        parts["objects"] = masked_mean(each, known.float())
     for name, target in targets.items():
         if name not in output:
             continue

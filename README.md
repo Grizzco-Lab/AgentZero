@@ -851,6 +851,7 @@ uv run python -m agentzero.state.probe --targets --out runs/state/probe --splits
 uv run python -m agentzero.state.probe --features runs/state/v1/best.pt --name v1 --control --out runs/state/probe
 uv run python -m agentzero.state.probe --score --out runs/state/probe       # the gate
 uv run python -m agentzero.state.live --checkpoint runs/state/v1/best.pt    # ms a frame live
+uv run python -m agentzero.state.objectness                                 # SAM 2 objectness maps (runs/state-objects), for --objects
 ```
 
 Every video is read once, sequentially (the corpus lives on a Dropbox
