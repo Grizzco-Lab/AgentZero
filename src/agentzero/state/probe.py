@@ -63,7 +63,7 @@ from agentzero.state.model import (
     StateEncoder,
     load_checkpoint,
 )
-from agentzero.state.store import EVERY, STORE, session_entry
+from agentzero.state.store import EVERY, STORE, read_index, session_entry
 from agentzero.state.weapons import OUT as WEAPONS_STORE
 from agentzero.state.weapons import frame_weapons
 
@@ -173,6 +173,87 @@ def write_targets(out: Path, splits_path: Path) -> dict:
     return record
 
 
+AZU_FIT_JOBS = 12
+"""Azu's jobs from the training videos the probes are fitted on."""
+
+AZU_TEST_JOBS = 30
+"""Azu's jobs of the held-out videos they are scored on (at most)."""
+
+
+def entry_of(name: str) -> str:
+    """The store entry of a probe job: ``<session>/<file>.mkv`` for the
+    player's sessions, ``<video id>/job-NN`` for Azu's jobs."""
+    first, second = name.split("/")
+    return session_entry(first, second) if second.endswith(".mkv") else name
+
+
+def label_targets(path: Path) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+    """The examples and targets of one of Azu's jobs from the IDM's labels
+    (``<video id>/job-NN.pred.jsonl``: buttons and ``camera_turn`` per
+    frame of the 30 fps grid, the store's frame ``k`` its frame ``3 k``),
+    as :func:`job_targets` makes them from the player's input."""
+    rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    frames = len(rows)
+    valid = np.array([r.get("valid", True) for r in rows], bool)
+    pressed = {
+        b: np.array([b in r["buttons"] for r in rows], bool) for b in ("zr", "a", "zl")
+    }
+    turn_x = np.array(
+        [(r.get("camera_turn") or [0.0, 0.0])[0] for r in rows], np.float64
+    )
+    t = np.arange(FIRST_T, frames - AHEAD - 5, EVERY_T)
+    t = t[valid[t]]
+    tcum = np.concatenate([[0], np.cumsum(turn_x)])
+    turn_next = tcum[t + AHEAD + 1] - tcum[t + 1]
+    return t, {
+        "shot_start": starts(pressed["zr"], t),
+        "throw_start": starts(pressed["a"], t),
+        "swim_start": starts(pressed["zl"], t),
+        "shot_stop": stops(pressed["zr"], t),
+        "turn_next_left": (turn_next < 0).astype(float),
+        "turn_next": turn_next.astype(float),
+    }
+
+
+def write_targets_azu(
+    out: Path, store: Path, hold_out: int = 13, seed: int = 0
+) -> dict:
+    """Step 1 for Azu's jobs (``<out>/targets.npz``, the same layout): the
+    jobs of the store whose IDM labels exist, fitted on
+    :data:`AZU_FIT_JOBS` of the training videos' and scored on up to
+    :data:`AZU_TEST_JOBS` of the held-out videos' (every ``hold_out``-th
+    video, as training holds them out: ``val_azu``)."""
+    from agentzero.state.targets import LABELS
+
+    index = read_index(store)
+    jobs = [r["name"] for r in index if r["kind"] == "job"]
+    jobs = [n for n in jobs if (LABELS / f"{n}.pred.jsonl").is_file()]
+    videos = sorted({n.split("/")[0] for n in jobs})
+    held = set(videos[hold_out - 1 :: hold_out])
+    rng = np.random.default_rng(seed)
+    train = [n for n in jobs if n.split("/")[0] not in held]
+    test = [n for n in jobs if n.split("/")[0] in held]
+    fit = sorted(
+        rng.choice(train, min(AZU_FIT_JOBS, len(train)), replace=False).tolist()
+    )
+    test = sorted(
+        rng.choice(test, min(AZU_TEST_JOBS, len(test)), replace=False).tolist()
+    )
+    arrays: dict[str, np.ndarray] = {}
+    record = {"fit": [], "test": []}
+    for part, names in (("fit", fit), ("test", test)):
+        for group, name in enumerate(names):
+            t, targets = label_targets(LABELS / f"{name}.pred.jsonl")
+            key = name.replace("/", "__")
+            arrays[f"{key}__t"] = t
+            for target, value in targets.items():
+                arrays[f"{key}__{target}"] = value.astype(np.float32)
+            record[part].append({"name": name, "examples": len(t), "group": group})
+    out.mkdir(parents=True, exist_ok=True)
+    np.savez(out / "targets.npz", **arrays, meta=np.array(json.dumps(record)))
+    return record
+
+
 def read_targets(out: Path) -> tuple[dict, dict[str, np.ndarray]]:
     data = np.load(out / "targets.npz")
     return json.loads(str(data["meta"])), {
@@ -258,8 +339,7 @@ def write_features(
     features: dict[str, np.ndarray] = {}
     jobs = record["fit"] + record["test"]
     for i, job in enumerate(jobs):
-        session, segment = job["name"].split("/")
-        entry = store / session_entry(session, segment)
+        entry = store / entry_of(job["name"])
         key = job["name"].replace("/", "__")
         t = arrays[f"{key}__t"]
         audio = None
@@ -269,9 +349,7 @@ def write_features(
         weapon = None
         if model.config.weapon_input and WEAPONS_STORE.is_file():
             meta = json.loads((entry / "meta.json").read_text())
-            read = json.loads(WEAPONS_STORE.read_text()).get(
-                session_entry(session, segment), {}
-            )
+            read = json.loads(WEAPONS_STORE.read_text()).get(entry_of(job["name"]), {})
             weapon = frame_weapons(
                 read, meta.get("waves", []), np.load(entry / "signals.npz")["t_s"]
             )
@@ -351,10 +429,10 @@ def weapon_classes(
     weapons = json.loads(path.read_text())
     out = []
     for key in keys:
-        session, segment = key.split("__")
-        name = session_entry(session, segment)
+        name = entry_of(key.replace("__", "/"))
         meta = json.loads((store / name / "meta.json").read_text())
-        t = arrays[f"{key}__t"] / 30
+        t_s = np.load(store / name / "signals.npz")["t_s"]
+        t = t_s[np.minimum(arrays[f"{key}__t"] // EVERY, len(t_s) - 1)]
         cls = np.full(len(t), "-", dtype=object)
         for wave in meta.get("waves", []):
             info = weapons.get(name, {}).get(str(wave["wave"])) or {}
@@ -501,6 +579,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="The state encoder's gate probes.")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--targets", action="store_true")
+    parser.add_argument(
+        "--azu",
+        action="store_true",
+        help="with --targets: Azu's jobs (the IDM's labels) instead of your sessions",
+    )
     parser.add_argument("--splits", type=Path, default=Path("splits.json"))
     parser.add_argument(
         "--features", type=Path, help="a checkpoint whose features to write"
@@ -528,7 +611,10 @@ def main() -> None:
     device = torch.device(
         "cuda" if torch.cuda.is_available() and not args.cpu else "cpu"
     )
-    if args.targets:
+    if args.targets and args.azu:
+        record = write_targets_azu(args.out, args.store)
+        print(json.dumps({part: len(jobs) for part, jobs in record.items()}))
+    elif args.targets:
         record = write_targets(args.out, args.splits)
         print(json.dumps(record, indent=1))
     if args.features:
