@@ -52,8 +52,9 @@ MAX_AREA = 0.12
 """A mask's area as a share of the frame: smaller is noise, larger is
 the ground or a wall."""
 
-BATCH = 4
-"""Frames through the image encoder at once."""
+BATCH = 1
+"""Frames through the image encoder at once (1.7 GiB of GPU memory at 1; 4
+held 8 GiB)."""
 
 
 def grid_points(
