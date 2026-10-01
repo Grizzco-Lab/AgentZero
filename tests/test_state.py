@@ -299,3 +299,126 @@ def test_ink_level_from_file_and_weighted_loss(tmp_path):
     parts = state_loss(out, tg, None)[1]
     # smooth L1 (beta 0.1) of 1.0, 0.5 and 0.2 is 0.95, 0.45 and 0.15, weighted 0.3, 1, 0.3
     assert parts["ink_level"] == pytest.approx((0.3 * 0.95 + 0.45 + 0.3 * 0.15) / 1.6)
+
+
+def test_audio_log_mel_and_frame_windows():
+    from agentzero.state import audio
+
+    t = np.arange(audio.RATE * 2) / audio.RATE
+    wave = np.zeros((2, len(t)), np.float32)
+    burst = (t >= 1.0) & (t < 1.1)
+    wave[0, burst] = 0.5 * np.sin(2 * np.pi * 1000 * t[burst])  # left only
+    mel = audio.log_mel(wave)
+    assert mel.shape[1:] == (2, audio.BANDS) and abs(len(mel) - 201) <= 1
+    loud = mel[:, 0].max(1)
+    assert loud[105] > -30 and loud[50] == audio.FLOOR_DB
+    assert mel[105, 1].max() == audio.FLOOR_DB  # nothing on the right
+    windows = audio.frame_windows(mel, 0.0, np.array([1.05, 0.5, -1.0]))
+    assert windows.shape == (3, audio.FRAME_HOPS, 2, audio.BANDS)
+    assert windows[0, -1, 0].max() > -30  # the window ending at 1.05 s hears it
+    assert windows[1].max() == audio.FLOOR_DB and windows[2].max() == audio.FLOOR_DB
+
+
+def test_model_with_audio_and_classes_is_causal():
+    from agentzero.state.model import AUDIO_SHAPE
+
+    config = StateConfig(layers=1, heads=2, context=4, audio=True, classes=3)
+    model = StateEncoder(config, pretrained=False).eval()
+    frames = torch.randint(0, 255, (1, 3, 3, 252, 448), dtype=torch.uint8)
+    audio = torch.rand(1, 3, *AUDIO_SHAPE) * 60 - 60
+    ok = torch.tensor([[True, True, False]])
+    with torch.no_grad():
+        out = model(frames, audio, ok)
+        other = audio.clone()
+        other[:, -1] += 30
+        ok2 = torch.tensor([[True, True, True]])
+        a = model(frames, audio, ok2)["state"]
+        b = model(frames, other, ok2)["state"]
+        silent = model(frames)["state"]
+    assert out["class_map"].shape == (1, 3, 18, 32, 4)
+    assert out["present"].shape == (1, 3, 3) and out["nearest"].shape == (1, 3, 3, 3)
+    assert out["cells"].shape == (1, 3, 16, 384)
+    assert torch.allclose(a[:, :2], b[:, :2], atol=1e-4)
+    assert not torch.allclose(a[:, 2], b[:, 2], atol=1e-4)
+    assert torch.isfinite(silent).all()
+    class_map = torch.full((1, 3, 18, 32), 255, dtype=torch.uint8)
+    class_map[0, 0, 5, 5] = 2
+    class_map[0, 0, 6, 6] = 0
+    present = torch.full((1, 3, 3), float("nan"))
+    present[0, 0] = torch.tensor([0.0, 1.0, 0.0])
+    nearest = torch.full((1, 3, 3, 3), float("nan"))
+    nearest[0, 0, 1] = torch.tensor([0.1, -0.2, 0.05])
+    tg = {"class_map": class_map, "present": present, "nearest": nearest}
+    loss, parts = state_loss(out, tg, None)
+    assert torch.isfinite(loss)
+    assert parts["class_map"] > 0 and parts["present"] > 0 and parts["nearest"] > 0
+
+
+def test_crew_drops_need_confirmation():
+    alive = np.full(40, 4.0)
+    alive[5] = 3  # a flicker
+    alive[20:] = 3  # a player goes down
+    alive[[8, 9, 25]] = np.nan
+    drops = targets.crew_drops(alive)
+    assert drops.tolist().count(True) == 1 and drops[20]
+
+
+def test_class_targets_of_a_mask():
+    from agentzero.state import classes, discover
+
+    box = np.array([[28.0, 14.0, 56.0, 42.0], [200.0, 100.0, 248.0, 152.0]])
+    full = np.packbits(np.ones(discover.THUMB * discover.THUMB, bool))
+    thumb = np.stack([full, full])
+    area = np.array([0.007, 0.02])
+    hud = np.zeros((18, 32), bool)
+    class_map, present, nearest = classes.frame_targets(
+        box, thumb, area, np.array([1, -1]), 2, hud
+    )
+    assert class_map[1:3, 2:4].tolist() == [[2, 2], [2, 2]]  # group 1 -> class 2
+    assert class_map.sum() == 8 and present.tolist() == [0.0, 1.0]
+    assert np.isnan(nearest[0]).all()
+    assert nearest[1, 0] == pytest.approx((42 - 224) / 224)
+    assert nearest[1, 1] == pytest.approx((28 - 126) / 126)
+    table, groups = classes.groups_of(
+        4,
+        {
+            "clusters": {
+                "0": {"name": "Steelhead"},
+                "2": {"name": "Steelhead"},
+                "3": {"name": "junk"},
+            }
+        },
+    )
+    assert table.tolist() == [0, -1, 0, -1] and groups[0]["name"] == "Steelhead"
+    assert classes.groups_of(2, None)[0].tolist() == [0, 1]
+
+
+def test_sound_onsets_find_clicks():
+    from agentzero.state import sounds
+
+    mel = np.full((600, 2, 64), -60.0, np.float32)
+    for j in (100, 300, 450):
+        mel[j : j + 5, :, 10:40] = 0.0  # a click across 30 bands
+    index, _ = sounds.onsets(sounds.mid_db(mel))
+    assert index.tolist() == [100, 300, 450]
+    shape, balance = sounds.shapes(mel, index)
+    assert shape.shape == (3, (sounds.BEFORE + sounds.AFTER) // sounds.POOL, 64)
+    assert shape[0, 0, 20] == pytest.approx(24, abs=0.1)  # 2 of its 5 columns
+    assert shape[0, 0, 50] == 0
+    assert balance == pytest.approx(0.5, abs=0.01)
+
+
+def test_keep_masks_drops_edges_hud_and_duplicates():
+    from agentzero.state import discover
+
+    h, w = 252, 448
+    logits = torch.full((4, h, w), -5.0)
+    logits[0, 100:130, 200:240] = 5  # an object
+    logits[1, 101:130, 200:240] = 5  # the same again
+    logits[2, 0:40, 300:340] = 5  # touches the top edge
+    logits[3, 20:40, 30:60] = 5  # under the HUD's corner
+    scores = torch.tensor([0.95, 0.9, 0.95, 0.95])
+    hud = torch.from_numpy(discover.hud_cells())
+    masks, kept_scores, _ = discover.keep_masks(logits, scores, hud)
+    assert len(masks) == 1 and kept_scores.tolist() == pytest.approx([0.95])
+    assert discover.boxes_of(masks).tolist() == [[200.0, 100.0, 240.0, 130.0]]

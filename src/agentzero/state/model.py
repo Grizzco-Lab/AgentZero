@@ -31,6 +31,20 @@ ink shares, cross-entropy on ``alive`` and ``wave``, smooth L1 on
 ``timer``, ``eggs`` and ``ink_level``, each over the frames whose target
 is known (``ink_level`` weighted per frame by how it was read, its
 ``_weight`` companion in the targets), weighted by :data:`LOSS_WEIGHTS`.
+
+**Sound** (``StateConfig.audio``). Each frame's 0.1 s of the game's sound
+(:mod:`agentzero.state.audio`: 10 columns of a log-mel spectrogram, both
+channels, :data:`AUDIO_SHAPE`) becomes one more token of the frame
+(:class:`AudioEncoder`), the last slot; a frame without sound (Azu's
+streams, the early sessions, a window whose sound training drops) gets
+a learned "no sound" token instead.
+
+**Classes** (``StateConfig.classes``: ``G`` groups of things on screen,
+:mod:`agentzero.state.classes`). From each patch token ``class_map``,
+``G + 1`` logits (none and the groups; cross-entropy where the pass
+looked, :data:`NONE_WEIGHT` on none); from the state ``present`` (``G``
+logits) and ``nearest`` (``G x 3``: the offset of the group's thing
+nearest the crosshair and its size, smooth L1 where it is present).
 """
 
 import math
@@ -81,6 +95,7 @@ BINARY_HEADS = (
     "pickup_2s",
     "delivery_5s",
     "death_3s",
+    "crew_down_3s",
 )
 REGRESSION_HEADS = ("timer", "eggs", "ink_level")
 CLASS_HEADS = {"alive": 5, "wave": 6}
@@ -99,7 +114,23 @@ LOSS_WEIGHTS = {
     "pickup_2s": 1.0,
     "delivery_5s": 1.0,
     "death_3s": 1.0,
+    "crew_down_3s": 1.0,
+    "class_map": 1.0,
+    "present": 1.0,
+    "nearest": 1.0,
 }
+
+AUDIO_SHAPE = (10, 2, 64)
+"""A frame's sound: columns, channels and mel bands
+(:func:`agentzero.state.audio.frame_windows`)."""
+
+AUDIO_OFFSET = 40.0
+AUDIO_SCALE = 20.0
+"""Decibels to the audio encoder's input: ``(db + offset) / scale``."""
+
+NONE_WEIGHT = 0.3
+"""Weight of the "none" class in ``class_map``'s loss (most patches hold
+nothing)."""
 
 
 @dataclass
@@ -116,6 +147,8 @@ class StateConfig:
     binary_heads: tuple[str, ...] = BINARY_HEADS
     regression_heads: tuple[str, ...] = REGRESSION_HEADS
     class_heads: dict = field(default_factory=lambda: dict(CLASS_HEADS))
+    audio: bool = False
+    classes: int = 0
 
 
 class FrameEncoder(nn.Module):
@@ -153,6 +186,24 @@ class FrameEncoder(nn.Module):
         return hidden[:, 0], hidden[:, 1:].reshape(n, rows, cols, width)
 
 
+class AudioEncoder(nn.Module):
+    """A frame's sound to one token: the spectrogram's columns flattened
+    through a two-layer MLP."""
+
+    def __init__(self, width: int):
+        super().__init__()
+        size = AUDIO_SHAPE[0] * AUDIO_SHAPE[1] * AUDIO_SHAPE[2]
+        self.mlp = nn.Sequential(
+            nn.Linear(size, width), nn.GELU(), nn.Linear(width, width)
+        )
+        self.norm = nn.LayerNorm(width)
+
+    def forward(self, audio: torch.Tensor) -> torch.Tensor:
+        """float ``[..., *AUDIO_SHAPE]`` decibels -> ``[..., width]``."""
+        x = (audio.float() + AUDIO_OFFSET) / AUDIO_SCALE
+        return self.norm(self.mlp(x.flatten(-3)))
+
+
 class Temporal(nn.Module):
     """The causal transformer over a window's frame tokens."""
 
@@ -160,7 +211,7 @@ class Temporal(nn.Module):
         super().__init__()
         self.config = config
         cells = config.cell_grid[0] * config.cell_grid[1]
-        self.per_frame = 1 + cells
+        self.per_frame = 1 + cells + int(config.audio)
         self.time = nn.Parameter(torch.zeros(config.context, 1, config.width))
         self.slot = nn.Parameter(torch.zeros(1, self.per_frame, config.width))
         nn.init.normal_(self.time, std=0.02)
@@ -211,6 +262,15 @@ class StateEncoder(nn.Module):
         width = self.config.width
         self.ink_head = nn.Linear(width, 2)
         self.objects_head = nn.Linear(width, 1)
+        if self.config.audio:
+            self.audio = AudioEncoder(width)
+            self.no_audio = nn.Parameter(torch.zeros(width))
+            nn.init.normal_(self.no_audio, std=0.02)
+        if self.config.classes:
+            classes = self.config.classes
+            self.class_head = nn.Linear(width, classes + 1)
+            self.present_head = nn.Linear(width, classes)
+            self.nearest_head = nn.Linear(width, classes * 3)
         heads: dict[str, nn.Module] = {}
         for name in self.config.binary_heads:
             heads[name] = nn.Linear(width, 1)
@@ -220,9 +280,29 @@ class StateEncoder(nn.Module):
             heads[name] = nn.Linear(width, classes)
         self.heads = nn.ModuleDict(heads)
 
-    def encode_frames(self, frames: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """uint8 ``[B, T, 3, H, W]`` -> the frame tokens ``[B, T,
-        TOKENS_PER_FRAME, WIDTH]`` (the state vector, then the cells) and the
+    def audio_token(
+        self, audio: torch.Tensor | None, audio_ok: torch.Tensor | None, b: int, t: int
+    ) -> torch.Tensor:
+        """``[B, T, 1, WIDTH]``: each frame's sound token, the "no sound"
+        token where ``audio_ok`` (bool ``[B, T]``) is False or there is no
+        ``audio`` (float ``[B, T, *AUDIO_SHAPE]``)."""
+        none = self.no_audio.expand(b, t, -1)
+        if audio is None:
+            return none[:, :, None]
+        token = self.audio(audio)
+        if audio_ok is not None:
+            token = torch.where(audio_ok[..., None], token, none.to(token.dtype))
+        return token[:, :, None]
+
+    def encode_frames(
+        self,
+        frames: torch.Tensor,
+        audio: torch.Tensor | None = None,
+        audio_ok: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """uint8 ``[B, T, 3, H, W]`` (and the frames' sound, see
+        :meth:`audio_token`) -> the frame tokens ``[B, T, per_frame,
+        WIDTH]`` (the state vector, the cells, then the sound) and the
         patch tokens ``[B, T, rows, cols, WIDTH]``."""
         b, t = frames.shape[:2]
         cls, patches = self.frames(frames.flatten(0, 1))
@@ -233,33 +313,56 @@ class StateEncoder(nn.Module):
             .transpose(1, 2)
         )
         tokens = torch.cat([cls[:, None], cells], 1)
-        return tokens.reshape(b, t, -1, tokens.shape[-1]), patches.reshape(
-            b, t, *patches.shape[1:]
-        )
+        tokens = tokens.reshape(b, t, -1, tokens.shape[-1])
+        if self.config.audio:
+            sound = self.audio_token(audio, audio_ok, b, t)
+            tokens = torch.cat([tokens, sound.to(tokens.dtype)], 2)
+        return tokens, patches.reshape(b, t, *patches.shape[1:])
 
-    def states(self, frames: torch.Tensor) -> torch.Tensor:
+    def states(
+        self,
+        frames: torch.Tensor,
+        audio: torch.Tensor | None = None,
+        audio_ok: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         """uint8 ``[B, T, 3, H, W]`` -> the temporal outputs ``[B, T,
-        TOKENS_PER_FRAME, WIDTH]``: the state at each frame (slot 0) and its
-        cells."""
-        tokens, _ = self.encode_frames(frames)
+        per_frame, WIDTH]``: the state at each frame (slot 0), its cells
+        (and its sound)."""
+        tokens, _ = self.encode_frames(frames, audio, audio_ok)
         return self.temporal(tokens)
 
-    def forward(self, frames: torch.Tensor) -> dict[str, torch.Tensor]:
-        """uint8 ``[B, T, 3, H, W]`` -> ``ink`` ``[B, T, rows, cols, 2]``
-        logits, each head's logits ``[B, T, ...]`` and ``state`` ``[B, T,
+    def cells_of(self, out: torch.Tensor) -> torch.Tensor:
+        """The cells' slots of temporal outputs ``[..., per_frame, WIDTH]``."""
+        cells = self.config.cell_grid[0] * self.config.cell_grid[1]
+        return out[..., 1 : 1 + cells, :]
+
+    def forward(
+        self,
+        frames: torch.Tensor,
+        audio: torch.Tensor | None = None,
+        audio_ok: torch.Tensor | None = None,
+    ) -> dict[str, torch.Tensor]:
+        """uint8 ``[B, T, 3, H, W]`` (and the frames' sound, see
+        :meth:`audio_token`) -> ``ink`` ``[B, T, rows, cols, 2]`` logits,
+        each head's logits ``[B, T, ...]`` and ``state`` ``[B, T,
         WIDTH]``."""
-        tokens, patches = self.encode_frames(frames)
+        tokens, patches = self.encode_frames(frames, audio, audio_ok)
         out = self.temporal(tokens)
         state = out[:, :, 0]
         result = {
             "ink": self.ink_head(patches),
             "objects": self.objects_head(patches).squeeze(-1),
             "state": state,
-            "cells": out[:, :, 1:],
+            "cells": self.cells_of(out),
         }
         for name, head in self.heads.items():
             logits = head(state)
             result[name] = logits.squeeze(-1) if logits.shape[-1] == 1 else logits
+        if self.config.classes:
+            g = self.config.classes
+            result["class_map"] = self.class_head(patches)
+            result["present"] = self.present_head(state)
+            result["nearest"] = self.nearest_head(state).unflatten(-1, (g, 3))
         return result
 
 
@@ -270,6 +373,51 @@ def masked_mean(values: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
     if count <= 0:
         return values.sum() * 0
     return (values * mask).sum() / count
+
+
+CLASS_KEYS = ("class_map", "present", "nearest")
+"""The class targets (:mod:`agentzero.state.classes`), which
+:func:`state_loss` scores apart from the per-frame heads."""
+
+
+def class_loss(
+    output: dict[str, torch.Tensor], targets: dict[str, torch.Tensor]
+) -> dict[str, torch.Tensor]:
+    """The class heads' parts of the loss (see the module): ``class_map``
+    uint8 ``[B, T, rows, cols]`` (255 unknown), ``present`` ``[B, T, G]``
+    and ``nearest`` ``[B, T, G, 3]`` (NaN unknown)."""
+    parts: dict[str, torch.Tensor] = {}
+    if "class_map" in targets and "class_map" in output:
+        logits = output["class_map"].float()
+        g1 = logits.shape[-1]
+        weight = torch.ones(g1, device=logits.device)
+        weight[0] = NONE_WEIGHT
+        target = targets["class_map"].long()
+        known = target != 255
+        if known.any():
+            parts["class_map"] = F.cross_entropy(
+                logits[known], target[known], weight=weight
+            )
+        else:
+            parts["class_map"] = logits.sum() * 0
+    if "present" in targets and "present" in output:
+        target = targets["present"]
+        known = ~torch.isnan(target)
+        each = F.binary_cross_entropy_with_logits(
+            output["present"].float(), torch.nan_to_num(target), reduction="none"
+        )
+        parts["present"] = masked_mean(each, known.float())
+    if "nearest" in targets and "nearest" in output:
+        target = targets["nearest"]
+        known = ~torch.isnan(target)
+        each = F.smooth_l1_loss(
+            output["nearest"].float(),
+            torch.nan_to_num(target),
+            reduction="none",
+            beta=0.1,
+        )
+        parts["nearest"] = masked_mean(each, known.float())
+    return parts
 
 
 def state_loss(
@@ -299,8 +447,9 @@ def state_loss(
             output["objects"].float(), torch.nan_to_num(objects), reduction="none"
         )
         parts["objects"] = masked_mean(each, known.float())
+    parts.update(class_loss(output, targets))
     for name, target in targets.items():
-        if name not in output or name.endswith("_weight"):
+        if name not in output or name.endswith("_weight") or name in CLASS_KEYS:
             continue
         known = ~torch.isnan(target)
         logits = output[name].float()

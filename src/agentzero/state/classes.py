@@ -1,0 +1,245 @@
+"""Class-aware object targets for the state encoder.
+
+The store-wide pass (:func:`agentzero.state.discover.write_pass`) leaves
+every mask SAM 2 found on its frames (1 Hz in the player's sessions,
+0.5 Hz in the corpus) with its cluster. The clusters become groups by
+the names the player gave them on the naming sheet (``names.json``: the
+same name merges clusters, "junk" drops one, an unnamed cluster is
+dropped once any cluster has a name; without names every cluster is a
+group of its own). Masks less like their cluster's centre than
+:data:`MIN_SIMILARITY` are left out. Per pass frame (:func:`frame_targets`):
+
+- ``class_map`` uint8 ``[rows, cols]``: per 14 x 14 patch, 1 + the group
+  whose masks cover most of it when they cover at least
+  :data:`MIN_COVER`, 0 for none, :data:`IGNORE` under the HUD's corners;
+- ``present`` ``[G]``: whether a mask of each group is on screen;
+- ``nearest`` ``[G, 3]``: the one nearest the crosshair (the screen's
+  centre): its offset to the right and down in half screens (-1 to 1)
+  and the square root of its area share; NaN without one.
+
+``classes.npz`` beside each entry's ``masks.npz`` (``frames``, the pass
+frames, and the three arrays over them) and ``groups.json`` in the
+masks' folder (the groups' names and clusters). :func:`load_classes`
+spreads them over an entry's store frames for training.
+
+Usage::
+
+    uv run python -m agentzero.state.classes [--names runs/state/discover/names.json]
+"""
+
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+
+from agentzero.state.discover import MASKS, OUT, THUMB, hud_cells
+from agentzero.state.signals import FRAME, PATCH
+
+MIN_COVER = 0.3
+"""Share of a patch a group's masks must cover to name it."""
+
+MIN_SIMILARITY = 0.35
+"""Least similarity of a mask to its cluster's centre (in the PCA space,
+cosine) for it to count."""
+
+IGNORE = 255
+
+ROWS, COLS = FRAME[0] // PATCH, FRAME[1] // PATCH
+
+
+def groups_of(k: int, names: dict | None) -> tuple[np.ndarray, list[dict]]:
+    """Each cluster's group (-1: dropped) and the groups, ``{name,
+    clusters}`` each, from ``names.json``'s content (None: every cluster
+    its own group)."""
+    table = np.full(k, -1, np.int16)
+    if not names or not names.get("clusters"):
+        groups = [{"name": f"cluster {c}", "clusters": [c]} for c in range(k)]
+        table[:] = np.arange(k)
+        return table, groups
+    by_name: dict[str, list[int]] = {}
+    for c, entry in sorted(names["clusters"].items(), key=lambda kv: int(kv[0])):
+        name = (entry.get("name") or "").strip()
+        if not name or name.lower() == "junk" or entry.get("mixed"):
+            continue
+        by_name.setdefault(name, []).append(int(c))
+    groups = [{"name": n, "clusters": cs} for n, cs in sorted(by_name.items())]
+    for g, group in enumerate(groups):
+        table[group["clusters"]] = g
+    return table, groups
+
+
+def mask_cover(box: np.ndarray, thumb: np.ndarray) -> tuple[slice, slice, np.ndarray]:
+    """The patches a mask's box spans and the share of each the mask
+    covers: ``rows``, ``cols`` and float ``[len(rows), len(cols)]``.
+
+    Args:
+        box: ``x0, y0, x1, y1`` in store pixels.
+        thumb: packed bits of the mask in its box (:data:`THUMB` square).
+    """
+    bits = np.unpackbits(thumb)[: THUMB * THUMB].reshape(THUMB, THUMB)
+    x0, y0, x1, y1 = (int(v) for v in np.round(box))
+    x1, y1 = max(x1, x0 + 1), max(y1, y0 + 1)
+    r0, r1 = y0 // PATCH, min(ROWS, (y1 - 1) // PATCH + 1)
+    c0, c1 = x0 // PATCH, min(COLS, (x1 - 1) // PATCH + 1)
+    canvas = np.zeros(((r1 - r0) * PATCH, (c1 - c0) * PATCH), np.float32)
+    ys = ((np.arange(y1 - y0) + 0.5) / (y1 - y0) * THUMB).astype(int)
+    xs = ((np.arange(x1 - x0) + 0.5) / (x1 - x0) * THUMB).astype(int)
+    region = bits[ys][:, xs]
+    oy, ox = y0 - r0 * PATCH, x0 - c0 * PATCH
+    h = min(region.shape[0], canvas.shape[0] - oy)
+    w = min(region.shape[1], canvas.shape[1] - ox)
+    canvas[oy : oy + h, ox : ox + w] = region[:h, :w]
+    cover = canvas.reshape(r1 - r0, PATCH, c1 - c0, PATCH).mean((1, 3))
+    return slice(r0, r1), slice(c0, c1), cover
+
+
+def frame_targets(
+    box: np.ndarray,
+    thumb: np.ndarray,
+    area: np.ndarray,
+    group: np.ndarray,
+    groups: int,
+    hud: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """``class_map``, ``present`` and ``nearest`` of one frame's masks (see
+    the module); masks of group -1 are left out."""
+    cover = np.zeros((groups, ROWS, COLS), np.float32)
+    present = np.zeros(groups, np.float32)
+    nearest = np.full((groups, 3), np.nan, np.float32)
+    best = np.full(groups, np.inf)
+    height, width = FRAME
+    for i in np.flatnonzero(group >= 0):
+        g = int(group[i])
+        rows, cols, share = mask_cover(box[i], thumb[i])
+        cover[g, rows, cols] = np.minimum(1.0, cover[g, rows, cols] + share)
+        present[g] = 1
+        dx = ((box[i, 0] + box[i, 2]) / 2 - width / 2) / (width / 2)
+        dy = ((box[i, 1] + box[i, 3]) / 2 - height / 2) / (height / 2)
+        distance = dx * dx + dy * dy
+        if distance < best[g]:
+            best[g] = distance
+            nearest[g] = (dx, dy, np.sqrt(float(area[i])))
+    class_map = np.zeros((ROWS, COLS), np.uint8)
+    if groups:
+        top = cover.argmax(0)
+        class_map = np.where(cover.max(0) >= MIN_COVER, top + 1, 0).astype(np.uint8)
+    class_map[hud] = IGNORE
+    return class_map, present, nearest
+
+
+def entry_classes(
+    masks_path: Path, table: np.ndarray, groups: int, min_similarity: float
+) -> dict[str, np.ndarray]:
+    """An entry's targets on its pass frames (see the module)."""
+    data = np.load(masks_path)
+    frames = data["frames"]
+    hud = hud_cells()
+    class_map = np.zeros((len(frames), ROWS, COLS), np.uint8)
+    present = np.zeros((len(frames), groups), np.float32)
+    nearest = np.full((len(frames), groups, 3), np.nan, np.float32)
+    if len(data["frame"]):
+        group = table[data["cluster"].astype(int)]
+        group = np.where(
+            data["similarity"].astype(np.float32) >= min_similarity, group, -1
+        )
+        order = np.searchsorted(frames, data["frame"])
+        bounds = np.searchsorted(order, np.arange(len(frames) + 1))
+        for f in range(len(frames)):
+            sl = slice(bounds[f], bounds[f + 1])
+            class_map[f], present[f], nearest[f] = frame_targets(
+                data["box"][sl],
+                data["thumb"][sl],
+                data["area"][sl],
+                group[sl],
+                groups,
+                hud,
+            )
+    else:
+        class_map[:, hud] = IGNORE
+    return {
+        "frames": frames,
+        "class_map": class_map,
+        "present": present,
+        "nearest": nearest.astype(np.float16),
+    }
+
+
+def write_classes(
+    masks_dir: Path, clusters_path: Path, names_path: Path | None, min_similarity: float
+) -> list[dict]:
+    """``classes.npz`` of every entry of the pass and ``groups.json``."""
+    k = len(np.load(clusters_path)["centres"])
+    names = (
+        json.loads(names_path.read_text())
+        if names_path is not None and names_path.is_file()
+        else None
+    )
+    table, groups = groups_of(k, names)
+    count = 0
+    for path in sorted(masks_dir.rglob("masks.npz")):
+        out = entry_classes(path, table, len(groups), min_similarity)
+        partial = path.with_name(".classes.part.npz")
+        np.savez(partial, **out)
+        partial.replace(path.with_name("classes.npz"))
+        count += 1
+    (masks_dir / "groups.json").write_text(
+        json.dumps(
+            {
+                "groups": groups,
+                "names": None if names_path is None else str(names_path),
+                "min_similarity": min_similarity,
+                "entries": count,
+            },
+            indent=1,
+        )
+        + "\n"
+    )
+    print(f"done; {count} entries, {len(groups)} groups", flush=True)
+    return groups
+
+
+def read_groups(masks_dir: Path = MASKS) -> list[dict]:
+    """The groups of the last :func:`write_classes` ([] without)."""
+    path = masks_dir / "groups.json"
+    return json.loads(path.read_text())["groups"] if path.is_file() else []
+
+
+def load_classes(
+    folder: Path, frames: int, groups: int
+) -> dict[str, np.ndarray] | None:
+    """An entry's targets over its ``frames`` store frames: ``class_map``
+    uint8 ``[frames, rows, cols]`` (:data:`IGNORE` on frames without a
+    pass), ``present`` ``[frames, G]`` and ``nearest`` ``[frames, G, 3]``
+    (NaN there); None without ``classes.npz`` or with another number of
+    groups."""
+    path = folder / "classes.npz"
+    if not path.is_file():
+        return None
+    data = np.load(path)
+    if data["present"].shape[1] != groups:
+        return None
+    index = data["frames"]
+    keep = index < frames
+    class_map = np.full((frames, ROWS, COLS), IGNORE, np.uint8)
+    present = np.full((frames, groups), np.nan, np.float32)
+    nearest = np.full((frames, groups, 3), np.nan, np.float32)
+    class_map[index[keep]] = data["class_map"][keep]
+    present[index[keep]] = data["present"][keep]
+    nearest[index[keep]] = data["nearest"][keep].astype(np.float32)
+    return {"class_map": class_map, "present": present, "nearest": nearest}
+
+
+def main() -> None:
+    """Command line entry point."""
+    parser = argparse.ArgumentParser(description="Class-aware object targets.")
+    parser.add_argument("--masks", type=Path, default=MASKS)
+    parser.add_argument("--clusters", type=Path, default=OUT / "clusters.npz")
+    parser.add_argument("--names", type=Path, help="the naming sheet's names.json")
+    parser.add_argument("--min-similarity", type=float, default=MIN_SIMILARITY)
+    args = parser.parse_args()
+    write_classes(args.masks, args.clusters, args.names, args.min_similarity)
+
+
+if __name__ == "__main__":
+    main()

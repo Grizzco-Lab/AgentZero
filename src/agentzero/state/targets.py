@@ -28,7 +28,10 @@ within the horizon, in store frames at 10 Hz)
 
 - ``pickup_2s``: ``egg_in_hand`` goes on within 2 s (:data:`PICKUP_H`);
 - ``delivery_5s``: the team's count rises within 5 s (:data:`DELIVERY_H`);
-- ``death_3s``: ``own_down`` goes on within 3 s (:data:`DEATH_H`).
+- ``death_3s``: ``own_down`` goes on within 3 s (:data:`DEATH_H`);
+- ``crew_down_3s``: one of the crew goes down within 3 s (the HUD's
+  players standing fall, :func:`crew_drops`; the recorder among them):
+  danger near the player or the team.
 
 The own icon (:func:`own_icon_of`) comes from the player's throws: the
 controller's A presses for a session, the IDM's labels for a corpus job
@@ -79,7 +82,7 @@ STATE_KEYS = (
     "ink_level",
 )
 WEIGHT_KEYS = ("ink_level_weight",)
-EVENT_KEYS = ("pickup_2s", "delivery_5s", "death_3s")
+EVENT_KEYS = ("pickup_2s", "delivery_5s", "death_3s", "crew_down_3s")
 BINARY_KEYS = ("egg_in_hand", "near_basket", "own_down", *EVENT_KEYS)
 
 A = BUTTON_NAMES.index("a")
@@ -179,6 +182,26 @@ def confirmed_down(state: np.ndarray) -> np.ndarray:
     return (state == 0) & (ahead >= CONFIRM)
 
 
+def crew_drops(alive: np.ndarray) -> np.ndarray:
+    """bool ``[K]``: where the players standing (float, NaN unread) fall
+    below the last count read before, and stay below it in
+    :data:`CONFIRM` of the next :data:`CONFIRM_WINDOW` readings (the HUD
+    flickers)."""
+    known = ~np.isnan(alive)
+    if not known.any():
+        return np.zeros(len(alive), bool)
+    index = np.where(known, np.arange(len(alive)), 0)
+    np.maximum.accumulate(index, out=index)
+    filled = np.where(np.arange(len(alive)) >= np.argmax(known), alive[index], np.nan)
+    before = np.concatenate([[np.nan], filled[:-1]])
+    out = np.zeros(len(alive), bool)
+    for k in np.flatnonzero(known & (alive < before)):
+        ahead = alive[k : k + CONFIRM_WINDOW]
+        ahead = ahead[~np.isnan(ahead)]
+        out[k] = (ahead < before[k]).sum() >= CONFIRM
+    return out
+
+
 def within(event: np.ndarray, horizon: int) -> np.ndarray:
     """float ``[K]``: 1 where an event (bool per frame) falls in the next
     ``horizon`` frames, NaN where the horizon runs past the end."""
@@ -253,10 +276,12 @@ def entry_targets(
         "pickup_2s": within(onsets(egg_in_hand), PICKUP_H),
         "delivery_5s": within(rises, DELIVERY_H),
         "death_3s": within(onsets(own_down), DEATH_H),
+        "crew_down_3s": within(crew_drops(alive), DEATH_H),
     }
     # An event target is unknown where its base signal is
     out["pickup_2s"][np.isnan(egg_in_hand)] = np.nan
     out["death_3s"][np.isnan(own_down)] = np.nan
+    out["crew_down_3s"][np.isnan(alive)] = np.nan
     out["delivery_5s"][delivered < 0] = np.nan
     return {key: value.astype(np.float32) for key, value in out.items()}
 

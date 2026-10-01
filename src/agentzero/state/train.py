@@ -16,6 +16,14 @@ id order, 2 of 26 by default), reported as ``val_azu``. Entries without an
 own icon still train: their ``egg_in_hand``, ``own_down`` and the events
 on them are NaN and simply do not count.
 
+**Sound and classes** (v2). ``--audio`` gives the model each frame's
+sound (:mod:`agentzero.state.audio`, ``audio.npz`` of the entries that
+have it; a window's sound is dropped at a rate of ``--audio-drop`` and its
+level moved by up to :data:`AUDIO_GAIN_DB`, so that the model also works
+without it and at another volume); ``--classes DIR`` the class targets of
+the store-wide pass (:mod:`agentzero.state.classes`, ``classes.npz`` per
+entry and ``groups.json`` in ``DIR``).
+
 **Logging.** ``metrics.jsonl`` in ``--out`` (``train`` rows with
 ``loss_total``, ``lr``, ``s_per_step`` and each part; ``val`` and
 ``val_azu`` rows with the loss, each binary head's AUC, the regression
@@ -49,9 +57,14 @@ from agentzero.data.dataset import exit_with
 from agentzero.idm.split import read_splits
 from agentzero.idm.train import yield_to_desktop
 from agentzero.state import targets as T
+from agentzero.state.audio import FLOOR_DB, load_frames_audio
+from agentzero.state.classes import load_classes, read_groups
 from agentzero.state.model import (
+    AUDIO_SHAPE,
+    CLASS_KEYS,
     CONTEXT,
     REGRESSION_HEADS,
+    StateConfig,
     StateEncoder,
     lr_factor,
     save_checkpoint,
@@ -66,6 +79,12 @@ PATIENCE = 6
 
 JITTER = 0.15
 """Largest brightness and contrast change of a window."""
+
+AUDIO_GAIN_DB = 6.0
+"""Largest level change of a window's sound."""
+
+INPUT_KEYS = ("frames", "ink", "objects", "audio", "audio_ok")
+"""A batch's inputs and dense maps; the rest are the heads' targets."""
 
 
 class StoreWindows(Dataset):
@@ -82,10 +101,16 @@ class StoreWindows(Dataset):
         stride: int,
         objects: Path = OBJECTS,
         ink: Path = INK,
+        audio: bool = False,
+        classes: Path | None = None,
+        groups: int = 0,
     ):
         self.store = store
         self.objects = objects
         self.ink = ink
+        self.audio = audio
+        self.classes = classes
+        self.groups = groups
         self.context = context
         self.entries = []
         self.windows = []
@@ -99,34 +124,67 @@ class StoreWindows(Dataset):
                 (k, s) for s in range(0, row["frames"] - context + 1, stride)
             ]
         self._decoders: dict[int, VideoDecoder] = {}
-        self._data: dict[int, tuple[dict, np.ndarray, np.ndarray | None]] = {}
+        self._data: dict[int, tuple] = {}
 
     def __len__(self) -> int:
         return len(self.windows)
 
-    def data(self, k: int) -> tuple[dict, np.ndarray, np.ndarray | None]:
-        """An entry's targets, ink maps and objectness maps (None without)."""
+    def data(self, k: int) -> tuple:
+        """An entry's targets (with its class targets when asked for), ink
+        maps, objectness maps (None without) and sound (None without)."""
         if k not in self._data:
             entry, own, name = self.entries[k]
             ink = np.load(entry / "ink.npz")["ink"]
+            targets = T.entry_targets(entry, own, self.ink)
+            if self.classes is not None:
+                got = load_classes(self.classes / name, len(ink), self.groups)
+                if got is None:
+                    got = {
+                        "class_map": np.full(
+                            (len(ink), *ink.shape[1:3]), 255, np.uint8
+                        ),
+                        "present": np.full((len(ink), self.groups), np.nan, np.float32),
+                        "nearest": np.full(
+                            (len(ink), self.groups, 3), np.nan, np.float32
+                        ),
+                    }
+                got["present"] = got["present"].astype(np.float16)  # kept small
+                got["nearest"] = got["nearest"].astype(np.float16)
+                targets.update(got)
+            sound = None
+            if self.audio:
+                t_s = np.load(entry / "signals.npz")["t_s"]
+                sound = load_frames_audio(entry, t_s)
+                if sound is not None:
+                    sound = sound.astype(np.float16)
             self._data[k] = (
-                T.entry_targets(entry, own, self.ink),
+                targets,
                 ink,
                 load_objects(self.objects / name, len(ink)),
+                sound,
             )
         return self._data[k]
 
     def __getitem__(self, index: int) -> dict:
         k, start = self.windows[index]
         entry, _, _ = self.entries[k]
-        targets, ink, objects = self.data(k)
+        targets, ink, objects, sound = self.data(k)
         if k not in self._decoders:
             self._decoders[k] = VideoDecoder(
                 str(entry / "frames.mp4"), seek_mode="exact", num_ffmpeg_threads=1
             )
         stop = min(start + self.context, len(ink))
         frames = self._decoders[k].get_frames_in_range(start, stop).data
+        extra = {}
+        if self.audio:
+            if sound is None:
+                extra["audio"] = torch.full((stop - start, *AUDIO_SHAPE), FLOOR_DB)
+                extra["audio_ok"] = torch.zeros(stop - start, dtype=torch.bool)
+            else:
+                extra["audio"] = torch.from_numpy(sound[start:stop].astype(np.float32))
+                extra["audio_ok"] = torch.ones(stop - start, dtype=torch.bool)
         return {
+            **extra,
             "frames": frames,
             "ink": torch.from_numpy(ink[start:stop]),
             "objects": torch.from_numpy(
@@ -135,7 +193,11 @@ class StoreWindows(Dataset):
                 else np.full((stop - start, *ink.shape[1:3]), np.nan, np.float32)
             ),
             **{
-                key: torch.from_numpy(value[start:stop])
+                key: torch.from_numpy(
+                    value[start:stop].astype(np.float32)
+                    if value.dtype == np.float16
+                    else value[start:stop]
+                )
                 for key, value in targets.items()
             },
         }
@@ -201,24 +263,31 @@ def validate(model: StateEncoder, loader: DataLoader, device: torch.device) -> d
     count = 0
     scores: dict[str, list] = {}
     truths: dict[str, list] = {}
+    classes: dict[str, list] = {"present": [], "present_t": [], "near": [], "map": []}
     for batch in loader:
         frames = batch["frames"].to(device, non_blocking=True)
+        audio, audio_ok = sound_of(batch, device)
         with torch.autocast(device.type, torch.bfloat16, enabled=device.type == "cuda"):
-            out = model(frames)
-        targets = {
-            k: v.to(device)
-            for k, v in batch.items()
-            if k not in ("frames", "ink", "objects")
-        }
+            out = model(frames, audio, audio_ok)
+        targets = {k: v.to(device) for k, v in batch.items() if k not in INPUT_KEYS}
         loss, parts = state_loss(
             out, targets, batch["ink"].to(device), batch["objects"].to(device)
         )
+        if "present" in targets and "present" in out:
+            classes["present"].append(torch.sigmoid(out["present"].float()).cpu())
+            classes["present_t"].append(targets["present"].cpu())
+            err = (out["nearest"].float() - targets["nearest"]).abs()
+            classes["near"].append(err[~torch.isnan(err)].cpu())
+            pred = out["class_map"].float().argmax(-1)
+            truth = targets["class_map"].long()
+            on = (truth != 255) & (truth > 0)
+            classes["map"].append((pred[on] == truth[on]).float().cpu())
         totals["loss_total"] = totals.get("loss_total", 0.0) + float(loss) * len(frames)
         for name, value in parts.items():
             totals[name] = totals.get(name, 0.0) + value * len(frames)
         count += len(frames)
         for name, target in targets.items():
-            if name.endswith("_weight"):
+            if name.endswith("_weight") or name in CLASS_KEYS:
                 continue
             weight = targets.get(f"{name}_weight")
             if weight is not None:  # scored where the target was read, not estimated
@@ -249,8 +318,44 @@ def validate(model: StateEncoder, loader: DataLoader, device: torch.device) -> d
             if value is not None:
                 result[f"{name}_auc"] = value
             result[f"{name}_rate"] = float(t.mean())
+    if classes["present"]:
+        p = torch.cat(classes["present"]).flatten(0, -2).numpy()
+        t = torch.cat(classes["present_t"]).flatten(0, -2).numpy()
+        aucs = []
+        for g in range(p.shape[1]):
+            known = ~np.isnan(t[:, g])
+            value = auc(p[known, g], t[known, g])
+            if value is not None and t[known, g].sum() >= 5:
+                aucs.append(value)
+        if aucs:
+            result["present_auc"] = float(np.mean(aucs))
+        near = torch.cat(classes["near"])
+        if len(near):
+            result["nearest_mae"] = float(near.mean())
+        hits = torch.cat(classes["map"])
+        if len(hits):
+            result["class_map_acc"] = float(hits.mean())
     result["windows"] = count
     return result
+
+
+def sound_of(
+    batch: dict, device: torch.device, drop: float = 0.0
+) -> tuple[torch.Tensor | None, torch.Tensor | None]:
+    """A batch's sound and where it is there, on the device; in training
+    (``drop`` > 0) each window's sound dropped at that rate and its level
+    moved by up to :data:`AUDIO_GAIN_DB`."""
+    if "audio" not in batch:
+        return None, None
+    audio = batch["audio"].to(device, non_blocking=True)
+    ok = batch["audio_ok"].to(device, non_blocking=True)
+    if drop > 0:
+        b = audio.shape[0]
+        keep = torch.rand(b, 1, device=device) >= drop
+        ok = ok & keep
+        gain = (torch.rand(b, 1, 1, 1, 1, device=device) * 2 - 1) * AUDIO_GAIN_DB
+        audio = audio + gain
+    return audio, ok
 
 
 def main() -> None:
@@ -288,6 +393,20 @@ def main() -> None:
     )
     parser.add_argument("--no-checkpointing", action="store_true")
     parser.add_argument(
+        "--audio", action="store_true", help="the frames' sound as a token (v2)"
+    )
+    parser.add_argument(
+        "--audio-drop",
+        type=float,
+        default=0.25,
+        help="rate of windows trained without sound",
+    )
+    parser.add_argument(
+        "--classes",
+        type=Path,
+        help="the class targets' folder (groups.json, classes.npz)",
+    )
+    parser.add_argument(
         "--limit-windows",
         type=int,
         default=0,
@@ -306,15 +425,31 @@ def main() -> None:
     args.out.mkdir(parents=True, exist_ok=True)
     index = read_index(args.store)
     rows = split_rows(index, args.splits, args.hold_out)
+    groups = len(read_groups(args.classes)) if args.classes else 0
+    if args.classes and not groups:
+        raise SystemExit(f"no groups in {args.classes}/groups.json")
+    extra = {"audio": args.audio, "classes": args.classes, "groups": groups}
     train = StoreWindows(
-        args.store, rows["train"], args.context, args.stride, args.objects, args.ink
+        args.store,
+        rows["train"],
+        args.context,
+        args.stride,
+        args.objects,
+        args.ink,
+        **extra,
     )
     if args.limit_windows:
         train.windows = train.windows[: args.limit_windows]
     vals = {}
     for part in ("val", "val_azu"):
         data = StoreWindows(
-            args.store, rows[part], args.context, args.context, args.objects, args.ink
+            args.store,
+            rows[part],
+            args.context,
+            args.context,
+            args.objects,
+            args.ink,
+            **extra,
         )
         if len(data):
             step = max(1, len(data) // args.val_windows)
@@ -349,7 +484,8 @@ def main() -> None:
         )
         for part, data in vals.items()
     }
-    model = StateEncoder(checkpointing=not args.no_checkpointing).to(device)
+    config = StateConfig(audio=args.audio, classes=groups)
+    model = StateEncoder(config, checkpointing=not args.no_checkpointing).to(device)
     backbone = [p for n, p in model.named_parameters() if n.startswith("frames.")]
     rest = [p for n, p in model.named_parameters() if not n.startswith("frames.")]
     optimizer = torch.optim.AdamW(
@@ -374,13 +510,10 @@ def main() -> None:
         for group, base in zip(optimizer.param_groups, base_lrs):
             group["lr"] = base * factor
         frames = jitter(batch["frames"].to(device, non_blocking=True))
-        targets = {
-            k: v.to(device)
-            for k, v in batch.items()
-            if k not in ("frames", "ink", "objects")
-        }
+        audio, audio_ok = sound_of(batch, device, args.audio_drop)
+        targets = {k: v.to(device) for k, v in batch.items() if k not in INPUT_KEYS}
         with torch.autocast(device.type, torch.bfloat16, enabled=device.type == "cuda"):
-            out = model(frames)
+            out = model(frames, audio, audio_ok)
         loss, parts = state_loss(
             out, targets, batch["ink"].to(device), batch["objects"].to(device)
         )

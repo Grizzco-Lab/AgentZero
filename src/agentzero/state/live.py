@@ -24,7 +24,7 @@ from pathlib import Path
 
 import torch
 
-from agentzero.state.model import CONTEXT, StateEncoder, load_checkpoint
+from agentzero.state.model import AUDIO_SHAPE, CONTEXT, StateEncoder, load_checkpoint
 
 
 class LiveState:
@@ -39,19 +39,30 @@ class LiveState:
         self.tokens: deque[torch.Tensor] = deque(maxlen=context)
 
     @torch.no_grad()
-    def push(self, frame: torch.Tensor) -> dict[str, torch.Tensor]:
-        """Encode a frame and read the state at it: ``state`` ``[WIDTH]``,
-        ``cells`` ``[CELLS, WIDTH]`` and each head's logits."""
+    def push(
+        self, frame: torch.Tensor, audio: torch.Tensor | None = None
+    ) -> dict[str, torch.Tensor]:
+        """Encode a frame (and its 0.1 s of sound, float ``AUDIO_SHAPE``
+        decibels, for a model that hears) and read the state at it:
+        ``state`` ``[WIDTH]``, ``cells`` ``[CELLS, WIDTH]`` and each head's
+        logits."""
         x = frame.to(self.device, non_blocking=True)[None, None]
+        sound = ok = None
+        if audio is not None:
+            sound = audio.to(self.device, non_blocking=True).float()[None, None]
+            ok = torch.ones(1, 1, dtype=torch.bool, device=self.device)
         with torch.autocast(
             self.device.type, torch.bfloat16, enabled=self.device.type == "cuda"
         ):
-            tokens, _ = self.model.encode_frames(x)
+            tokens, _ = self.model.encode_frames(x, sound, ok)
             self.tokens.append(tokens[0, 0])
             window = torch.stack(list(self.tokens))[None]
             out = self.model.temporal(window)[:, -1]
         state = out[:, 0]
-        result = {"state": state[0].float(), "cells": out[0, 1:].float()}
+        result = {
+            "state": state[0].float(),
+            "cells": self.model.cells_of(out)[0].float(),
+        }
         for name, head in self.model.heads.items():
             logits = head(state)[0].float()
             result[name] = logits.squeeze(-1) if logits.shape[-1] == 1 else logits
@@ -66,10 +77,11 @@ def benchmark(model: StateEncoder, device: torch.device, frames: int = 300) -> d
     times = []
     for i in range(frames + 20):
         frame = torch.randint(0, 255, (3, height, width), dtype=torch.uint8)
+        audio = torch.rand(AUDIO_SHAPE) * 60 - 60 if model.config.audio else None
         if device.type == "cuda":
             torch.cuda.synchronize()
         started = time.perf_counter()
-        live.push(frame)
+        live.push(frame, audio)
         if device.type == "cuda":
             torch.cuda.synchronize()
         if i >= 20:

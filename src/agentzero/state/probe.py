@@ -56,6 +56,7 @@ from agentzero.data.session import load_session
 from agentzero.idm.actions import turn
 from agentzero.idm.split import read_splits
 from agentzero.policy.data import session_tracks
+from agentzero.state.audio import load_frames_audio
 from agentzero.state.model import CONTEXT, StateEncoder, load_checkpoint
 from agentzero.state.store import EVERY, STORE, session_entry
 
@@ -179,18 +180,24 @@ def job_features(
     t: np.ndarray,
     device: torch.device,
     batch: int = 64,
+    audio: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
     """The encoder's outputs at each example ``t`` (video frames) from a
     store entry's frames: ``state``, ``cells`` and ``frame`` (see the
-    module)."""
+    module); ``audio``: the store frames' sound for a model that hears
+    (:func:`agentzero.state.audio.load_frames_audio`)."""
     decoder = VideoDecoder(str(video), seek_mode="exact", num_ffmpeg_threads=2)
     count = min(decoder.metadata.num_frames, t.max() // EVERY + 1)
     tokens, cls = [], []
     for start in range(0, count, batch):
         stop = min(count, start + batch)
         frames = decoder.get_frames_in_range(start, stop).data.to(device)[None]
+        sound = ok = None
+        if audio is not None:
+            sound = torch.from_numpy(audio[start:stop]).float().to(device)[None]
+            ok = torch.ones(1, stop - start, dtype=torch.bool, device=device)
         with torch.autocast(device.type, torch.bfloat16, enabled=device.type == "cuda"):
-            tok, _ = model.encode_frames(frames)
+            tok, _ = model.encode_frames(frames, sound, ok)
         tokens.append(tok[0].float())
         cls.append(tok[0, :, 0].float())
     tokens = torch.cat(tokens)
@@ -207,7 +214,7 @@ def job_features(
         with torch.autocast(device.type, torch.bfloat16, enabled=device.type == "cuda"):
             out = model.temporal(torch.stack(windows))[:, -1].float()
         states.append(out[:, 0].cpu())
-        cells.append(out[:, 1:].flatten(1).cpu())
+        cells.append(model.cells_of(out).flatten(1).cpu())
     return {
         "state": torch.cat(states).numpy().astype(np.float16),
         "cells": torch.cat(cells).numpy().astype(np.float16),
@@ -235,7 +242,11 @@ def write_features(
         entry = store / session_entry(session, segment)
         key = job["name"].replace("/", "__")
         t = arrays[f"{key}__t"]
-        got = job_features(model, entry / "frames.mp4", t, device)
+        audio = None
+        if model.config.audio:
+            t_s = np.load(entry / "signals.npz")["t_s"]
+            audio = load_frames_audio(entry, t_s)
+        got = job_features(model, entry / "frames.mp4", t, device, audio=audio)
         for feat, value in got.items():
             features[f"{key}__{feat}"] = value
         print(f"step {i + 1}/{len(jobs)} {job['name']} ({len(t)} examples)", flush=True)
