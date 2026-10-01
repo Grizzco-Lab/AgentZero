@@ -802,6 +802,73 @@ asking for more pixels than a recording has is an error, never an upscale.
 `ClipDataset(..., with_audio=True)` adds each clip's sound, and
 `agentzero.data.dataset.load_audio` decodes a segment's sound track.
 
+## State encoder
+
+`src/agentzero/state/` learns Salmon Run's game state from signals the game
+itself shows, with no human labels: the policy (a causal transformer on
+the IDM's frozen tokens with a pooled SigLIP 2 scene vector) copies what is
+on screen and never starts a shot with purpose, and no frozen encoder read
+a shot's start above AUC 0.71 on the player's held-out jobs
+(`doc/agentzero-whiteboard.html`, section 11). The encoder is DINOv2
+ViT-S/14 (`facebook/dinov2-small`, 22M, fully fine-tuned) on 448 x 252
+frames (18 x 32 patches), pooled to one state vector and 4 x 4 cells per
+frame, and a 4-layer causal transformer (7M) over 16 frames at 10 Hz
+(1.6 s); its heads predict, from each frame's state, what the HUD shows
+(the timer, the eggs over the quota, the players standing, the wave), the
+recorder's own state (carrying a golden egg, at the basket with the
+deliver prompt, down) and what happens next (an egg picked up within 2 s,
+the team's count rising within 5 s, the recorder down within 3 s), and
+from each patch token the ink ownership map (the team's ink and Salmonid
+ink). `agentzero.state.signals` reads the signals from 720p frames:
+
+- the HUD's numbers by procon-rs's reader and the crew's icons as
+  `agentzero.corpus.eggs` reads them (the egg counter cleaned per wave);
+- the golden egg badge under an icon (a yellow mark while that player
+  carries an egg; it pops in about 0.25 s after the pickup and goes out at
+  the throw); the icons are not in a fixed order, so the recorder's own is
+  the one whose badge goes out at the player's throws (the controller's A
+  presses, or the IDM's labels for a corpus job);
+- the deliver prompt (the A button of the "deliver" pill at the bottom of
+  the screen, a template in `prompt.json`, the same in every language; it
+  shows only at the basket: half of the player's eggs are thrown from a
+  distance without it);
+- the team's ink hue from the standing icons' background (red, pink,
+  purple and yellow teams so far) and, per 14 x 14 patch, the share of the
+  team's ink and of Salmonid ink (teal, hue 140 to 200 degrees; the
+  player's recordings at 155, Azu's streams at 185); water and fog of a
+  teal hue pass where they are saturated enough, which is rare.
+
+Being hit has no clean cue (the screen's edges darken only at the death
+view itself), so there is no "hit within 2 s" target yet; the ink level
+waits for the squid gauge's readings.
+
+```bash
+# The store: your 29 job segments and a 20 h subset of Azu's jobs, 448x252 at 10 Hz
+# (H.264 CRF 20, a keyframe every 16 frames, 14 KB a frame; runs/state-store)
+uv run agentzero-state-store --sessions --jobs runs/night-scripts/cells-encode-subset.txt --ink --index
+uv run agentzero-state-train --out runs/state/v1 --steps 10000 --batch 8   # the encoder
+uv run python -m agentzero.state.probe --targets --out runs/state/probe --splits runs/night-scripts/splits-v2.json
+uv run python -m agentzero.state.probe --features runs/state/v1/best.pt --name v1 --control --out runs/state/probe
+uv run python -m agentzero.state.probe --score --out runs/state/probe       # the gate
+uv run python -m agentzero.state.live --checkpoint runs/state/v1/best.pt    # ms a frame live
+```
+
+Every video is read once, sequentially (the corpus lives on a Dropbox
+mount that caches what it reads); each entry of the store is one
+`frames.mp4`, the signals (`signals.npz`), the ink maps (`ink.npz`, a
+second pass over the stored frames once the team's hue is known) and
+`meta.json`, and `index.json` lists them with each one's own icon. Store
+frame `k` is frame `3 k` of the IDM's caches. Training holds out the
+`val` sessions of `splits.json` whole and every 13th corpus video
+(`val_azu`); `metrics.jsonl`, `args.json`, `last.pt` and `best.pt` are
+what the Pipeline reads for any run. The gate (`probe.py`) repeats the
+night agent's onset probe: every third counted frame of the player's job
+sessions, ridge probes fitted on the six longest training jobs and scored
+on the held-out ones, for a shot's start within 0.5 s (the policy's own
+state: 0.71), a throw's start, the next turn, a shot's stop and a swim's
+start (the refill), on the encoder's state, its cells and its frame token,
+against the pretrained backbone before training.
+
 ## Experiment queue
 
 What runs on the GPU (and any long CPU job), what waits and why, and what came

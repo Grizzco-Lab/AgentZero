@@ -1,0 +1,403 @@
+"""Training the state encoder on the frame store.
+
+Windows of :data:`~agentzero.state.model.CONTEXT` frames (1.6 s at 10 Hz)
+are read from the store's entries (:class:`StoreWindows`: the frames from
+``frames.mp4``, the targets from :func:`agentzero.state.targets.entry_targets`
+and the ink maps from ``ink.npz``), batched by DataLoader workers, and
+the model is trained on every frame of every window (the temporal module
+is causal, so each frame's heads see its past only). The frames get a
+brightness and contrast jitter on the GPU (:func:`jitter`); no flip (the
+HUD's place matters) and no crop (the ink map is per patch).
+
+**Splits.** The player's sessions follow ``splits.json``: the ``val``
+sessions are held out whole (they are also the probes' held-out jobs);
+the corpus's videos are held out by ``--hold-out`` (every n-th video in
+id order, 2 of 26 by default), reported as ``val_azu``. Entries without an
+own icon still train: their ``egg_in_hand``, ``own_down`` and the events
+on them are NaN and simply do not count.
+
+**Logging.** ``metrics.jsonl`` in ``--out`` (``train`` rows with
+``loss_total``, ``lr``, ``s_per_step`` and each part; ``val`` and
+``val_azu`` rows with the loss, each binary head's AUC, the regression
+heads' MAE and the class heads' accuracy), ``args.json`` with ``steps``,
+``last.pt`` every validation and ``best.pt`` on the best ``val`` loss
+(the Pipeline reads them as it reads the IDM's). The run ends with
+``done;`` lines, the runner's result.
+
+Usage::
+
+    uv run agentzero-state-train --out runs/state/v1 [--store runs/state-store]
+        [--steps 10000] [--batch 8] [--workers 4] [--val-every 500]
+        [--lr 3e-4 --backbone-lr 5e-5] [--no-checkpointing] [--hold-out 13]
+        [--limit-windows N]  # a smoke test
+"""
+
+import argparse
+import functools
+import json
+import os
+import random
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch.utils.data import DataLoader, Dataset, RandomSampler
+from torchcodec.decoders import VideoDecoder
+
+from agentzero.data.dataset import exit_with
+from agentzero.idm.split import read_splits
+from agentzero.idm.train import yield_to_desktop
+from agentzero.state import targets as T
+from agentzero.state.model import (
+    CONTEXT,
+    REGRESSION_HEADS,
+    StateEncoder,
+    lr_factor,
+    save_checkpoint,
+    state_loss,
+)
+from agentzero.state.store import STORE, read_index
+
+PATIENCE = 6
+"""Validations without a better ``val`` loss before training stops."""
+
+JITTER = 0.15
+"""Largest brightness and contrast change of a window."""
+
+
+class StoreWindows(Dataset):
+    """Windows of ``context`` store frames with their targets."""
+
+    def __init__(self, store: Path, rows: list[dict], context: int, stride: int):
+        self.store = store
+        self.context = context
+        self.entries = []
+        self.windows = []
+        for row in rows:
+            entry = store / row["name"]
+            if not (entry / "ink.npz").is_file():
+                continue
+            own = row.get("own_icon")
+            targets = T.entry_targets(entry, own)
+            ink = np.load(entry / "ink.npz")["ink"]
+            frames = min(row["frames"], len(ink))
+            k = len(self.entries)
+            self.entries.append((entry / "frames.mp4", targets, ink))
+            self.windows += [(k, s) for s in range(0, frames - context + 1, stride)]
+        self._decoders: dict[int, VideoDecoder] = {}
+
+    def __len__(self) -> int:
+        return len(self.windows)
+
+    def __getitem__(self, index: int) -> dict:
+        k, start = self.windows[index]
+        video, targets, ink = self.entries[k]
+        if k not in self._decoders:
+            self._decoders[k] = VideoDecoder(
+                str(video), seek_mode="exact", num_ffmpeg_threads=1
+            )
+        stop = start + self.context
+        frames = self._decoders[k].get_frames_in_range(start, stop).data
+        return {
+            "frames": frames,
+            "ink": torch.from_numpy(ink[start:stop]),
+            **{
+                key: torch.from_numpy(value[start:stop])
+                for key, value in targets.items()
+            },
+        }
+
+
+def split_rows(
+    index: list[dict], splits_path: Path, hold_out: int
+) -> dict[str, list[dict]]:
+    """``train``, ``val`` (the player's held-out sessions) and ``val_azu``
+    (held-out corpus videos) rows of the store's index."""
+    splits = (
+        read_splits(splits_path) if splits_path.is_file() else {"train": [], "val": []}
+    )
+    val_sessions = {r.session for r in splits["val"]}
+    train_sessions = {r.session for r in splits["train"]}
+    videos = sorted(
+        {row["name"].split("/")[0] for row in index if row["kind"] == "job"}
+    )
+    held = set(videos[hold_out - 1 :: hold_out]) if hold_out else set()
+    out: dict[str, list[dict]] = {"train": [], "val": [], "val_azu": []}
+    for row in index:
+        if row["kind"] == "session":
+            if row["session"] in val_sessions:
+                out["val"].append(row)
+            elif row["session"] in train_sessions or not train_sessions:
+                out["train"].append(row)
+        elif row["name"].split("/")[0] in held:
+            out["val_azu"].append(row)
+        else:
+            out["train"].append(row)
+    return out
+
+
+def jitter(frames: torch.Tensor, strength: float = JITTER) -> torch.Tensor:
+    """uint8 ``[B, T, 3, H, W]`` -> the same, each window's brightness and
+    contrast scaled by a random factor in ``1 +- strength``."""
+    b = frames.shape[0]
+    contrast = 1 + (torch.rand(b, 1, 1, 1, 1, device=frames.device) * 2 - 1) * strength
+    brightness = (
+        (torch.rand(b, 1, 1, 1, 1, device=frames.device) * 2 - 1) * strength * 255
+    )
+    x = frames.float()
+    mean = x.mean((2, 3, 4), keepdim=True)
+    x = (x - mean) * contrast + mean + brightness
+    return x.clamp(0, 255).to(torch.uint8)
+
+
+def auc(score: np.ndarray, truth: np.ndarray) -> float | None:
+    """P(a positive outscores a negative), ties half."""
+    pos, neg = score[truth > 0.5], np.sort(score[truth <= 0.5])
+    if not len(pos) or not len(neg):
+        return None
+    below = np.searchsorted(neg, pos, "left")
+    equal = np.searchsorted(neg, pos, "right") - below
+    return float(((below + 0.5 * equal) / len(neg)).mean())
+
+
+@torch.no_grad()
+def validate(model: StateEncoder, loader: DataLoader, device: torch.device) -> dict:
+    """The loss and each head's score over a loader."""
+    model.eval()
+    totals: dict[str, float] = {}
+    count = 0
+    scores: dict[str, list] = {}
+    truths: dict[str, list] = {}
+    for batch in loader:
+        frames = batch["frames"].to(device, non_blocking=True)
+        with torch.autocast(device.type, torch.bfloat16, enabled=device.type == "cuda"):
+            out = model(frames)
+        targets = {
+            k: v.to(device) for k, v in batch.items() if k not in ("frames", "ink")
+        }
+        loss, parts = state_loss(out, targets, batch["ink"].to(device))
+        totals["loss_total"] = totals.get("loss_total", 0.0) + float(loss) * len(frames)
+        for name, value in parts.items():
+            totals[name] = totals.get(name, 0.0) + value * len(frames)
+        count += len(frames)
+        for name, target in targets.items():
+            logits = out[name].float()
+            if logits.dim() > target.dim():
+                score = logits.argmax(-1).float()
+            else:
+                score = (
+                    torch.sigmoid(logits) if name not in REGRESSION_HEADS else logits
+                )
+            scores.setdefault(name, []).append(score.cpu().numpy().ravel())
+            truths.setdefault(name, []).append(target.cpu().numpy().ravel())
+    model.train()
+    result = {k: v / max(count, 1) for k, v in totals.items()}
+    for name, parts in scores.items():
+        s, t = np.concatenate(parts), np.concatenate(truths[name])
+        known = ~np.isnan(t)
+        s, t = s[known], t[known]
+        if not len(t):
+            continue
+        if name in REGRESSION_HEADS:
+            result[f"{name}_mae"] = float(np.abs(s - t).mean())
+        elif name in ("alive", "wave"):
+            result[f"{name}_acc"] = float((s == t).mean())
+        else:
+            value = auc(s, t)
+            if value is not None:
+                result[f"{name}_auc"] = value
+            result[f"{name}_rate"] = float(t.mean())
+    result["windows"] = count
+    return result
+
+
+def main() -> None:
+    """Command line entry point."""
+    parser = argparse.ArgumentParser(description="Train the state encoder.")
+    parser.add_argument("--store", type=Path, default=STORE)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--splits", type=Path, default=Path("splits.json"))
+    parser.add_argument("--steps", type=int, default=10000)
+    parser.add_argument("--batch", type=int, default=8)
+    parser.add_argument("--context", type=int, default=CONTEXT)
+    parser.add_argument(
+        "--stride", type=int, default=4, help="frames between training windows"
+    )
+    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--val-every", type=int, default=500)
+    parser.add_argument(
+        "--val-windows", type=int, default=400, help="windows per validation split"
+    )
+    parser.add_argument("--lr", type=float, default=3e-4)
+    parser.add_argument("--backbone-lr", type=float, default=5e-5)
+    parser.add_argument("--weight-decay", type=float, default=0.05)
+    parser.add_argument("--warmup", type=int, default=300)
+    parser.add_argument(
+        "--hold-out",
+        type=int,
+        default=13,
+        help="hold out every n-th corpus video (0: none)",
+    )
+    parser.add_argument("--no-checkpointing", action="store_true")
+    parser.add_argument(
+        "--limit-windows",
+        type=int,
+        default=0,
+        help="train on this many windows (a smoke test)",
+    )
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--cpu", action="store_true")
+    args = parser.parse_args()
+    yield_to_desktop()
+    torch.manual_seed(args.seed)
+    random.seed(args.seed)
+    np.random.seed(args.seed)
+    device = torch.device(
+        "cuda" if torch.cuda.is_available() and not args.cpu else "cpu"
+    )
+    args.out.mkdir(parents=True, exist_ok=True)
+    index = read_index(args.store)
+    rows = split_rows(index, args.splits, args.hold_out)
+    train = StoreWindows(args.store, rows["train"], args.context, args.stride)
+    if args.limit_windows:
+        train.windows = train.windows[: args.limit_windows]
+    vals = {}
+    for part in ("val", "val_azu"):
+        data = StoreWindows(args.store, rows[part], args.context, args.context)
+        if len(data):
+            step = max(1, len(data) // args.val_windows)
+            data.windows = data.windows[::step][: args.val_windows]
+            vals[part] = data
+    print(
+        f"train: {len(rows['train'])} entries, {len(train)} windows; "
+        + "; ".join(
+            f"{part}: {len(rows[part])} entries, {len(data)} windows"
+            for part, data in vals.items()
+        ),
+        flush=True,
+    )
+    (args.out / "args.json").write_text(
+        json.dumps(
+            {
+                **vars(args),
+                "store": str(args.store),
+                "out": str(args.out),
+                "splits": str(args.splits),
+            },
+            indent=1,
+        )
+        + "\n"
+    )
+    init = functools.partial(exit_with, os.getpid())
+    sampler = RandomSampler(
+        train, replacement=True, num_samples=args.steps * args.batch
+    )
+    loader = DataLoader(
+        train,
+        args.batch,
+        sampler=sampler,
+        num_workers=args.workers,
+        worker_init_fn=init,
+        persistent_workers=args.workers > 0,
+        pin_memory=device.type == "cuda",
+    )
+    val_loaders = {
+        part: DataLoader(
+            data, args.batch, num_workers=min(2, args.workers), worker_init_fn=init
+        )
+        for part, data in vals.items()
+    }
+    model = StateEncoder(checkpointing=not args.no_checkpointing).to(device)
+    backbone = [p for n, p in model.named_parameters() if n.startswith("frames.")]
+    rest = [p for n, p in model.named_parameters() if not n.startswith("frames.")]
+    optimizer = torch.optim.AdamW(
+        [{"params": backbone, "lr": args.backbone_lr}, {"params": rest, "lr": args.lr}],
+        weight_decay=args.weight_decay,
+        betas=(0.9, 0.95),
+    )
+    base_lrs = [g["lr"] for g in optimizer.param_groups]
+    metrics = (args.out / "metrics.jsonl").open("a")
+
+    def log(row: dict) -> None:
+        metrics.write(json.dumps(row) + "\n")
+        metrics.flush()
+
+    best, since_best = float("inf"), 0
+    started = time.time()
+    step_started = time.time()
+    model.train()
+    running: dict[str, float] = {}
+    for step, batch in enumerate(loader):
+        factor = lr_factor(step, args.steps, args.warmup)
+        for group, base in zip(optimizer.param_groups, base_lrs):
+            group["lr"] = base * factor
+        frames = jitter(batch["frames"].to(device, non_blocking=True))
+        targets = {
+            k: v.to(device) for k, v in batch.items() if k not in ("frames", "ink")
+        }
+        with torch.autocast(device.type, torch.bfloat16, enabled=device.type == "cuda"):
+            out = model(frames)
+        loss, parts = state_loss(out, targets, batch["ink"].to(device))
+        optimizer.zero_grad(set_to_none=True)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        optimizer.step()
+        running["loss_total"] = running.get("loss_total", 0.0) + float(loss)
+        for name, value in parts.items():
+            running[name] = running.get(name, 0.0) + value
+        if (step + 1) % 10 == 0:
+            now = time.time()
+            row = {
+                "step": step + 1,
+                "split": "train",
+                "lr": optimizer.param_groups[1]["lr"],
+                "s_per_step": (now - step_started) / 10,
+            }
+            row.update({k: v / 10 for k, v in running.items()})
+            log(row)
+            running.clear()
+            step_started = now
+            if (step + 1) % 100 == 0:
+                print(
+                    f"step {step + 1}/{args.steps} loss {row['loss_total']:.3f} ({row['s_per_step']:.2f} s/step)",
+                    flush=True,
+                )
+        if (step + 1) % args.val_every == 0 or step + 1 == args.steps:
+            for part, val_loader in val_loaders.items():
+                result = validate(model, val_loader, device)
+                log({"step": step + 1, "split": part, **result})
+                summary = " ".join(
+                    f"{k} {v:.3f}"
+                    for k, v in result.items()
+                    if isinstance(v, float)
+                    and (k.endswith(("_auc", "_mae", "_acc")) or k == "loss_total")
+                )
+                print(f"  {part} at {step + 1}: {summary}", flush=True)
+                if part == "val":
+                    save_checkpoint(
+                        args.out / "last.pt", model, step + 1, {"val": result}
+                    )
+                    if result["loss_total"] < best:
+                        best, since_best = result["loss_total"], 0
+                        save_checkpoint(
+                            args.out / "best.pt", model, step + 1, {"val": result}
+                        )
+                    else:
+                        since_best += 1
+            if "val" not in val_loaders:
+                save_checkpoint(args.out / "last.pt", model, step + 1)
+            if since_best >= PATIENCE:
+                print(
+                    f"stopping: no better val loss for {PATIENCE} validations",
+                    flush=True,
+                )
+                break
+    hours = (time.time() - started) / 3600
+    print(
+        f"done; best val loss {best:.3f}; {step + 1} steps in {hours:.2f} h", flush=True
+    )
+
+
+if __name__ == "__main__":
+    main()
