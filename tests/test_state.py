@@ -490,3 +490,56 @@ def test_weapon_head_input_and_frames():
     tg = {"weapon": torch.tensor([[float(roller), float("nan"), float(charger)]])}
     loss, parts = state_loss(out, tg, None)
     assert parts["weapon"] > 0 and torch.isfinite(loss)
+
+
+def test_windows_spread_maps_as_the_loaders_do(tmp_path):
+    from agentzero.state import classes, objectness, train
+
+    maps = np.random.default_rng(0).integers(0, 255, (5, 18, 32)).astype(np.uint8)
+    (tmp_path / "o").mkdir()
+    np.savez(tmp_path / "o" / "objects.npz", objects=maps, every=np.array(5))
+    full = objectness.load_objects(tmp_path / "o", 23)
+    got = train.read_objects(tmp_path / "o")
+    for start, stop in ((0, 16), (3, 19), (7, 23)):
+        window = train.objects_window(got, start, stop, (18, 32))
+        assert np.array_equal(np.isnan(window), np.isnan(full[start:stop]))
+        assert np.allclose(np.nan_to_num(window), np.nan_to_num(full[start:stop]))
+    assert np.isnan(train.objects_window(None, 0, 4, (18, 32))).all()
+    (tmp_path / "c").mkdir()
+    frames = np.array([0, 10, 20])
+    np.savez(
+        tmp_path / "c" / "classes.npz",
+        frames=frames,
+        class_map=np.full((3, 18, 32), 2, np.uint8),
+        present=np.ones((3, 4), np.float32),
+        nearest=np.zeros((3, 4, 3), np.float16),
+    )
+    loaded = classes.load_classes(tmp_path / "c", 25, 4)
+    window = train.classes_window(
+        train.read_classes(tmp_path / "c", 4), 5, 21, 4, (18, 32)
+    )
+    for key in ("class_map", "present", "nearest"):
+        assert np.array_equal(
+            np.nan_to_num(window[key].astype(np.float32)),
+            np.nan_to_num(loaded[key][5:21].astype(np.float32)),
+        )
+    assert train.read_classes(tmp_path / "c", 5) is None
+
+
+def test_npy_pass_and_memory_mapped_ink(tmp_path):
+    from agentzero.state import store, train
+
+    ink = np.random.default_rng(1).integers(0, 255, (7, 18, 32, 2)).astype(np.uint8)
+    np.savez(tmp_path / "ink.npz", ink=ink)
+    np.savez(
+        tmp_path / "audio.npz",
+        mel=np.zeros((50, 2, 64), np.float16),
+        start_s=np.array(0.5),
+    )
+    assert np.array_equal(train.open_ink(tmp_path), ink)
+    assert sorted(store.npy_pass(tmp_path)) == ["audio-mel.npy", "ink.npy"]
+    mapped = train.open_ink(tmp_path)
+    assert isinstance(mapped, np.memmap) and np.array_equal(mapped, ink)
+    mel, start = train.open_mel(tmp_path)
+    assert isinstance(mel, np.memmap) and mel.shape == (50, 2, 64) and start == 0.5
+    assert store.npy_pass(tmp_path) == []

@@ -40,6 +40,7 @@ Usage::
     uv run agentzero-state-store --jobs FILE [--sessions] [--out DIR]
     uv run agentzero-state-store --ink [--out DIR]    # the ink maps
     uv run agentzero-state-store --index [--out DIR]  # index.json
+    uv run agentzero-state-store --npy [--out DIR]    # ink.npy, audio-mel.npy
 """
 
 import argparse
@@ -379,6 +380,28 @@ def ink_pass(entry: Path) -> None:
     save_npz(entry / "ink.npz", {"ink": ink})
 
 
+def save_npy(path: Path, array: np.ndarray) -> None:
+    """Write an array as ``.npy`` under a temporary name, then rename."""
+    partial = path.with_name("." + path.name + ".part.npy")
+    np.save(partial, array)
+    os.replace(partial, path)
+
+
+def npy_pass(entry: Path) -> list[str]:
+    """``ink.npy`` and ``audio-mel.npy`` beside an entry's ``ink.npz`` and
+    ``audio.npz``, so that training memory-maps them (every data worker
+    then shares one copy in the system's cache instead of holding its
+    own). Returns the files written."""
+    made = []
+    if (entry / "ink.npz").is_file() and not (entry / "ink.npy").is_file():
+        save_npy(entry / "ink.npy", np.load(entry / "ink.npz")["ink"])
+        made.append("ink.npy")
+    if (entry / "audio.npz").is_file() and not (entry / "audio-mel.npy").is_file():
+        save_npy(entry / "audio-mel.npy", np.load(entry / "audio.npz")["mel"])
+        made.append("audio-mel.npy")
+    return made
+
+
 def entries(store: Path) -> list[Path]:
     """Every built entry folder (holding ``meta.json``) under the store."""
     return sorted(p.parent for p in store.rglob("meta.json"))
@@ -446,6 +469,11 @@ def main() -> None:
         "--ink", action="store_true", help="the ink maps of every entry lacking them"
     )
     parser.add_argument("--index", action="store_true", help="write index.json")
+    parser.add_argument(
+        "--npy",
+        action="store_true",
+        help="ink.npy and audio-mel.npy beside the npz files, for training's memory maps",
+    )
     parser.add_argument(
         "--limit", type=int, default=0, help="stop after this many new entries"
     )
@@ -515,6 +543,11 @@ def main() -> None:
                 f"{entry_name(args.out, entry)}: ink maps in {time.time() - started:.0f} s",
                 flush=True,
             )
+    if args.npy:
+        written = 0
+        for entry in entries(args.out):
+            written += len(npy_pass(entry))
+        print(f"npy: {written} files written", flush=True)
     if args.index:
         index = write_index(args.out)
         hours = sum(e["frames"] for e in index) / FPS / 3600

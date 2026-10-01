@@ -49,6 +49,7 @@ import json
 import os
 import random
 import time
+from collections import OrderedDict
 from pathlib import Path
 
 import numpy as np
@@ -60,8 +61,8 @@ from agentzero.data.dataset import exit_with
 from agentzero.idm.split import read_splits
 from agentzero.idm.train import yield_to_desktop
 from agentzero.state import targets as T
-from agentzero.state.audio import FLOOR_DB, load_frames_audio
-from agentzero.state.classes import load_classes, read_groups
+from agentzero.state.audio import FLOOR_DB, frame_windows
+from agentzero.state.classes import read_groups
 from agentzero.state.model import (
     AUDIO_SHAPE,
     CLASS_HEADS,
@@ -77,7 +78,7 @@ from agentzero.state.model import (
     save_checkpoint,
     state_loss,
 )
-from agentzero.state.objectness import OBJECTS, load_objects
+from agentzero.state.objectness import HUD_PATCHES, OBJECTS
 from agentzero.state.store import STORE, read_index
 from agentzero.state.targets import INK
 from agentzero.state.weapons import frame_weapons
@@ -95,11 +96,19 @@ INPUT_KEYS = ("frames", "ink", "objects", "audio", "audio_ok", "weapon_in")
 """A batch's inputs and dense maps; the rest are the heads' targets."""
 
 
+DECODERS = 24
+"""Video decoders a worker keeps open (the least recently used is closed)."""
+
+
 class StoreWindows(Dataset):
     """Windows of ``context`` store frames with their targets. Each entry's
-    targets and ink maps are read in the worker that first needs them and
-    kept there (the main process holds only the window list, so spawned
-    workers, on Windows, start light)."""
+    data are read in the worker that first needs them and kept there, small:
+    the per-frame targets, the objectness and class targets at the rate
+    they were made, and the ink maps and the sound memory-mapped from
+    ``ink.npy`` and ``audio-mel.npy`` (:func:`agentzero.state.store.npy_pass`;
+    the operating system's cache holds them once for every worker), loaded
+    whole only where those are missing. The main process holds only the
+    window list, so spawned workers, on Windows, start light."""
 
     def __init__(
         self,
@@ -133,66 +142,64 @@ class StoreWindows(Dataset):
             self.windows += [
                 (k, s) for s in range(0, row["frames"] - context + 1, stride)
             ]
-        self._decoders: dict[int, VideoDecoder] = {}
-        self._data: dict[int, tuple] = {}
+        self._decoders: OrderedDict[int, VideoDecoder] = OrderedDict()
+        self._data: dict[int, dict] = {}
 
     def __len__(self) -> int:
         return len(self.windows)
 
-    def data(self, k: int) -> tuple:
-        """An entry's targets (with its class targets when asked for), ink
-        maps, objectness maps (None without) and sound (None without)."""
+    def data(self, k: int) -> dict:
+        """An entry's data (see the class): ``targets``, ``ink``,
+        ``objects`` and ``classes`` (None without) and ``sound`` (the
+        log-mel, its start and the frames' times; None without)."""
         if k not in self._data:
             entry, own, name = self.entries[k]
-            ink = np.load(entry / "ink.npz")["ink"]
+            ink = open_ink(entry)
             targets = T.entry_targets(entry, own, self.ink)
-            if self.classes is not None:
-                got = load_classes(self.classes / name, len(ink), self.groups)
-                if got is None:
-                    got = {
-                        "class_map": np.full(
-                            (len(ink), *ink.shape[1:3]), 255, np.uint8
-                        ),
-                        "present": np.full((len(ink), self.groups), np.nan, np.float32),
-                        "nearest": np.full(
-                            (len(ink), self.groups, 3), np.nan, np.float32
-                        ),
-                    }
-                got["present"] = got["present"].astype(np.float16)  # kept small
-                got["nearest"] = got["nearest"].astype(np.float16)
-                targets.update(got)
+            t_s = np.load(entry / "signals.npz")["t_s"]
             if self.weapons is not None:
                 meta = json.loads((entry / "meta.json").read_text())
                 held = frame_weapons(
-                    self.weapons.get(name, {}),
-                    meta.get("waves", []),
-                    np.load(entry / "signals.npz")["t_s"],
+                    self.weapons.get(name, {}), meta.get("waves", []), t_s
                 )
                 targets["weapon"] = np.where(held >= 0, held, np.nan).astype(np.float32)
+            classes = None
+            if self.classes is not None:
+                classes = read_classes(self.classes / name, self.groups)
             sound = None
             if self.audio:
-                t_s = np.load(entry / "signals.npz")["t_s"]
-                sound = load_frames_audio(entry, t_s)
-                if sound is not None:
-                    sound = sound.astype(np.float16)
-            self._data[k] = (
-                targets,
-                ink,
-                load_objects(self.objects / name, len(ink)),
-                sound,
-            )
+                mel = open_mel(entry)
+                if mel is not None:
+                    sound = (mel[0], mel[1], t_s)
+            self._data[k] = {
+                "targets": targets,
+                "ink": ink,
+                "objects": read_objects(self.objects / name),
+                "classes": classes,
+                "sound": sound,
+            }
         return self._data[k]
 
-    def __getitem__(self, index: int) -> dict:
-        k, start = self.windows[index]
-        entry, _, _ = self.entries[k]
-        targets, ink, objects, sound = self.data(k)
-        if k not in self._decoders:
+    def decoder(self, k: int) -> VideoDecoder:
+        """Entry ``k``'s frames, the :data:`DECODERS` latest kept open."""
+        if k in self._decoders:
+            self._decoders.move_to_end(k)
+        else:
+            entry, _, _ = self.entries[k]
             self._decoders[k] = VideoDecoder(
                 str(entry / "frames.mp4"), seek_mode="exact", num_ffmpeg_threads=1
             )
+            while len(self._decoders) > DECODERS:
+                self._decoders.popitem(last=False)
+        return self._decoders[k]
+
+    def __getitem__(self, index: int) -> dict:
+        k, start = self.windows[index]
+        data = self.data(k)
+        targets, ink = data["targets"], data["ink"]
         stop = min(start + self.context, len(ink))
-        frames = self._decoders[k].get_frames_in_range(start, stop).data
+        frames = self.decoder(k).get_frames_in_range(start, stop).data
+        grid = ink.shape[1:3]
         extra = {}
         if self.weapons is not None:
             held = targets["weapon"][start:stop]
@@ -200,30 +207,123 @@ class StoreWindows(Dataset):
                 np.where(np.isnan(held), len(WEAPON_CLASSES), held).astype(np.int64)
             )
         if self.audio:
-            if sound is None:
+            if data["sound"] is None:
                 extra["audio"] = torch.full((stop - start, *AUDIO_SHAPE), FLOOR_DB)
                 extra["audio_ok"] = torch.zeros(stop - start, dtype=torch.bool)
             else:
-                extra["audio"] = torch.from_numpy(sound[start:stop].astype(np.float32))
+                mel, mel_start, t_s = data["sound"]
+                extra["audio"] = torch.from_numpy(
+                    frame_windows(mel, mel_start, t_s[start:stop])
+                )
                 extra["audio_ok"] = torch.ones(stop - start, dtype=torch.bool)
+        if self.classes is not None:
+            extra.update(
+                {
+                    key: torch.from_numpy(value)
+                    for key, value in classes_window(
+                        data["classes"], start, stop, self.groups, grid
+                    ).items()
+                }
+            )
         return {
             **extra,
             "frames": frames,
-            "ink": torch.from_numpy(ink[start:stop]),
+            "ink": torch.from_numpy(np.array(ink[start:stop])),
             "objects": torch.from_numpy(
-                objects[start:stop]
-                if objects is not None
-                else np.full((stop - start, *ink.shape[1:3]), np.nan, np.float32)
+                objects_window(data["objects"], start, stop, grid)
             ),
             **{
-                key: torch.from_numpy(
-                    value[start:stop].astype(np.float32)
-                    if value.dtype == np.float16
-                    else value[start:stop]
-                )
+                key: torch.from_numpy(value[start:stop])
                 for key, value in targets.items()
             },
         }
+
+
+def open_ink(entry: Path) -> np.ndarray:
+    """An entry's ink maps, memory-mapped from ``ink.npy`` when there is
+    one, else read whole from ``ink.npz``."""
+    path = entry / "ink.npy"
+    if path.is_file():
+        return np.load(path, mmap_mode="r")
+    return np.load(entry / "ink.npz")["ink"]
+
+
+def open_mel(entry: Path) -> tuple[np.ndarray, float] | None:
+    """An entry's log-mel spectrogram (memory-mapped from
+    ``audio-mel.npy`` when there is one) and the source time of its first
+    column; None without sound."""
+    path = entry / "audio.npz"
+    if not path.is_file():
+        return None
+    data = np.load(path)
+    start = float(data["start_s"])
+    mapped = entry / "audio-mel.npy"
+    if mapped.is_file():
+        return np.load(mapped, mmap_mode="r"), start
+    return data["mel"], start
+
+
+def read_objects(folder: Path) -> tuple[np.ndarray, int] | None:
+    """An entry's objectness maps as made (uint8, every ``every``-th
+    frame) and ``every``; None without."""
+    path = folder / "objects.npz"
+    if not path.is_file():
+        return None
+    data = np.load(path)
+    return data["objects"], int(data["every"])
+
+
+def objects_window(
+    objects: tuple[np.ndarray, int] | None, start: int, stop: int, grid: tuple
+) -> np.ndarray:
+    """float32 ``[stop - start, rows, cols]`` objectness shares of a window
+    (NaN on frames without a map and under the HUD's corners), as
+    :func:`agentzero.state.objectness.load_objects` spreads them."""
+    out = np.full((stop - start, *grid), np.nan, np.float32)
+    if objects is None:
+        return out
+    maps, every = objects
+    first = -(-start // every) * every
+    for f in range(first, stop, every):
+        if f // every < len(maps):
+            out[f - start] = maps[f // every] / 255
+    for rows, cols in HUD_PATCHES:
+        out[:, rows, cols] = np.nan
+    return out
+
+
+def read_classes(folder: Path, groups: int) -> dict | None:
+    """An entry's class targets as made (:mod:`agentzero.state.classes`),
+    None without them or with another number of groups."""
+    path = folder / "classes.npz"
+    if not path.is_file():
+        return None
+    data = dict(np.load(path))
+    if data["present"].shape[1] != groups:
+        return None
+    return data
+
+
+def classes_window(
+    classes: dict | None, start: int, stop: int, groups: int, grid: tuple
+) -> dict[str, np.ndarray]:
+    """The class targets of a window: ``class_map`` uint8 (255 where the
+    pass did not look), ``present`` and ``nearest`` float32 (NaN there)."""
+    n = stop - start
+    out = {
+        "class_map": np.full((n, *grid), 255, np.uint8),
+        "present": np.full((n, groups), np.nan, np.float32),
+        "nearest": np.full((n, groups, 3), np.nan, np.float32),
+    }
+    if classes is None:
+        return out
+    frames = classes["frames"]
+    lo, hi = np.searchsorted(frames, start), np.searchsorted(frames, stop)
+    at = frames[lo:hi] - start
+    out["class_map"][at] = classes["class_map"][lo:hi]
+    out["present"][at] = classes["present"][lo:hi]
+    out["nearest"][at] = classes["nearest"][lo:hi].astype(np.float32)
+    return out
 
 
 def split_rows(

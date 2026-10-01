@@ -13,7 +13,8 @@ into a log-mel spectrogram (:func:`log_mel`: :data:`BANDS` mel bands from
 :data:`LOW_HZ` to :data:`HIGH_HZ`, a :data:`WINDOW`-sample window every
 :data:`HOP` samples, 100 a second, in decibels): ``audio.npz`` in the
 entry's folder, ``mel`` float16 ``[T, 2, BANDS]`` and ``start_s`` (the
-source time of its first column). A store frame's sound is the
+source time of its first column), and the same ``mel`` as
+``audio-mel.npy``, which training memory-maps. A store frame's sound is the
 :data:`FRAME_HOPS` columns (0.1 s) up to its time (:func:`frame_windows`),
 so that a frame never hears what comes after it.
 
@@ -31,7 +32,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from agentzero.state.store import STORE, entries, entry_name, save_npz
+from agentzero.state.store import STORE, entries, entry_name, save_npy, save_npz
 
 RATE = 16000
 WINDOW = 400
@@ -147,6 +148,7 @@ def audio_pass(entry: Path) -> dict | None:
         entry / "audio.npz",
         {"mel": mel.astype(np.float16), "start_s": np.array(start)},
     )
+    save_npy(entry / "audio-mel.npy", mel.astype(np.float16))
     loud = float((mel.max(2) > -40).mean())
     return {"columns": len(mel), "seconds": len(mel) / HOPS_PER_S, "loud": loud}
 
