@@ -354,6 +354,8 @@ class StateEncoder(nn.Module):
             "objects": self.objects_head(patches).squeeze(-1),
             "state": state,
             "cells": self.cells_of(out),
+            "frame": tokens[:, :, 0],
+            "patches": patches,
         }
         for name, head in self.heads.items():
             logits = head(state)
@@ -364,6 +366,23 @@ class StateEncoder(nn.Module):
             result["present"] = self.present_head(state)
             result["nearest"] = self.nearest_head(state).unflatten(-1, (g, 3))
         return result
+
+
+def distill_loss(
+    output: dict[str, torch.Tensor], teacher: FrameEncoder, frames: torch.Tensor
+) -> torch.Tensor:
+    """How far the frame encoder's tokens drifted from a frozen copy of the
+    pretrained backbone's on the same frames: one minus their cosine
+    similarity, averaged over the class tokens and the patch tokens (what
+    keeps the features that fine-tuning would otherwise lose, such as the
+    camera's motion)."""
+    with torch.no_grad():
+        cls, patches = teacher(frames.flatten(0, 1))
+    student_cls = output["frame"].flatten(0, 1).float()
+    student = output["patches"].flatten(0, 1).float()
+    far_cls = 1 - F.cosine_similarity(student_cls, cls.float(), dim=-1).mean()
+    far = 1 - F.cosine_similarity(student, patches.float(), dim=-1).mean()
+    return (far_cls + far) / 2
 
 
 def masked_mean(values: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:

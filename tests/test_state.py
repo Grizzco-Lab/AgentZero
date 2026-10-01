@@ -422,3 +422,21 @@ def test_keep_masks_drops_edges_hud_and_duplicates():
     masks, kept_scores, _ = discover.keep_masks(logits, scores, hud)
     assert len(masks) == 1 and kept_scores.tolist() == pytest.approx([0.95])
     assert discover.boxes_of(masks).tolist() == [[200.0, 100.0, 240.0, 130.0]]
+
+
+def test_distill_loss_is_zero_for_the_teacher_itself():
+    from agentzero.state.model import FrameEncoder, distill_loss
+
+    config = StateConfig(layers=1, heads=2, context=4)
+    model = StateEncoder(config, pretrained=False).eval()
+    teacher = FrameEncoder(pretrained=False).eval()
+    teacher.load_state_dict(model.frames.state_dict())
+    frames = torch.randint(0, 255, (1, 2, 3, 252, 448), dtype=torch.uint8)
+    with torch.no_grad():
+        out = model(frames)
+        assert distill_loss(out, teacher, frames) < 1e-5
+        weight = teacher.vit.encoder.layer[-1].mlp.fc2.weight
+        weight.add_(
+            torch.randn_like(weight)
+        )  # not a uniform shift, which the norm removes
+        assert distill_loss(out, teacher, frames) > 1e-3

@@ -22,7 +22,10 @@ have it; a window's sound is dropped at a rate of ``--audio-drop`` and its
 level moved by up to :data:`AUDIO_GAIN_DB`, so that the model also works
 without it and at another volume); ``--classes DIR`` the class targets of
 the store-wide pass (:mod:`agentzero.state.classes`, ``classes.npz`` per
-entry and ``groups.json`` in ``DIR``).
+entry and ``groups.json`` in ``DIR``). ``--distill W`` adds W times the
+frame encoder's drift from a frozen copy of the pretrained backbone
+(:func:`~agentzero.state.model.distill_loss`): v1 lost what the frozen
+features knew of the next turn.
 
 **Logging.** ``metrics.jsonl`` in ``--out`` (``train`` rows with
 ``loss_total``, ``lr``, ``s_per_step`` and each part; ``val`` and
@@ -64,8 +67,10 @@ from agentzero.state.model import (
     CLASS_KEYS,
     CONTEXT,
     REGRESSION_HEADS,
+    FrameEncoder,
     StateConfig,
     StateEncoder,
+    distill_loss,
     lr_factor,
     save_checkpoint,
     state_loss,
@@ -407,6 +412,12 @@ def main() -> None:
         help="the class targets' folder (groups.json, classes.npz)",
     )
     parser.add_argument(
+        "--distill",
+        type=float,
+        default=0.0,
+        help="weight of the drift from the frozen pretrained backbone's tokens (0: none)",
+    )
+    parser.add_argument(
         "--limit-windows",
         type=int,
         default=0,
@@ -486,6 +497,10 @@ def main() -> None:
     }
     config = StateConfig(audio=args.audio, classes=groups)
     model = StateEncoder(config, checkpointing=not args.no_checkpointing).to(device)
+    teacher = None
+    if args.distill > 0:
+        teacher = FrameEncoder(config.backbone).to(device).eval()
+        teacher.requires_grad_(False)
     backbone = [p for n, p in model.named_parameters() if n.startswith("frames.")]
     rest = [p for n, p in model.named_parameters() if not n.startswith("frames.")]
     optimizer = torch.optim.AdamW(
@@ -514,9 +529,13 @@ def main() -> None:
         targets = {k: v.to(device) for k, v in batch.items() if k not in INPUT_KEYS}
         with torch.autocast(device.type, torch.bfloat16, enabled=device.type == "cuda"):
             out = model(frames, audio, audio_ok)
+            far = distill_loss(out, teacher, frames) if teacher is not None else None
         loss, parts = state_loss(
             out, targets, batch["ink"].to(device), batch["objects"].to(device)
         )
+        if far is not None:
+            loss = loss + args.distill * far
+            parts["distill"] = float(far.detach())
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
