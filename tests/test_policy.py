@@ -1305,3 +1305,81 @@ def test_copycat_scores_tell_a_copy_from_foresight():
     seen = copycat_scores(truth, now, oracle, mask)
     assert seen["keyframe_button_acc"] == 1.0
     assert all(v > 0.99 for k, v in seen.items() if k.startswith("anticipation"))
+
+
+def test_grid_cells_fold_into_tokens_and_blank_exactly(tmp_path):
+    # A policy that reads the IDM's grid cells starts as one that does not
+    # (cell_proj starts at zero); blanking cells takes their share out of a
+    # token exactly as the IDM's projection would have left it out
+    from agentzero.policy.model import HUD_CELLS, hud_cell_dims
+
+    torch.manual_seed(0)
+    cells = 15 * 4
+    config = PolicyConfig(d_model=16, layers=1, heads=2, context=8, cells=cells)
+    model = Policy(config, pretrained=False).eval()
+    project = torch.nn.Linear(cells, 16)
+    model.cell_project.copy_(project.weight.detach())
+    x = torch.randn(2, 5, cells)
+    tokens = project(x).detach()
+    folded = model.fold_cells(tokens, x)
+    torch.testing.assert_close(folded, tokens)
+    blank = torch.zeros(2, cells, dtype=torch.bool)
+    blank[0, :10] = True
+    gone = model.fold_cells(tokens, x, blank).detach()
+    kept = x.clone()
+    kept[0, :, :10] = 0
+    torch.testing.assert_close(gone, project(kept).detach(), atol=1e-5, rtol=1e-5)
+    # The HUD's cells, channel-major as the IDM flattens its 3 x 5 grid
+    dims = hud_cell_dims("top", channels=4)
+    assert len(dims) == 4 * len(HUD_CELLS["top"]) and {int(d) % 15 for d in dims} == {
+        0,
+        1,
+        4,
+    }
+
+
+def test_cells_reach_the_windows_shifted_as_the_tokens(tmp_path):
+    # Frame t's token holds frame t - 2's vector: its cells are frame t - 2's;
+    # a pack's cells read back within an int8 step
+    from agentzero.policy.stream import ensure_cells
+    from agentzero.policy.tokens import CELL_SHIFT, load_cells
+
+    rng = np.random.default_rng(1)
+    frames, width = 40, 12
+    (tmp_path / "a").mkdir()
+    np.savez(
+        tmp_path / "a/job-00.npz",
+        tokens=rng.normal(size=(frames, 8)).astype(np.float16),
+        valid=np.arange(frames) >= HISTORY,
+        in_wave=np.ones(frames, bool),
+        button_probs=rng.random((frames, 22)).astype(np.float16),
+        sticks=rng.random((frames, 4)).astype(np.float32),
+        gyro=rng.normal(size=(frames, 3)).astype(np.float32),
+    )
+    raw = rng.normal(size=(frames, width)).astype(np.float16)
+    (tmp_path / "cells/a").mkdir(parents=True)
+    np.savez(
+        tmp_path / "cells/a/job-00.npz",
+        cells=raw,
+        first=np.array(3),
+        stop=np.array(frames - 2),
+    )
+    shifted = load_cells(tmp_path / "cells", "a/job-00", frames)
+    np.testing.assert_array_equal(shifted[10], raw[10 - CELL_SHIFT])
+    assert not shifted[: 3 + CELL_SHIFT].any()
+    pack(tmp_path, ["a/job-00"], np.ones(22, np.float32), tmp_path / "pack")
+    ensure_cells(tmp_path / "pack", tmp_path / "cells")
+    coef = np.array([7.7, -0.01, -4.9], np.float32)
+    length, lead = 8, 4
+    stream = StreamWindows(
+        tmp_path / "pack", None, length, lead, coef, min_context=3, cells=True
+    )
+    batch = to_float(stream[[0, 5]])
+    tracks = corpus_tracks(
+        tmp_path, coef, np.zeros(3, np.float32), cells=tmp_path / "cells"
+    )
+    windows = TokenWindows(tracks, length, lead, stride=1, min_context=3)
+    step = np.abs(shifted[HISTORY:]).max(0).astype(np.float32) / 127
+    for i, n in enumerate([0, 5]):
+        error = (batch["cells"][i] - windows[n]["cells"].float()).abs().numpy()
+        assert (error <= step / 2 + 1e-3).all()

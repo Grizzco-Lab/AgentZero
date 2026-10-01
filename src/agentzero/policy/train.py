@@ -106,8 +106,11 @@ def forward(model: Policy, batch: dict) -> dict[str, torch.Tensor]:
     cached (:mod:`agentzero.policy.tokens`)."""
     if "tokens" in batch:
         scene = batch["scene"].float() if "scene" in batch else None
+        tokens = batch["tokens"].float()
+        if "cells" in batch and getattr(model, "cell_proj", None) is not None:
+            tokens = model.fold_cells(tokens, batch["cells"].float())
         with torch.autocast(batch["tokens"].device.type, torch.bfloat16):
-            return model.temporal(batch["tokens"].float(), scene)
+            return model.temporal(tokens, scene)
     with torch.autocast(batch["frames"].device.type, torch.bfloat16):
         return model(batch["frames"], HISTORY)
 

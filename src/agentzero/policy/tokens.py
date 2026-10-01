@@ -84,6 +84,7 @@ from agentzero.data.session import find_sessions, load_session, skipped_sessions
 from agentzero.idm.actions import STICK, STICK_CENTER, TURN, targets, turn
 from agentzero.idm.model import (
     COMPONENT_WEIGHT,
+    GRID_CHANNELS,
     LOSS_WEIGHTS,
     TURN_NORM,
     button_pos_weight,
@@ -103,8 +104,10 @@ from agentzero.policy.actions import LEAD_FRAMES
 from agentzero.policy.corpus import CACHE, CORPUS
 from agentzero.policy.data import session_tracks, window_starts
 from agentzero.policy.model import (
+    GRID_CELLS,
     Policy,
     PolicyConfig,
+    hud_cell_dims,
     init_from_idm,
     load_policy,
     split_chunk,
@@ -150,6 +153,9 @@ class TokenTrack:
     scene: np.ndarray | torch.Tensor | None = None
     """float16 ``[ceil(F / EVERY), SCENE_DIM]``: the scene features
     (:mod:`agentzero.policy.scene`), None without."""
+    cells: np.ndarray | None = None
+    """float16 ``[F, cells]``: the IDM's grid cells each token's frame
+    vector came from (:func:`load_cells`), None without."""
 
     def read(self, index) -> torch.Tensor:
         """The tokens at ``index`` (a slice or frames) as a float tensor."""
@@ -210,6 +216,7 @@ def corpus_tracks(
     device: torch.device | None = None,
     int8: bool = False,
     scene: Path | None = None,
+    cells: Path | None = None,
 ) -> list:
     """One track per labelled corpus job under ``cache`` (``<video
     id>/job-NN.npz``, see :func:`agentzero.policy.corpus.save_job`), only
@@ -253,6 +260,11 @@ def corpus_tracks(
                 ranges=[(first, len(data["valid"]))],
                 scale=scale,
                 scene=features,
+                cells=None
+                if cells is None
+                else load_cells(
+                    cells, f"{path.parent.name}/{path.stem}", len(data["valid"])
+                ),
             )
         )
     return tracks
@@ -266,6 +278,28 @@ def quantized(tokens, first: int) -> tuple[torch.Tensor, torch.Tensor]:
     return (x / scale).round().clamp(-127, 127).to(torch.int8), scale
 
 
+CELL_SHIFT = 2
+"""A token at frame ``t`` holds the IDM's vector of frame ``t - 2``
+(:data:`agentzero.policy.corpus.STEM_SHIFT`), so its cells are that
+frame's too."""
+
+
+def load_cells(root: Path, name: str, frames: int) -> np.ndarray:
+    """float16 ``[frames, cells]``: the IDM's grid cells of a job
+    (``<root>/<video>/job-NN.npz``) or a session's segment
+    (``<root>/sessions/<session>/<stem>.npz``) as the tokens' positions read
+    them (frame ``t``'s row holds frame ``t - CELL_SHIFT``'s cells; zeros
+    where it has none)."""
+    data = np.load(root / f"{name}.npz")
+    cells = data["cells"]
+    out = np.zeros((frames, cells.shape[1]), np.float16)
+    first, stop = int(data["first"]), int(data["stop"])
+    rows = np.arange(frames) - CELL_SHIFT
+    ok = (rows >= first) & (rows < min(stop, len(cells)))
+    out[ok] = cells[rows[ok]]
+    return out
+
+
 def held_out(path: Path) -> set[str]:
     """The corpus videos (``<video id>``) and jobs (``<video id>/job-NN``)
     a file lists, one a line, kept out of training to score imitation on."""
@@ -273,11 +307,12 @@ def held_out(path: Path) -> set[str]:
 
 
 def session_token_tracks(
-    sessions, ranges, cache: Path, scene: Path | None = None
+    sessions, ranges, cache: Path, scene: Path | None = None, cells: Path | None = None
 ) -> list[TokenTrack]:
     """The job sessions' tracks (:func:`~agentzero.policy.data.session_tracks`)
-    with their tokens from ``cache`` (``<session>/<segment stem>.npz``) and
-    their scene features from ``scene`` when given."""
+    with their tokens from ``cache`` (``<session>/<segment stem>.npz``),
+    their scene features from ``scene`` and their grid cells from ``cells``
+    (:func:`load_cells`) when given."""
     tracks = []
     for track in session_tracks(sessions, ranges):
         session, video = track.name.split("/")
@@ -300,6 +335,11 @@ def session_token_tracks(
                     if min(b, frames) > max(a, first)
                 ],
                 scene=None if scene is None else load_scene(scene, track.name, frames),
+                cells=None
+                if cells is None
+                else load_cells(
+                    cells, f"sessions/{session}/{Path(video).stem}", frames
+                ),
             )
         )
     return tracks
@@ -357,6 +397,8 @@ class TokenWindows(Dataset):
             item["ahead"] = torch.cat([ahead, ahead.new_zeros(missing, ahead.shape[1])])
         if track.scene is not None:
             item["scene"] = track.read_scene(start, stop)
+        if track.cells is not None:
+            item["cells"] = torch.as_tensor(track.cells[start:stop])
         return item | {
             "tokens": track.read(slice(start, stop)),
             "mask": torch.from_numpy(mask),
@@ -426,6 +468,27 @@ def token_spread(
             chosen = rng.choice(frames, min(per, len(frames)), replace=False)
             picked.append(track.read(np.sort(chosen)).float().cpu())
     return torch.cat(picked).std(0).clamp(min=1e-3)
+
+
+SCENE_TOP_LEFT = np.arange(768, SCENE_DIM, 4)
+"""The scene features' numbers of its top-left cell (after the pooled 768:
+the 2 x 2 cells, channel-major), where the wave, timer and eggs are."""
+
+
+def hud_blank(
+    windows: int, cells: int, chance: float, rng: np.random.Generator
+) -> tuple[torch.Tensor, np.ndarray]:
+    """Which grid-cell numbers each window blanks (``--blank-hud``): the top
+    HUD's cells (wave, timer, eggs; the special's gauge) in a share
+    ``chance`` of the windows, the text box's in another, independently.
+    Returns bool ``[windows, cells]`` and the windows whose top HUD is
+    blanked (their scene's top-left cell goes too)."""
+    blank = np.zeros((windows, cells), bool)
+    top = rng.random(windows) < chance
+    text = rng.random(windows) < chance
+    blank[np.ix_(top, hud_cell_dims("top"))] = True
+    blank[np.ix_(text, hud_cell_dims("text"))] = True
+    return torch.from_numpy(blank), top
 
 
 def augment_scene(scene: torch.Tensor, dropout: float, noise: float) -> torch.Tensor:
@@ -811,6 +874,19 @@ def main() -> None:
         help="Gaussian noise on the scene features while training, times each "
         "frame's spread over its numbers",
     )
+    parser.add_argument(
+        "--cells",
+        type=Path,
+        help="the IDM's grid cells (cells_encode: <video>/job-NN.npz and "
+        "sessions/<session>/<stem>.npz): the policy reads them beside its tokens",
+    )
+    parser.add_argument(
+        "--blank-hud",
+        type=float,
+        default=0.0,
+        help="with --cells: the share of windows whose HUD cells (top; the text "
+        "box, independently) are blanked while training",
+    )
     parser.add_argument("--pos-weight-cap", type=float, default=10.0)
     parser.add_argument("--component-weight", type=float, default=COMPONENT_WEIGHT)
     parser.add_argument(
@@ -923,6 +999,7 @@ def main() -> None:
             horizons=tuple(args.horizons),
             mask_token=args.present_dropout > 0,
             adversary=args.adversary_weight > 0,
+            cells=GRID_CELLS[0] * GRID_CELLS[1] * GRID_CHANNELS if args.cells else 0,
             **{k: v for k, v in idm["config"].items() if k in sizes}
             | {k: v for k, v in chosen.items() if v},
         )
@@ -934,6 +1011,8 @@ def main() -> None:
             }
         counts = init_from_idm(model, idm)
         print(f"from {args.init_idm}: {counts['copied']} tensors copied")
+        if model.cell_project is not None:  # the IDM's projection of its cells
+            model.cell_project.copy_(model.encoder.project.weight.detach())
     else:
         saved = load_checkpoint(args.init)
         run = Path(saved["args"]["cache"]).name if saved["args"].get("cache") else None
@@ -947,6 +1026,10 @@ def main() -> None:
             raise SystemExit(f"{args.init} has no mask token (--present-dropout)")
         if args.adversary_weight > 0 and not model.config.adversary:
             raise SystemExit(f"{args.init} has no adversary (--adversary-weight)")
+        if bool(model.config.cells) != bool(args.cells):
+            raise SystemExit(
+                f"{args.init} {'reads' if model.config.cells else 'does not read'} grid cells (--cells)"
+            )
         print(f"from {args.init} (step {saved['step']})")
     args.cache = args.cache or CACHE / run
     args.out.mkdir(parents=True, exist_ok=True)
@@ -958,11 +1041,12 @@ def main() -> None:
     if model.config.scene and not args.scene:
         raise SystemExit("the policy reads scene features: --scene")
     scene = args.scene if model.config.scene else None
+    cells = args.cells if model.config.cells else None
     own_train = session_token_tracks(
-        sessions, splits["train"], args.cache / "sessions", scene
+        sessions, splits["train"], args.cache / "sessions", scene, cells
     )
     val_tracks = session_token_tracks(
-        sessions, splits["val"], args.cache / "sessions", scene
+        sessions, splits["val"], args.cache / "sessions", scene, cells
     )
     bias = np.mean([t.bias for t in own_train], 0).astype(np.float32)
     coefs = [t.turn_coef for t in own_train if not np.isnan(t.turn_coef).any()]
@@ -986,13 +1070,18 @@ def main() -> None:
             kept = {j for j in jobs if j in held or j.split("/")[0] in held}
             jobs -= kept
             azu_tracks = corpus_tracks(
-                args.cache, coef, bias, weight, kept, scene=scene
+                args.cache, coef, bias, weight, kept, scene=scene, cells=cells
             )
         if args.subset:
             chosen = held_out(args.subset)
             jobs = {j for j in jobs if j in chosen or j.split("/")[0] in chosen}
         if args.stream:  # imported here: it imports this module
-            from agentzero.policy.stream import StreamWindows, ensure_pack, to_float
+            from agentzero.policy.stream import (
+                StreamWindows,
+                ensure_cells,
+                ensure_pack,
+                to_float,
+            )
 
             weights = None
             if args.frame_weights:
@@ -1001,8 +1090,11 @@ def main() -> None:
                     k.replace("__", "/"): saved[k].astype(np.float32)
                     for k in saved.files
                 }
+            pack = ensure_pack(args.cache, args.corpus_dir, scene)
+            if cells is not None:
+                ensure_cells(pack, cells)
             train_set = StreamWindows(
-                ensure_pack(args.cache, args.corpus_dir, scene),
+                pack,
                 jobs,
                 args.context,
                 args.lead,
@@ -1011,11 +1103,20 @@ def main() -> None:
                 scene is not None,
                 weights,
                 extra_targets(model.config),
+                cells is not None,
             )
             train_tracks = train_set.names
         else:
             train_tracks = corpus_tracks(
-                args.cache, coef, bias, weight, jobs, device, args.int8_tokens, scene
+                args.cache,
+                coef,
+                bias,
+                weight,
+                jobs,
+                device,
+                args.int8_tokens,
+                scene,
+                cells,
             )
         labelled = len(list(args.cache.glob("*/job-*.npz")))
         print(
@@ -1132,6 +1233,25 @@ def main() -> None:
         batch = to_device(batch, device)
         if args.stream:
             batch = to_float(batch)
+        if "cells" in batch:  # the grid cells into the tokens (--cells)
+            blank = None
+            if args.blank_hud > 0:
+                blank, top = hud_blank(
+                    len(batch["cells"]),
+                    batch["cells"].shape[-1],
+                    args.blank_hud,
+                    span_rng,
+                )
+                blank = blank.to(device)
+                if "scene" in batch and top.any():  # the scene's top-left cell too
+                    gone = torch.zeros(
+                        len(top), 1, batch["scene"].shape[-1], dtype=torch.bool
+                    )
+                    gone[np.ix_(np.flatnonzero(top), [0], SCENE_TOP_LEFT)] = True
+                    batch["scene"] = batch["scene"].masked_fill(gone.to(device), 0)
+            batch["tokens"] = model.fold_cells(
+                batch["tokens"].float(), batch.pop("cells").float(), blank
+            )
         if "scene" in batch and (args.scene_dropout or args.scene_noise):
             batch["scene"] = augment_scene(
                 batch["scene"], args.scene_dropout, args.scene_noise

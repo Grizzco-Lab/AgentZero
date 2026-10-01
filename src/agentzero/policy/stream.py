@@ -191,6 +191,56 @@ def ensure_pack(cache: Path, corpus: Path, scene: Path | None) -> Path:
     return out
 
 
+CELLS_FILES = ("cells.i8", "cells.json", "cells-scales.npy")
+"""The grid cells beside a pack (:func:`pack_cells`)."""
+
+
+def pack_cells(pack: Path, cells: Path) -> None:
+    """Write beside ``pack`` the IDM's grid cells of its jobs that ``cells``
+    holds (:func:`~agentzero.policy.tokens.load_cells`: each token's
+    frame's cells), int8 with a step per job and number
+    (``cells-scales.npy``), and ``cells.json``: those jobs with their first
+    row in ``cells.i8``."""
+    from agentzero.policy.tokens import load_cells
+
+    meta = json.loads((pack / "tracks.json").read_text())
+    jobs, steps, row, width = [], [], 0, 0
+    started = time.time()
+    partial = pack / "cells.i8.part"
+    with partial.open("wb") as sink:
+        for t in meta["tracks"]:
+            if not (cells / f"{t['name']}.npz").is_file():
+                continue
+            values = load_cells(cells, t["name"], t["frames"])
+            quant, step = quantized(values, t["first"])
+            sink.write(quant.numpy().tobytes())
+            steps.append(step.numpy())
+            jobs.append({"name": t["name"], "row": row, "frames": t["frames"]})
+            row += t["frames"]
+            width = values.shape[1]
+    partial.replace(pack / "cells.i8")
+    np.save(pack / "cells-scales.npy", np.stack(steps) if steps else np.zeros((0, 0)))
+    (pack / "cells.json").write_text(json.dumps({"width": width, "jobs": jobs}) + "\n")
+    print(
+        f"packed the cells of {len(jobs)} jobs ({row} frames) in {time.time() - started:.0f} s",
+        flush=True,
+    )
+
+
+def ensure_cells(pack: Path, cells: Path) -> None:
+    """The pack's cells (:func:`pack_cells`), written again when the jobs
+    with cells in ``cells`` are not the ones packed."""
+    meta = json.loads((pack / "tracks.json").read_text())
+    have = [t["name"] for t in meta["tracks"] if (cells / f"{t['name']}.npz").is_file()]
+    done = pack / "cells.json"
+    if (
+        done.is_file()
+        and [j["name"] for j in json.loads(done.read_text())["jobs"]] == have
+    ):
+        return
+    pack_cells(pack, cells)
+
+
 class StreamWindows(Dataset):
     """Windows of a pack's jobs (those in ``names``, all for None) with the
     actions ``lead`` frames later, as
@@ -219,6 +269,7 @@ class StreamWindows(Dataset):
         scene: bool = False,
         weights: dict[str, np.ndarray] | None = None,
         extra: int = 0,
+        cells: bool = False,
     ):
         if lead < 1:
             raise ValueError("lead must be at least 1: the frames would show it")
@@ -251,6 +302,21 @@ class StreamWindows(Dataset):
         self.frames = frames[chosen]
         self.extra = extra
         self.files = None
+        self.cell_row = self.cell_scale = None
+        if cells:  # (pack_cells)
+            packed = json.loads((pack / "cells.json").read_text())
+            where = {j["name"]: (k, j["row"]) for k, j in enumerate(packed["jobs"])}
+            missing = [n for n in self.names if n not in where]
+            if missing:
+                raise ValueError(
+                    f"{len(missing)} chosen jobs have no cells in {pack} ({missing[0]}, ...)"
+                )
+            scales = np.load(pack / "cells-scales.npy")
+            self.cell_row = np.array([where[n][1] for n in self.names], np.int64)
+            self.cell_scale = scales[[where[n][0] for n in self.names]].astype(
+                np.float32
+            )
+            self.cell_width = int(packed["width"])
 
     def __len__(self) -> int:
         return int(self.ends[-1]) if len(self.ends) else 0
@@ -270,8 +336,9 @@ class StreamWindows(Dataset):
             flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)  # no CRLF on Windows
             self.files = {
                 name: os.open(self.pack / name, flags)
-                for name in ("tokens.i8", "frames.bin", "scene.i8")
-                if name != "scene.i8" or self.scene_scale is not None
+                for name in ("tokens.i8", "frames.bin", "scene.i8", "cells.i8")
+                if (name != "scene.i8" or self.scene_scale is not None)
+                and (name != "cells.i8" or self.cell_row is not None)
             }
         index = np.asarray(indices, np.int64)
         k = np.searchsorted(self.ends, index, side="right")
@@ -310,6 +377,13 @@ class StreamWindows(Dataset):
         }
         if weight is not None:
             batch["weight"] = torch.from_numpy(weight)
+        if self.cell_row is not None:
+            cells = np.empty((b, t, self.cell_width), np.int8)
+            for i in range(b):
+                row = int(self.cell_row[k[i]] + start[i])
+                read_into(self.files["cells.i8"], cells[i], row * self.cell_width)
+            batch["cells"] = torch.from_numpy(cells)
+            batch["cell_scale"] = torch.from_numpy(self.cell_scale[k])
         if self.scene_scale is not None:
             first = start // EVERY
             rows = (start + t - 1) // EVERY - first + 1
@@ -335,6 +409,8 @@ def to_float(batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
     batches are: float tokens, and each frame's scene features."""
     out = dict(batch)
     out["tokens"] = out.pop("tokens").float() * out.pop("token_scale")[:, None]
+    if "cells" in out:
+        out["cells"] = out.pop("cells").float() * out.pop("cell_scale")[:, None]
     if "scene" in out:
         scene, index = out.pop("scene"), out.pop("scene_index")
         rows = torch.arange(len(scene), device=scene.device)[:, None]

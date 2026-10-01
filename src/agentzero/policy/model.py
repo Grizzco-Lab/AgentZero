@@ -148,6 +148,12 @@ class PolicyConfig:
     logits; the mean left stick; the total camera turn), trained beside the
     action (``agentzero-policy-tokens --horizons``); play does not read
     them."""
+    cells: int = 0
+    """Numbers of the IDM's grid cells read beside each token (its 3 x 5
+    cells x 64 channels, 960, the vector its frame encoder projects to the
+    frame's vector; :data:`HUD_CELLS`), 0 for none: added to the token
+    through ``cell_proj``, which starts at zero, so a policy starts as one
+    without them (``agentzero-policy-tokens --cells``)."""
     chunk: int = 1
     """Target frames predicted at each position (action chunking, as ACT):
     the action ``lead`` frames later and the ``chunk - 1`` after it, the
@@ -353,6 +359,22 @@ CHUNK_PARTS = (
 turn heads)."""
 
 
+GRID_CELLS = (3, 5)
+"""The IDM's grid (rows, columns) whose cells ``PolicyConfig.cells`` reads."""
+
+HUD_CELLS = {"top": ((0, 0), (0, 1), (0, 4)), "text": ((2, 1), (2, 2), (2, 3))}
+"""The grid cells the HUD covers: the wave, timer and eggs (top left) and
+the special's gauge (top right); Mr. Grizz's text box (bottom middle)."""
+
+
+def hud_cell_dims(part: str, channels: int = 64) -> np.ndarray:
+    """The numbers of a frame's cells (channel-major, as the IDM's
+    ``GridPool`` flattens them) that the HUD part covers."""
+    rows, cols = GRID_CELLS
+    cells = [r * cols + c for r, c in HUD_CELLS[part]]
+    return np.array([ch * rows * cols + k for ch in range(channels) for k in cells])
+
+
 def chunk_width(turn: bool) -> int:
     """Logits a chunk offset's row holds."""
     return sum(
@@ -435,6 +457,16 @@ class Policy(nn.Module):
             nn.Linear(width, len(c.horizons) * HORIZON_WIDTH) if c.horizons else None
         )
         self.adversary = copy.deepcopy(self.heads) if c.adversary else None
+        self.cell_proj = nn.Linear(c.cells, c.d_model) if c.cells else None
+        if self.cell_proj is not None:
+            nn.init.zeros_(self.cell_proj.weight)
+            nn.init.zeros_(self.cell_proj.bias)
+            self.register_buffer("cell_project", torch.zeros(c.d_model, c.cells))
+            """The IDM's projection of the cells to its frame vector (its
+            ``encoder.project`` weight), which takes a blanked cell's share
+            out of a token (:meth:`fold_cells`)."""
+        else:
+            self.cell_project = None
         self.register_buffer(
             "button_thresholds", torch.full((len(BUTTON_NAMES),), BUTTON_THRESHOLD)
         )
@@ -468,6 +500,26 @@ class Policy(nn.Module):
             t = x.shape[1]
             x = x + self.flow(pad_history(frames, history)[:, -t - 1 :])[:, 1:]
         return x
+
+    def fold_cells(
+        self,
+        tokens: torch.Tensor,
+        cells: torch.Tensor,
+        blank: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """``[B, T, d_model]`` tokens with the frames' ``[B, T, cells]`` grid
+        cells added through ``cell_proj``; ``blank`` (bool ``[B, cells]`` or
+        ``[B, T, cells]``) zeroes those numbers of the cells, and takes their
+        share out of the tokens too (through the IDM's projection, as if the
+        frame encoder had seen them zero)."""
+        cells = cells.to(tokens.dtype)
+        if blank is not None:
+            if blank.dim() == 2:
+                blank = blank[:, None].expand_as(cells)
+            removed = torch.where(blank, cells, torch.zeros_like(cells))
+            tokens = tokens - removed @ self.cell_project.to(tokens.dtype).T
+            cells = cells - removed
+        return tokens + self.cell_proj(cells)
 
     def states(
         self, tokens: torch.Tensor, scene: torch.Tensor | None = None
