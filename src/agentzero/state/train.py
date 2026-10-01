@@ -317,18 +317,8 @@ def main() -> None:
         ),
         flush=True,
     )
-    (args.out / "args.json").write_text(
-        json.dumps(
-            {
-                **vars(args),
-                "store": str(args.store),
-                "out": str(args.out),
-                "splits": str(args.splits),
-            },
-            indent=1,
-        )
-        + "\n"
-    )
+    arguments = {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}
+    (args.out / "args.json").write_text(json.dumps(arguments, indent=1) + "\n")
     init = functools.partial(exit_with, os.getpid())
     sampler = RandomSampler(
         train, replacement=True, num_samples=args.steps * args.batch
@@ -399,6 +389,8 @@ def main() -> None:
                 "s_per_step": (now - step_started) / 10,
             }
             row.update({k: v / 10 for k, v in running.items()})
+            if device.type == "cuda":
+                row["gpu_gib"] = round(torch.cuda.max_memory_reserved() / 2**30, 2)
             log(row)
             running.clear()
             step_started = now
@@ -438,8 +430,14 @@ def main() -> None:
                 )
                 break
     hours = (time.time() - started) / 3600
+    memory = (
+        f"; {torch.cuda.max_memory_reserved() / 2**30:.1f} GiB of GPU memory"
+        if device.type == "cuda"
+        else ""
+    )
     print(
-        f"done; best val loss {best:.3f}; {step + 1} steps in {hours:.2f} h", flush=True
+        f"done; best val loss {best:.3f}; {step + 1} steps in {hours:.2f} h{memory}",
+        flush=True,
     )
 
 
