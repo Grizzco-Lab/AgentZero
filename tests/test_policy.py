@@ -1383,3 +1383,25 @@ def test_cells_reach_the_windows_shifted_as_the_tokens(tmp_path):
     for i, n in enumerate([0, 5]):
         error = (batch["cells"][i] - windows[n]["cells"].float()).abs().numpy()
         assert (error <= step / 2 + 1e-3).all()
+
+
+@torch.no_grad()
+def test_a_cells_policy_streams_as_its_whole_window():
+    # The grid cells fold into the tokens on the frames path too, live (one
+    # frame at a time, the frames before as history) as over the window
+    torch.manual_seed(0)
+    model = Policy(replace(TINY, cells=15 * 64), pretrained=False).eval()
+    torch.nn.init.normal_(model.cell_proj.weight, std=0.05)
+    frames = random_frames(1, 10, seed=2)
+    stream = Stream(model)
+    steps = [stream.step(frame) for frame in frames[0]]
+    whole = model(frames[:, :8])
+    for i in range(8):
+        for key in whole:
+            torch.testing.assert_close(
+                steps[i][key][:, 0], whole[key][:, i], atol=1e-4, rtol=1e-4
+            )
+    plain = Policy(TINY, pretrained=False).eval()
+    plain.load_state_dict(model.state_dict(), strict=False)
+    a, b = plain(frames[:, :8]), model(frames[:, :8])
+    assert not torch.allclose(a["buttons"], b["buttons"])  # the cells change it

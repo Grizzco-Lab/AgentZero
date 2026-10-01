@@ -493,12 +493,25 @@ class Policy(nn.Module):
 
     def tokens(self, frames: torch.Tensor, history: int = 0) -> torch.Tensor:
         """The per-frame parts: uint8 ``[B, history + T, 3, H, W]`` ->
-        ``[B, T, d_model]`` (video features plus cell motion)."""
-        x = self.encoder(frames, history)
+        ``[B, T, d_model]`` (video features plus cell motion; with
+        ``cell_proj``, the frames' grid cells folded in, :meth:`fold_cells`)."""
+        captured = []
+        hook = None
+        if self.cell_proj is not None:  # the grid cells the frame vectors came from
+            hook = self.encoder.pool.register_forward_hook(
+                lambda m, i, o: captured.append(o)
+            )
+        try:
+            x = self.encoder(frames, history)
+        finally:
+            if hook is not None:
+                hook.remove()
         if self.flow is not None:
             # Motion of each output frame since the frame before it
             t = x.shape[1]
             x = x + self.flow(pad_history(frames, history)[:, -t - 1 :])[:, 1:]
+        if captured:
+            x = self.fold_cells(x, torch.cat(captured).view(x.shape[0], x.shape[1], -1))
         return x
 
     def fold_cells(
