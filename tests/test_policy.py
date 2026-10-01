@@ -18,7 +18,7 @@ import torch
 
 from agentzero.data.controller import BUTTON_NAMES
 from agentzero.data.dataset import open_video_file
-from agentzero.idm.actions import STICK_CENTER, probabilities, turn
+from agentzero.idm.actions import STICK, STICK_CENTER, probabilities, turn
 from agentzero.idm.model import IDM, IDMConfig
 from agentzero.idm.predict import predict_frames
 from agentzero.policy import play
@@ -27,18 +27,25 @@ from agentzero.policy.actions import (
     LEAD_FRAMES,
     SAMPLE_ODDS,
     SAMPLE_ODDS_OTHER,
+    STICK_MIN_HOLD,
+    STICK_ODDS,
+    STICK_REST_BINS,
     STICK_SMOOTH,
     ButtonLatch,
     ButtonSampler,
+    StickSampler,
     StickSmoother,
     camera_as_gyro,
     from_replay,
+    joint_stick,
     latch,
     lead_frames,
     neutral_action,
     replay_action,
     replay_line,
     sample_odds,
+    stick_odds,
+    stick_rest,
     tune_latch,
 )
 from agentzero.policy.corpus import policy_tokens
@@ -653,22 +660,24 @@ def test_button_latch():
 
 
 def test_stick_smoother():
-    right = np.array([STICK_CENTER + 1700, STICK_CENTER, 1000, 3000])
-    left = np.array([STICK_CENTER - 1700, STICK_CENTER, 1000, 3000])
-    rest = np.array([STICK_CENTER, STICK_CENTER, 1000, 3000])
+    lx, ly = stick_rest()
+    right = np.array([lx + 1700, ly, 1000, 3000])
+    left = np.array([lx - 1700, ly, 1000, 3000])
+    rest = np.array([lx, ly, 1000, 3000])
     smoother = StickSmoother()
     # A push is reached gradually, the right stick left as it is
     pushes = [smoother.step(right) for _ in range(20)]
-    assert pushes[0][0] == pytest.approx(STICK_CENTER + STICK_SMOOTH * 1700)
-    assert pushes[-1][0] == pytest.approx(STICK_CENTER + 1700, abs=1)
+    assert pushes[0][0] == pytest.approx(lx + STICK_SMOOTH * 1700)
+    assert pushes[0][1] == pytest.approx(ly)
+    assert pushes[-1][0] == pytest.approx(lx + 1700, abs=1)
     assert all(p[2] == 1000 and p[3] == 3000 for p in pushes)
     # Letting go rests at once, and the average starts again from rest
-    assert smoother.step(rest)[:2].tolist() == [STICK_CENTER, STICK_CENTER]
+    np.testing.assert_allclose(smoother.step(rest)[:2], [lx, ly], atol=1e-3)
     assert smoother.step(right)[0] == pytest.approx(pushes[0][0])
     # Flipping left and right every frame no longer counts as pushed
     smoother.reset()
     flips = [smoother.step(right if i % 2 else left)[0] for i in range(40)]
-    assert max(abs(x - STICK_CENTER) for x in flips[10:]) < 600
+    assert max(abs(x - lx) for x in flips[10:]) < 600
     # A corner stays within the 12 bits; weight 0 changes nothing
     corner = np.array([4095.0, 0.0, STICK_CENTER, STICK_CENTER])
     smoother.reset()
@@ -678,6 +687,121 @@ def test_stick_smoother():
     np.testing.assert_array_equal(StickSmoother(0).step(left), left)
 
 
+def pair_probs(masses: dict[tuple[int, int], float]) -> np.ndarray:
+    """``[11, 11]`` probabilities of the left stick's pairs of bins."""
+    joint = np.zeros((11, 11))
+    for (x, y), mass in masses.items():
+        joint[x, y] = mass
+    return joint / joint.sum()
+
+
+def test_stick_rest_is_the_players():
+    # The player's controller rests at about (2070, 1885): lx's centre bin,
+    # the bin under ly's
+    assert STICK_REST_BINS == (5, 4)
+    assert STICK.encode(np.array([2070.0, 1885.0])).tolist() == [5, 4]
+    np.testing.assert_allclose(stick_rest(), STICK.centers()[[5, 4]])
+
+
+def test_joint_stick():
+    g = np.random.default_rng(0)
+    sticks = g.dirichlet(np.ones(11), (3, 4))
+    joint = joint_stick({"sticks": sticks})
+    assert joint.shape == (3, 11, 11)
+    np.testing.assert_allclose(joint.sum((-2, -1)), 1)
+    np.testing.assert_allclose(joint.sum(-1), sticks[:, 0])
+    np.testing.assert_allclose(joint.sum(-2), sticks[:, 1])
+    own = g.dirichlet(np.ones(121), 3).reshape(3, 11, 11)
+    np.testing.assert_array_equal(
+        joint_stick({"sticks": sticks, "stick_joint": own}), own
+    )
+
+
+def test_stick_odds():
+    assert stick_odds(1.0) == pytest.approx(STICK_ODDS[1.0])
+    assert stick_odds(3.0) == pytest.approx(STICK_ODDS[3.0])
+    # Between the calibrations log-linear, outside them the nearest
+    press, release = stick_odds(2.0)
+    assert STICK_ODDS[1.0][0] < press < STICK_ODDS[3.0][0]
+    assert STICK_ODDS[3.0][1] < release < STICK_ODDS[1.0][1]
+    assert stick_odds(0.5) == pytest.approx(STICK_ODDS[1.0])
+    assert stick_odds(10.0) == pytest.approx(STICK_ODDS[3.0])
+
+
+def pushed_runs(sticks: np.ndarray) -> tuple[np.ndarray, list[int]]:
+    """bool ``[F]`` off rest, and the lengths of the pushes."""
+    pushed = np.abs(sticks - stick_rest()).max(1) > 1
+    edges = np.diff(np.r_[0, pushed.astype(int), 0])
+    lengths = np.flatnonzero(edges == -1) - np.flatnonzero(edges == 1)
+    return pushed, lengths.tolist()
+
+
+def test_stick_sampler_pushes_what_the_argmax_rests():
+    # Each axis's rest bin is its most likely, yet a push in one of four
+    # directions holds 9/10 of the mass: the argmax rests the stick, the
+    # draws push it, held, in one direction at a time
+    spread = pair_probs(
+        {(5, 4): 0.1, (10, 4): 0.225, (0, 4): 0.225, (5, 10): 0.225, (5, 0): 0.225}
+    )
+    assert spread.sum(1).argmax() == 5 and spread.sum(0).argmax() == 4
+    sampler = StickSampler(rng=np.random.default_rng(0))
+    sticks = np.array([sampler.step(spread) for _ in range(3000)])
+    pushed, lengths = pushed_runs(sticks)
+    assert pushed.mean() > 0.6 and min(lengths) >= STICK_MIN_HOLD
+    # A push keeps its direction: few changes against a draw a frame
+    angle = np.arctan2(*(sticks[pushed] - stick_rest())[:, ::-1].T)
+    turns = (np.abs(np.angle(np.exp(1j * np.diff(angle)))) > np.pi / 4).mean()
+    assert turns < 0.1
+    # A push towards one pair reaches it; rest held keeps the stick at rest
+    right = pair_probs({(10, 4): 0.9, (5, 4): 0.1})
+    sampler = StickSampler(rng=np.random.default_rng(1))
+    sticks = np.array([sampler.step(right) for _ in range(300)])
+    pushed, _ = pushed_runs(sticks)
+    assert pushed.mean() > 0.75
+    np.testing.assert_allclose(sticks[pushed][-1], [3800, stick_rest()[1]], atol=1)
+    resting = pair_probs({(5, 4): 0.98, (6, 4): 0.02})
+    sampler = StickSampler(rng=np.random.default_rng(2))
+    sticks = np.array([sampler.step(resting) for _ in range(3000)])
+    assert pushed_runs(sticks)[0].mean() < 0.05
+    # The same seed draws the same stick
+    probs = [
+        pair_probs(dict(zip([(5, 4), (10, 4), (5, 10)], g)))
+        for g in np.random.default_rng(3).dirichlet(np.ones(3), 200)
+    ]
+    a = [StickSampler(rng=np.random.default_rng(4)).step(p) for p in probs]
+    b = [StickSampler(rng=np.random.default_rng(4)).step(p) for p in probs]
+    np.testing.assert_array_equal(a, b)
+    with pytest.raises(ValueError):
+        StickSampler(aim=0)
+
+
+def test_stick_sampler_follows_a_new_direction():
+    # Pushed right, then the push mass goes up: within a few frames the
+    # stick points up
+    sampler = StickSampler(rng=np.random.default_rng(0))
+    right = pair_probs({(10, 4): 0.95, (5, 4): 0.05})
+    up = pair_probs({(5, 10): 0.95, (5, 4): 0.05})
+    for _ in range(30):
+        sampler.step(right)
+    first = [sampler.step(up) for _ in range(30)]
+    angle = [np.degrees(np.arctan2(*(s - stick_rest())[::-1])) for s in first]
+    assert abs(angle[-1] - 90) < 5 and sum(abs(a - 90) > 45 for a in angle) < 10
+    # A push held across skipped frames still lets go as often
+    rng = np.random.default_rng(1)
+
+    def lets_go(gap):
+        sampler = StickSampler(rng=rng)
+        for _ in range(20):
+            sampler.step(right)
+        steps = [
+            sampler.step(pair_probs({(5, 4): 0.9, (10, 4): 0.1}), gap)
+            for _ in range(60 // gap)
+        ]
+        return pushed_runs(np.array(steps))[0].mean() < 0.5
+
+    assert lets_go(1) and lets_go(3)
+
+
 @torch.no_grad()
 def test_play_smooths_the_left_stick():
     model = tiny_policy()
@@ -685,12 +809,36 @@ def test_play_smooths_the_left_stick():
     torch.nn.init.zeros_(model.heads["lx"].bias)
     model.heads["lx"].bias[-1] = 50.0  # pushed all the way right
     frames = [(f, time.monotonic(), i) for i, f in enumerate(random_frames(1, 3)[0])]
-    raw = play.run(model, iter(frames), log=io.StringIO(), stick_smooth=0)
-    smooth = play.run(model, iter(frames), log=io.StringIO())
+    options = {"log": io.StringIO(), "stick_mode": "mode"}
+    raw = play.run(model, iter(frames), stick_smooth=0, **options)
+    smooth = play.run(model, iter(frames), **options)
     assert [a["left_stick"][0] for a in raw["actions"]] == [3800] * 3
     lx = [a["left_stick"][0] for a in smooth["actions"]]
     assert lx[0] == round(STICK_CENTER + STICK_SMOOTH * 1700)
     assert lx[0] < lx[1] < lx[2] < 3800
+
+
+@torch.no_grad()
+def test_play_draws_the_left_stick():
+    # Each axis's rest bin is its most likely (0.4), the push mass 0.84:
+    # the most likely bins rest the stick, the draws push it
+    model = tiny_policy()
+    for name, rest in (("lx", 5), ("ly", 4)):
+        torch.nn.init.zeros_(model.heads[name].weight)
+        probs = torch.full((11,), 1e-6)
+        probs[[rest, 0, 10]] = torch.tensor([0.4, 0.3, 0.3])
+        model.heads[name].bias.copy_(probs.log())
+    frames = [(f, time.monotonic(), i) for i, f in enumerate(random_frames(1, 120)[0])]
+
+    def left(**options):
+        out = play.run(model, iter(frames), log=io.StringIO(), **options)
+        return np.array([a["left_stick"] for a in out["actions"]], np.float64)
+
+    rest = np.round(stick_rest())
+    assert (left(stick_mode="mode") == rest).all()
+    drawn = left(seed=0)
+    assert (np.abs(drawn - rest).max(1) > 600).mean() > 0.5
+    np.testing.assert_array_equal(left(seed=0), drawn)
 
 
 def test_tune_latch_stops_the_flicker():

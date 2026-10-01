@@ -537,6 +537,48 @@ a minute in the three runs where the latch pressed nothing at all.
 as the latch (A 0.57, Y 0.58) but starts fewer where the probabilities are
 low (ZR 7.5 a minute on the live runs).
 
+**The left stick's pushes are drawn too.** Each stick axis is its own
+categorical over bins, and taking each axis's most likely bin rests the
+stick wherever the policy spreads a push over directions: each axis's rest
+bin is then its most likely one although rest as a whole is not. Your
+controller rests the left stick in lx's centre bin and ly's next one
+(about 2070, 1885), so the push mass is one less the product of those two
+bins' probabilities. Pushed or not is a held state driven by the push mass,
+as a press is by its button's probability (`StickSampler` in
+`src/agentzero/policy/actions.py`, the same odds rule as the buttons, with
+`press` 0.022 and `release` 0.34 at a push mass of one half, at least 4
+frames a push); a push's direction is drawn among 16 sectors when it starts
+and kept while the policy backs it (the mass's mean within 60 degrees of
+it, drawn again sooner the more another direction holds), its length
+likewise; then the moving average. The odds are calibrated as the buttons'
+were, on your three held-out jobs, open loop with the true context, the
+median of four checkpoints (advbs, f12-yes and their second seeds):
+
+| | You | Most likely bins | Drawn |
+|---|---|---|---|
+| Frames pushed | 85% | 77–78% | 84–86% |
+| Pushes a minute | 21 | 47–51 | 23 |
+| Mean push (frames) | 72 | 27–29 | 64–67 |
+| Pushes of 1–2 frames | 1% | 31–33% | 1% |
+| Reversals a second | 0.07 | 0.13–0.20 | 0.06–0.08 |
+| Pushed frames agreeing with yours | | 82–83% | 85–86% |
+| Direction, cosine to yours while both push | | 0.67–0.68 | 0.60–0.61 |
+| Push starts / stops, F1 within 4 frames | | 0.22–0.24 / 0.25–0.28 | 0.17–0.19 / 0.16–0.17 |
+
+Holding a direction costs some agreement with yours, and the draws time
+starts and stops less well than the argmax, which starts twice as many.
+On the bot's live run of 30 September 20:51, which never walked (advbs,
+replayed offline on the frames it saw), the argmax pushed 0.6% of the
+frames; the push mass passed one half at 15% of them, and both axes rested
+at 96% of those, but mostly the policy expected rest itself (a mean push
+mass of 0.29, against 0.89 on your held-out jobs): the draws would have
+pushed 7% of the frames (4 to 10%), in pushes of about 7 frames. Your own
+starts and stops follow the push mass's odds only to the power 0.3; at
+`--stick-temperature 3` (odds calibrated there as well) the draws follow it
+as loosely, push as often and as long on your jobs but time it worse
+(starts F1 0.13), and push 31% of that run. `--stick mode` takes each
+frame's most likely bins as before.
+
 ## Salmon Run detector
 
 `src/agentzero/detect/` trains an object detector on the frames labeled in

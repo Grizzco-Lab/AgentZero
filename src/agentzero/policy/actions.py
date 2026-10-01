@@ -50,14 +50,48 @@ one of two ways:
   probability that stays just under its threshold never presses, so a
   policy unsure of itself there never starts anything.
 
-**The left stick's direction.** Each frame's stick takes its most likely
-bin on its own, so where the model is torn between directions the stick
-jumps between them: open loop on the player's held-out sessions it
-reversed (turned by more than 90 degrees from one frame to the next while
-pushed) 0.84 times a second, live in real waves 1.23, the player 0.03. A
-causal moving average of the stick's vector (:class:`StickSmoother`,
-:data:`STICK_SMOOTH`) takes that to none, live runs' sent sticks too, with
-the same agreement with the player's stick.
+**The left stick.** Each of its axes is its own categorical over bins, and
+taking each axis's most likely bin welds the stick to rest wherever the
+policy spreads a push over directions: each axis's rest bin is then its
+most likely one although rest as a whole is not (the player's controller
+rests in the bins :data:`STICK_REST_BINS`, so the push mass is one less
+the product of those two bins' probabilities). Open loop on the player's
+held-out jobs (advbs, true context) the push mass passes one half at 93%
+of the frames, and at 16% of those both axes' most likely bins are rest;
+the argmax rests the stick at 21% of the frames (the player 15%) and
+flickers, 48 pushes a minute where the player makes 21, a third of them
+1 or 2 frames long. On the bot's live run of 30 September 20:51, which
+never walked (replayed offline through the same checkpoint on the frames
+it saw: the argmax's bins are the live ones at 98.5% of the frames), the
+push mass passed one half at 15% of the frames and both axes rested at
+96% of those, but mostly the policy expected rest itself (a mean push
+mass of 0.29 against 0.89 on the held-out jobs). So the stick's pushes are
+drawn (:class:`StickSampler`): pushed or not is a held state driven by
+the push mass, as a press is by its button's probability, calibrated to
+push as often and as long as the player (:data:`STICK_ODDS`); a push's
+direction is drawn when it starts and kept while the policy backs it,
+its length likewise. Open loop on the held-out jobs (four checkpoints) the
+draws push 84 to 86% of the frames (the player 85%, the argmax 77 to 78%),
+23 times a minute for 64 to 67 frames on average (the player 21 for 72;
+the argmax 47 to 51 for 27 to 29), 1% of them 1 or 2 frames long (the
+player 1%, the argmax 31 to 33%), and the pushed frames agree with the
+player's at 85 to 86% (the argmax 82 to 83%); their direction agrees less
+with the player's than each frame's most likely bins (cosine 0.60 to 0.61
+against 0.67 to 0.68 while both push, r 0.45 against 0.53 to 0.54), and
+they time pushes' starts and stops less well (F1 within 4 frames 0.17 to
+0.19 and 0.16 to 0.17; the argmax, which starts twice as many, 0.22 to
+0.24 and 0.25 to 0.28). On the live run above they would have pushed 7% of
+the frames (4 to 10%, 16 draws, in pushes of 7 frames), the argmax 0.6%;
+on the next one (20:55) 53%, the argmax 50%.
+
+A causal moving average of the stick's vector (:class:`StickSmoother`,
+:data:`STICK_SMOOTH`) then smooths what is left: each frame's most likely
+bins jump between directions where the model is torn between them (open
+loop on the player's held-out sessions the stick reversed, turning by more
+than 90 degrees from one frame to the next while pushed, 0.84 times a
+second, live in real waves 1.23, the player 0.03), which the average takes
+to none, live runs' sent sticks too, with the same agreement with the
+player's stick.
 
 **The camera as gyro alone.** Players turn sideways with gyro yaw and the
 right stick's x together, because a wrist cannot keep twisting one way; the
@@ -84,7 +118,7 @@ import numpy as np
 from scipy.special import expit, logit
 
 from agentzero.data.controller import BUTTON_NAMES
-from agentzero.idm.actions import STICK_CENTER
+from agentzero.idm.actions import STICK, STICK_BINS, STICK_CENTER
 
 FRAME_MS = 1000 / 30
 """Duration of a frame at the policy's 30 fps."""
@@ -227,6 +261,34 @@ PRESS_BAND = (0.5, 1.5)
 """How many presses a tuned latch may make, as shares of the player's."""
 
 
+STICK_REST_BINS = (5, 4)
+"""The left stick's rest as bins (lx, ly): the player's Pro Controller rests
+its left stick at about (2070, 1885) raw, in lx's centre bin and in the bin
+below ly's (1707 to 1978), in their sessions and in the IDM's labels of the
+corpus alike (21 to 27% of the frames, the most frequent pair; the next
+pairs are full pushes); so a policy rests the stick there, at
+:func:`stick_rest`."""
+
+
+def stick_rest() -> np.ndarray:
+    """float ``[2]``: the left stick at rest, raw (lx, ly): the centres of
+    :data:`STICK_REST_BINS` (2100, 1847.2), what decoding sends while the
+    policy rests it."""
+    return STICK.centers()[list(STICK_REST_BINS)].astype(np.float64)
+
+
+def joint_stick(probs: dict[str, np.ndarray]) -> np.ndarray:
+    """float ``[..., STICK_BINS, STICK_BINS]``: the probability of each pair
+    of the left stick's bins (lx, ly), from
+    :func:`~agentzero.idm.actions.probabilities`: a joint head's
+    (``stick_joint``), else the product of the two axes' heads, independent
+    as they are trained."""
+    if "stick_joint" in probs:
+        return np.asarray(probs["stick_joint"])
+    sticks = np.asarray(probs["sticks"])
+    return sticks[..., 0, :, None] * sticks[..., 1, None, :]
+
+
 STICK_SMOOTH = 0.35
 """Weight of the newest frame in :class:`StickSmoother`'s average (about
 60 ms at 30 fps). Open loop on the player's held-out sessions (policy
@@ -240,16 +302,17 @@ same average lowered its correlation with the player's (0.50 to 0.46)."""
 
 class StickSmoother:
     """The left stick through an exponential moving average of its vector
-    from the centre (see the module docs), frame by frame as live play needs
-    it: ``smooth = weight * stick + (1 - weight) * smooth``. A stick the
-    model rests (its centre bin on both axes) rests at once and the average
-    starts again from there, as a player lets go; the average of sticks
-    within the 12-bit range stays in it. ``weight`` 0 (or 1) leaves the
-    stick as it is.
+    from rest (see the module docs), frame by frame as live play needs it:
+    ``smooth = weight * stick + (1 - weight) * smooth``. A stick at rest
+    (:func:`stick_rest`, the rest bins' centres) rests at once and the
+    average starts again from there, as a player lets go; the average of
+    sticks within the 12-bit range stays in it. ``weight`` 0 (or 1) leaves
+    the stick as it is.
     """
 
     def __init__(self, weight: float = STICK_SMOOTH):
         self.weight = float(weight)
+        self.rest = stick_rest()
         self.reset()
 
     def reset(self) -> None:
@@ -262,12 +325,12 @@ class StickSmoother:
         sticks = np.array(sticks, np.float32)
         if not 0 < self.weight < 1:
             return sticks
-        vector = sticks[:2].astype(np.float64) - STICK_CENTER
-        if not vector.any():
+        vector = sticks[:2].astype(np.float64) - self.rest
+        if np.abs(vector).max() < 0.5:
             self.reset()
             return sticks
         self.vector = self.weight * vector + (1 - self.weight) * self.vector
-        sticks[:2] = self.vector + STICK_CENTER
+        sticks[:2] = self.vector + self.rest
         return sticks
 
 
@@ -414,6 +477,235 @@ class ButtonSampler:
         self.pressed = (self.pressed & ~let_go) | start
         self.held = np.where(start, 1, np.where(self.pressed, held + 1, 0))
         return self.pressed.copy()
+
+
+STICK_THRESHOLD = 0.5
+"""The push mass (``1 - P(rest)``) at which :data:`STICK_ODDS` hold: the
+stick's counterpart of a button's press threshold."""
+
+STICK_ODDS = {1.0: (0.022, 0.34), 3.0: (0.032, 0.048)}
+"""The odds of starting a push, and of letting the stick go, in a frame
+where the push mass equals :data:`STICK_THRESHOLD` (:class:`StickSampler`),
+at each temperature they were calibrated at (:func:`stick_odds` between
+them). Calibrated as :data:`SAMPLE_ODDS` were: on the player's three
+held-out jobs of 2026-09-27 (20 minutes the game follows; a frame pushed
+when its pair of bins is not :data:`STICK_REST_BINS`), open loop on each
+policy's probabilities read with the true context (the product of its two
+axes'), so that the draws start pushes as often (21.0 a minute) and hold
+them as long (71.6 frames on average) as the player: per checkpoint (advbs,
+f12-yes and their second seeds; at 1, press 0.018 to 0.032 and release
+0.28 to 0.34), then the median. Fitted on two of the jobs, the third is
+pushed 17 to 26 times a minute against the player's 19 to 24 there.
+
+At 1 the odds of a start or a stop follow the push mass's odds as they
+are; the player's own, fitted directly to when they start and stop pushing
+given advbs's push mass, rise with its odds only to the power 0.34 (start)
+and 0.27 (stop): the push mass foretells their pushes loosely. At 3 the
+draws follow it as loosely: offline they push as often and as long but
+time it worse (onset F1 within 4 frames 0.13 against 0.17 to 0.19 at 1,
+the pushed frames agreeing with the player's at 81% against 85 to 86%),
+and where the push mass is low they push more (on the bot's live run of
+30 September 20:51, 31% of the frames instead of 7%)."""
+
+
+def stick_odds(temperature: float = SAMPLE_TEMPERATURE) -> tuple[float, float]:
+    """The press and release odds of :class:`StickSampler` at
+    ``temperature``: :data:`STICK_ODDS`'s, log-linear in the temperature's
+    log between the temperatures calibrated, the nearest one's outside
+    them."""
+    known = sorted(STICK_ODDS)
+    where = np.log(np.clip(temperature, known[0], known[-1]))
+    logs = np.log([STICK_ODDS[t] for t in known])
+    press, release = (np.interp(where, np.log(known), logs[:, k]) for k in range(2))
+    return float(np.exp(press)), float(np.exp(release))
+
+
+STICK_MIN_HOLD = 4
+"""Fewest frames a drawn push lasts (133 ms): 2% of the player's pushes are
+shorter, a third of the per-axis argmax's."""
+
+STICK_SWITCH = 0.03
+"""``s`` of :class:`StickSampler`'s switch: the per-frame odds that a push's
+direction is drawn again while its cone holds as much of the push mass as
+any other direction's, multiplied by how many times more the best one
+holds. Open loop on the player's held-out jobs, 0.03 keeps the stick
+reversing (by more than 90 degrees from one pushed frame to the next) 0.06
+to 0.08 times a second (four checkpoints), the player's 0.07, with its
+direction within 45 degrees of theirs at 67 to 68% of the frames both push
+(advbs: 0.01 gave 0.04 a second and 67%, 0.08 gave 0.11 and 68%)."""
+
+STICK_CONE = np.pi / 3
+"""Half the width of the cone around a push's direction (60 degrees) whose
+mass backs it and sets its direction and length: wider than 45 degrees
+follows the player's turns a little better (advbs: the cosine to their
+direction 0.615 against 0.604)."""
+
+STICK_SECTORS = 16
+"""Directions a push's is drawn among: sectors of 22.5 degrees, each
+holding the push mass of the pairs of bins pointing into it."""
+
+STICK_AIM = 0.25
+"""The temperature of a push's direction draw: the sectors' masses to the
+power ``1 / aim``, so towards 0 the most likely direction, at 1 as the
+policy gives them; 0.25 to 1 change the agreement with the player's
+direction by 0.01 at most (the push mass's direction is uncertain itself:
+its most likely sector's cosine to the player's is 0.62, the per-axis
+argmax's 0.68)."""
+
+
+class StickSampler:
+    """The left stick drawn from its bins' probabilities, frame by frame as
+    live play needs it (see the module docs): whether it is pushed as a
+    held state, as a button's press is drawn (:class:`ButtonSampler`), and
+    where to as a direction drawn when a push starts and kept while the
+    policy backs it.
+
+    Each frame, ``joint`` ``[STICK_BINS, STICK_BINS]`` gives the probability
+    of each pair of bins (lx, ly) (:func:`joint_stick`). Its push mass, ``1
+    - joint[STICK_REST_BINS]``, drives the held state: released, a push
+    starts with a hazard whose odds follow the push mass's odds against
+    ``threshold``, scaled by ``press``; pushed, it is let go with the
+    inverse, scaled by ``release``, after ``min_hold`` frames. While pushed,
+    the stick's direction and length come from the push mass alone (each
+    pair of bins a vector from rest, :func:`stick_rest`): at a push's start
+    one of :data:`STICK_SECTORS` directions is drawn from their masses at
+    temperature ``aim`` and a quantile ``u`` at random; each frame after,
+    the direction is the mass's circular mean within :data:`STICK_CONE` of
+    it and the length the ``u`` quantile of that cone's lengths, so a
+    policy that keeps its push keeps the stick where it was, and one that
+    turns it turns the stick with it. With odds ``s * best / m`` a frame,
+    for the cone's share ``m`` of the push mass, the largest share ``best``
+    of any sector's cone and ``switch`` ``s``, the direction is drawn
+    again: seldom while the policy backs it as much as any other, within a
+    few frames once another direction holds several times its mass.
+    """
+
+    def __init__(
+        self,
+        threshold: float = STICK_THRESHOLD,
+        press: float | None = None,
+        release: float | None = None,
+        temperature: float = SAMPLE_TEMPERATURE,
+        min_hold: int = STICK_MIN_HOLD,
+        switch: float = STICK_SWITCH,
+        aim: float = STICK_AIM,
+        rng: np.random.Generator | None = None,
+    ):
+        """
+        Args:
+            threshold: the push mass at which ``press`` and ``release`` hold.
+            press: odds of starting a push in a frame at the threshold
+                (None: :func:`stick_odds`' at ``temperature``).
+            release: odds of letting go in a frame at the threshold (None:
+                :func:`stick_odds`').
+            temperature: above 0, as :class:`ButtonSampler`'s.
+            min_hold: fewest frames a push lasts.
+            switch: ``s`` above: 0 keeps a push's direction while its cone
+                holds any mass, larger draws it again sooner.
+            aim: above 0, the direction draws' temperature.
+            rng: the draws' generator (seeded for repeatable play).
+        """
+        if aim <= 0:
+            raise ValueError("the direction's temperature must be above 0")
+        self.rng = np.random.default_rng() if rng is None else rng
+        calibrated = stick_odds(temperature)
+        press = calibrated[0] if press is None else press
+        release = calibrated[1] if release is None else release
+        self.held = ButtonSampler(
+            [threshold], [press], [release], temperature, min_hold, self.rng
+        )
+        self.switch = float(switch)
+        self.aim = float(aim)
+        self.rest = stick_rest()
+        centers = STICK.centers().astype(np.float64)
+        x = np.repeat(centers - self.rest[0], STICK_BINS)
+        y = np.tile(centers - self.rest[1], STICK_BINS)
+        self.angle = np.arctan2(y, x)
+        """Each pair of bins' direction from rest, ``[STICK_BINS ** 2]``
+        (row-major: lx, then ly)."""
+        self.length = np.hypot(x, y)
+        """Each pair's distance from rest, raw."""
+        width = 2 * np.pi / STICK_SECTORS
+        self.sector = np.rint(self.angle / width).astype(int) % STICK_SECTORS
+        self.rest_index = STICK_REST_BINS[0] * STICK_BINS + STICK_REST_BINS[1]
+        self.cones = np.stack([self.cone(k * width) for k in range(STICK_SECTORS)])
+        """float ``[STICK_SECTORS, STICK_BINS ** 2]``: the pairs within the
+        cone of each sector's direction."""
+        self.reset()
+
+    def reset(self) -> None:
+        """At rest, as at the start of play."""
+        self.held.reset()
+        self.direction: float | None = None
+        self.quantile = 0.5
+        self.extent = 0.0
+
+    def draw_direction(self, push: np.ndarray) -> float:
+        """A direction (radians) drawn among the sectors from the push mass
+        ``[STICK_BINS ** 2]`` (summing to 1), at temperature ``aim``."""
+        mass = np.bincount(self.sector, push, STICK_SECTORS)
+        logs = np.log(np.maximum(mass, 1e-30)) / self.aim
+        odds = np.where(mass > 0, np.exp(logs - logs.max()), 0.0)
+        k = draw_index(odds / odds.sum(), self.rng)
+        return k * 2 * np.pi / STICK_SECTORS
+
+    def cone(self, direction: float | None = None) -> np.ndarray:
+        """bool ``[STICK_BINS ** 2]``: the pairs within :data:`STICK_CONE` of
+        ``direction`` (radians; the push's by default), the rest pair
+        never."""
+        direction = self.direction if direction is None else direction
+        inside = np.cos(self.angle - direction) >= np.cos(STICK_CONE) - 1e-9
+        inside[self.rest_index] = False
+        return inside
+
+    def step(self, joint: np.ndarray, frames: int = 1) -> np.ndarray:
+        """float ``[2]``: the left stick (lx, ly raw) at this frame, given its
+        pairs' probabilities ``[STICK_BINS, STICK_BINS]``; ``frames``, the
+        frames since the last step (more than 1 when a live source skipped
+        some), over which the hazards add up."""
+        push = np.array(joint, np.float64).reshape(-1)
+        push[self.rest_index] = 0.0
+        mass = push.sum()
+        if not self.held.step(np.array([mass]), frames)[0]:
+            self.direction = None
+            return self.rest.astype(np.float32)
+        if mass <= 0:  # held for its minimum, nothing left to read
+            if self.direction is None:
+                return self.rest.astype(np.float32)
+        else:
+            push /= mass
+            if self.direction is None:  # a push starts
+                self.direction = self.draw_direction(push)
+                self.quantile = float(self.rng.random())
+            else:
+                backing = push[self.cone()].sum()
+                best = (self.cones @ push).max()
+                odds = self.switch * best / max(backing, 1e-12)
+                if self.rng.random() < 1 - (1 + odds) ** -frames:
+                    self.direction = self.draw_direction(push)
+            inside = self.cone()
+            weights = push[inside]
+            if weights.sum() > 0:
+                angles = self.angle[inside]
+                self.direction = float(
+                    np.arctan2(
+                        (weights * np.sin(angles)).sum(),
+                        (weights * np.cos(angles)).sum(),
+                    )
+                )
+                order = np.argsort(self.length[inside])
+                cumulative = np.cumsum(weights[order]) / weights.sum()
+                k = min(np.searchsorted(cumulative, self.quantile), len(order) - 1)
+                self.extent = float(self.length[inside][order][k])
+        vector = self.extent * np.array(
+            [np.cos(self.direction), np.sin(self.direction)]
+        )
+        return np.clip(self.rest + vector, 0, STICK_MAX).astype(np.float32)
+
+
+def draw_index(probs: np.ndarray, rng: np.random.Generator) -> int:
+    """An index drawn from probabilities ``[n]`` that sum to 1."""
+    return int(min(np.searchsorted(np.cumsum(probs), rng.random()), len(probs) - 1))
 
 
 class ButtonLatch:

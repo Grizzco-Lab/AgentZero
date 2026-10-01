@@ -51,10 +51,17 @@ thresholds, minimum hold; :class:`~agentzero.policy.actions.ButtonLatch`),
 which never presses below its threshold. The camera turn goes as gyro
 alone unless ``--camera components``, its bins read by their mean unless
 ``--aim mode`` (the most likely bin) or ``--aim sample`` (a draw; the
-sticks drawn too). The left stick goes through a
-moving average of its vector (:class:`~agentzero.policy.actions.StickSmoother`,
-``--stick-smooth``, 0 for none), so a model torn between directions does
-not jitter between them. The action is the one to
+sticks drawn too). The left stick's pushes are drawn as well
+(:class:`~agentzero.policy.actions.StickSampler`): whether it is pushed is a
+held state like a button's, driven by the push mass (one less the
+probability of its rest bins), as often and as long as the player pushes,
+and its direction is drawn when a push starts and kept while the policy
+backs it (``--stick mode`` takes each frame's most likely bin per axis
+instead, which rests the stick wherever the policy spreads its push over
+directions). Then it goes through a moving average of its vector
+(:class:`~agentzero.policy.actions.StickSmoother`, ``--stick-smooth``, 0
+for none), so a model torn between directions does not jitter between
+them. The action is the one to
 apply ``lead`` frames after the frame (see :mod:`agentzero.policy.actions`).
 
 **Output.** A summary line per second (``--print`` prints every action),
@@ -72,6 +79,7 @@ frame (median, 95th percentile, max) and what it would have pressed
 - ``start``, once the model is loaded and the source open: ``checkpoint``,
   ``device``, ``lead`` and ``context`` (frames), ``fps``, ``camera``,
   ``buttons`` and ``button_temperature`` (how buttons are decoded),
+  ``stick`` and ``stick_temperature`` (how the left stick is),
   ``live`` and ``target_ms``, how long after a frame's capture the input
   its action stands for is due (``lead`` frames less the setup's video
   delay, see :mod:`agentzero.policy.actions`).
@@ -153,8 +161,10 @@ from agentzero.policy.actions import (
     SAMPLE_TEMPERATURE,
     STICK_SMOOTH,
     VIDEO_DELAY_MS,
+    StickSampler,
     StickSmoother,
     camera_as_gyro,
+    joint_stick,
     neutral_action,
     replay_action,
     replay_line,
@@ -173,6 +183,13 @@ BUTTON_MODES = ("sample", "latch")
 states drawn from them (the default), or the checkpoint's latch (live, a
 policy whose probabilities stay under the press thresholds where nothing
 moves never presses there; the draws still do, now and then)."""
+
+STICK_MODES = ("sample", "mode")
+"""How ``--stick`` reads the left stick's bins: a held push drawn from the
+push mass with a direction kept while the policy backs it (the default,
+:class:`~agentzero.policy.actions.StickSampler`), or each frame's most
+likely bin per axis (the joint head's most likely pair), which rests the
+stick wherever the policy spreads its push over directions."""
 
 MAX_SEND_S = 60.0
 """Longest the policy controls the Switch unless ``--max-seconds`` says
@@ -713,6 +730,8 @@ def run(
     temperature: float = SAMPLE_TEMPERATURE,
     stick_smooth: float = STICK_SMOOTH,
     seed: int | None = None,
+    stick_mode: str = "sample",
+    stick_temperature: float = SAMPLE_TEMPERATURE,
 ) -> dict[str, list[float]]:
     """Feed frames through the policy and send, print or record each
     action. ``frames`` yields ``(frame, arrived, index)``: the frame, when
@@ -731,8 +750,11 @@ def run(
     latch (:data:`BUTTON_MODES`). ``stick_smooth``, the newest frame's
     weight in the left stick's moving average
     (:class:`~agentzero.policy.actions.StickSmoother`; 0 for none).
-    ``seed`` seeds the draws (buttons, and the bins with ``aim``
-    ``sample``).
+    ``stick_mode`` ``sample`` draws the left stick's pushes
+    (:class:`~agentzero.policy.actions.StickSampler`, over the frames since
+    the last one seen) at ``stick_temperature``, ``mode`` takes its most
+    likely bins (:data:`STICK_MODES`). ``seed`` seeds the draws (buttons, the stick,
+    and the bins with ``aim`` ``sample``).
     ``stream``: the policy's :func:`~agentzero.policy.future.stream_for`,
     made here unless given (``main`` makes it before announcing the start:
     a scene policy loads its image model then).
@@ -753,6 +775,9 @@ def run(
         button_sampler(model, temperature, rng) if sampled else button_latch(model)
     )
     smoother = StickSmoother(stick_smooth)
+    pushes = None
+    if stick_mode == "sample":
+        pushes = StickSampler(temperature=stick_temperature, rng=rng)
     stream = stream_for(model) if stream is None else stream
     chunk = getattr(model.config, "chunk", 1)
     ensemble = ChunkEnsemble(chunk) if chunk > 1 else None
@@ -776,11 +801,14 @@ def run(
         else:
             probs = {k: v[0, 0] for k, v in probabilities(outputs).items()}
         decoded = decode_probabilities(probs, thresholds, bias, aim=aim, rng=rng)
-        if sampled:  # over the frames since the last one, skipped ones too
-            gap = 1 if last_index is None else max(1, index - last_index)
+        # Draws add up over the frames since the last one, skipped ones too
+        gap = 1 if last_index is None else max(1, index - last_index)
+        if sampled:
             decoded["buttons"] = buttons.step(probs["buttons"], gap)
         else:
             decoded["buttons"] = buttons.step(probs["buttons"])
+        if pushes is not None:
+            decoded["sticks"][:2] = pushes.step(joint_stick(probs), gap)
         last_index = index
         decoded["sticks"] = smoother.step(decoded["sticks"])
         gyro, sticks = decoded["gyro"], decoded["sticks"]
@@ -888,6 +916,22 @@ def main() -> None:
         "steadier and closer to the latch, higher presses more where the "
         "probabilities are low",
     )
+    parser.add_argument(
+        "--stick",
+        choices=STICK_MODES,
+        default="sample",
+        help="draw the left stick's pushes, held, from the push mass (default) "
+        "or take each frame's most likely bins",
+    )
+    parser.add_argument(
+        "--stick-temperature",
+        type=float,
+        default=SAMPLE_TEMPERATURE,
+        metavar="T",
+        help=f"the stick draws' temperature (default {SAMPLE_TEMPERATURE}): higher "
+        "pushes more where the policy is unsure (3 follows the push mass as "
+        "loosely as your own pushes do)",
+    )
     parser.add_argument("--seed", type=int, help="repeat the same draws")
     parser.add_argument(
         "--stick-smooth",
@@ -916,6 +960,8 @@ def main() -> None:
         parser.error("--stick-smooth takes a weight from 0 to 1")
     if args.button_temperature <= 0:
         parser.error("--button-temperature must be above 0")
+    if args.stick_temperature <= 0:
+        parser.error("--stick-temperature must be above 0")
     # With --json, stdout is for a program; people read stderr
     log = sys.stderr if args.json else sys.stdout
 
@@ -973,6 +1019,8 @@ def main() -> None:
             "camera": args.camera,
             "buttons": args.buttons,
             "button_temperature": args.button_temperature,
+            "stick": args.stick,
+            "stick_temperature": args.stick_temperature,
             "live": live,
             "target_ms": round(model.config.lead * FRAME_MS - VIDEO_DELAY_MS, 2),
         }
@@ -994,6 +1042,8 @@ def main() -> None:
             button_mode=args.buttons,
             temperature=args.button_temperature,
             stick_smooth=args.stick_smooth,
+            stick_mode=args.stick,
+            stick_temperature=args.stick_temperature,
             seed=args.seed,
             paced=live or args.realtime,
             events=events,
