@@ -9388,6 +9388,120 @@
           the lab's detector. A detector needs labelled frames from many
           sessions and stages first.
         </p>
+        <h3>ZR, counted</h3>
+        <p>
+          How much shooting there is, and how much of it the policy adds where
+          you are not shooting (the night of 30 September). The IDM's labels of
+          his stream hold ZR at 0.5 or more on 24.3% of frames; your own input
+          holds it on 34.0% of the training frames and 32.5% of the held-out
+          ones. Offline on your held-out jobs f12-yes's mean P(ZR) is 0.415,
+          0.271 on the frames where you are not shooting, and its latch holds ZR
+          on 39.4% of frames (advbs 0.432, 0.291, 37.8%). Live, the bot sent ZR
+          on 38.3% and 18.6% of the frames of the two real waves of 29
+          September, and on 0.5 to 7% of the frames of the five training lessons
+          of 30 September, where no checkpoint of the day would deliver either:
+          P(A) at the basket in each lesson's last 20 s is 0.010 for f12-yes,
+          0.014 for sp-a and at most 0.11 for advbs, advbs-s1, pd25, adv3 and
+          ch15 (<code>lesson_eval.py</code>, evaluation only; the lessons are
+          never training data).
+        </p>
+        <h3>The spatial test: the IDM's grid cells, and the HUD blanked</h3>
+        <p>
+          <b>Nothing in the policy's input said where things are.</b> Its frame
+          token is the IDM's feature map averaged over the picture, so the first
+          test of the night of 30 September gave it the map's 3 × 5 cells beside
+          the token (<code>--cells</code>, 64 numbers a cell, folded in through
+          a projection that starts at zero), and a second run blanked the HUD's
+          cells in half the windows (<code>--blank-hud 0.5</code>: the top row's
+          three cells, where the wave, the timer, the eggs and the special sit,
+          and the text box's three, each in its own half, their share taken out
+          of the token), so that the policy could not lean on the HUD for what
+          it reads. All four runs are f12-yes's recipe on a 20 h subset of his
+          jobs (185 jobs, 2.1 million windows) and then on your jobs, so that
+          one evening could hold them, and they are judged against each other,
+          not against f12-yes (trained on all of him): sp-a and sp-a1 are the
+          token policy at seeds 0 and 1, sp-b the cells, sp-c the cells with the
+          HUD blanked. Each stage 2 is 12,000 steps (33 ms a step on the 4080
+          SUPER, 7 minutes), each stage 3 is best at its first validation and
+          stops five later (loss 4.476, 4.508, 4.494 for sp-a1, sp-b, sp-c).
+        </p>
+        <p>
+          The question was whether the cells, or the HUD taken away, make it
+          start a shot before the shot is on screen, or deliver. Around the
+          isolated onsets of ZR and A (no press in the second before), the
+          probability at −8 / −4 / 0 / +4 / +8 frames, then the button's base
+          rate over all targets and, for A, the share of onsets whose
+          probability crosses the latch within 4 frames:
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Isolated onsets</th>
+                <th>sp-a (seed 0)</th>
+                <th>sp-a1 (seed 1)</th>
+                <th>sp-b (cells)</th>
+                <th>sp-c (cells, HUD blanked)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>ZR, your jobs (186 onsets)</td>
+                <td class="num">0.27 / 0.26 / 0.30 / 0.42 / 0.56; base 0.42</td>
+                <td class="num">0.25 / 0.25 / 0.28 / 0.41 / 0.54; base 0.40</td>
+                <td class="num">0.30 / 0.30 / 0.33 / 0.46 / 0.61; base 0.45</td>
+                <td class="num">0.31 / 0.31 / 0.35 / 0.48 / 0.62; base 0.46</td>
+              </tr>
+              <tr>
+                <td>ZR, his stream (710)</td>
+                <td class="num">0.20 / 0.23 / 0.30 / 0.42 / 0.59; base 0.41</td>
+                <td class="num">0.23 / 0.26 / 0.33 / 0.45 / 0.61; base 0.42</td>
+                <td class="num">0.25 / 0.28 / 0.35 / 0.48 / 0.64; base 0.45</td>
+                <td class="num">0.26 / 0.28 / 0.35 / 0.47 / 0.63; base 0.46</td>
+              </tr>
+              <tr>
+                <td>A, your jobs (107)</td>
+                <td class="num">
+                  0.30 / 0.41 / 0.55 / 0.63 / 0.33; crosses 60%
+                </td>
+                <td class="num">0.35 / 0.47 / 0.63 / 0.70 / 0.40; 72%</td>
+                <td class="num">0.27 / 0.36 / 0.53 / 0.63 / 0.35; 72%</td>
+                <td class="num">0.30 / 0.40 / 0.52 / 0.61 / 0.34; 67%</td>
+              </tr>
+              <tr>
+                <td>A, his stream (561)</td>
+                <td class="num">0.27 / 0.38 / 0.54 / 0.62 / 0.27; 68%</td>
+                <td class="num">0.34 / 0.46 / 0.64 / 0.70 / 0.34; 75%</td>
+                <td class="num">0.28 / 0.38 / 0.52 / 0.59 / 0.28; 73%</td>
+                <td class="num">0.31 / 0.41 / 0.56 / 0.61 / 0.31; 71%</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          The cells lift P(ZR) by 0.03 to 0.05 at every offset, and the base
+          rate by the same 0.03 to 0.05: the curve keeps its shape, 0.15 below
+          the base rate before an isolated shot, rising only once the shot is on
+          screen (+4 and later). A throw is foreseen as before, within the two
+          seeds' spread (0.05 to 0.08 on the curve, 12 points on the crossing
+          share). The copycat scores per 30 s block say the same: against sp-a,
+          sp-b and sp-c differ on nothing past both the bootstrap interval and
+          the seed spread but the turn over 0.5 s (yours −0.02, his +0.02 to
+          +0.03); against sp-a1 they lose a little (his F1 ±2 −0.019 and −0.014,
+          presses −0.014; your presses −0.025 and keyframes −0.013 for sp-c) and
+          gain nothing. Activity (buttons pressed, stick pushed, turn) is the
+          baselines'. On the lesson frames of 30 September (the five bot runs,
+          evaluation only) P(A) at the basket in each run's last 20 s is 0.012
+          for sp-b and 0.020 for sp-c (sp-a 0.014, f12-yes 0.010, none above
+          0.04): neither would deliver either.
+        </p>
+        <p>
+          So where things are, read from the IDM's own map, does not make the
+          policy start a shot or deliver, and taking the HUD away does not
+          either: the spatial route, at this scale, shows nothing. The cells of
+          the rest of his jobs (d-cells-rest, 60 h) were encoded through the
+          night in case a full-data run was wanted; it is not, on this evidence.
+        </p>
         <!-- night results -->
         <!-- /night 2026-09-29 -->
       </section>
