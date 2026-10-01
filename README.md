@@ -981,19 +981,48 @@ starts depends on the weapon (3% of the roller's examples start a shot
 within 0.5 s, 25% of the shooter's), and one ridge over every weapon
 ranks frames badly across them, which the pooled AUC mixes in; the
 probe's `per_weapon` scores each class (Charger, Roller, Brella, Shooter
-in the held-out jobs) and the gate reads their mean (pooled is a
-footnote). The policy's state is scored on the same examples. On a
-shot's start: v1's cells 0.675 (pooled 0.640), v2's 0.674 (0.688), the
-policy's state 0.662 (0.710), the frozen DINOv2 0.581 (0.637); v2's state
-reads a throw's start better than the policy (0.926 against 0.910) and a
-swim's start nearly as well (its cells 0.750 against 0.778), but the
-policy, with its own presses, still reads the next turn far better (0.76
-against 0.61). v2's sound adds nothing to its heads yet (death within
-3 s 0.705 with it, 0.718 without, on every held-out window): only the
-player's 25 segments had sound; Azu's mix (his voice and music over the
-game; the game's sounds survive in it, the egg pickup's at 2.4x chance
-against 3.2x in the player's sessions, and cancelling the centre to
-remove his voice removes them too) is in v3.
+in the held-out jobs; the weapon per wave from `weapons-store.json`) and
+the gate reads their mean (pooled is a footnote). The policy's state is
+scored on the same examples. `--targets --azu` makes the same targets on
+Azu's held-out videos from the IDM's labels of his actions (fitted on 12
+jobs of the training videos, scored on 30 of the held-out ones,
+`runs/state/probe-azu`). On the player's held-out jobs, a shot's start:
+v1's cells 0.679, v2d's frame token 0.672 and state 0.667, v5's cells
+0.658, the policy's state 0.672 (pooled 0.710), the frozen DINOv2 0.588;
+a throw's start v2d 0.949 against the policy's 0.929; the next turn
+stays the policy's (0.76 against at most 0.63), which sees its own
+presses. Training with the frozen backbone's tokens kept near (v2d:
+`--distill 1.0`) held the most; the sound (v2), the weapon as an input
+and Azu's mixed sound (v3: a shot's start 0.638, the Shooter's waves
+below chance) and the names (v5) added nothing to the gate. The sound
+was dropped (the player: its groups are a jumble).
+
+**Labels checked by eye.** The banner reader (`agentzero.state.weapons`)
+read 2 of the player's 76 waves wrong and about a tenth of Azu's: frames
+without the banner (the extra wave shows none), Grizzco's rare weapons
+and the "?" of a random one at 0.60 to 0.70, a flat patch divided by
+almost nothing; it now reads only frames that show the banner's dark box,
+needs 0.745 and a lead of 0.03 over the second, and floors a flat patch
+(588 of 702 waves read).
+
+**Naming the things on screen, in rounds.** The strict pass keeps few
+Salmonids: on the 678 frames the player labelled in the Inkspector, SAM 2
+scored under 0.8 half to two thirds of the Chums, Cohocks and Goldies,
+the 12 x 21 grid missed a third of the Snatchers, the edge rule a third
+of the Stingers and Steelheads, and the few kept went to whatever
+cluster they resembled (`runs/state/discover/audit.json`). Round 2
+(`round_two`, `object-names-2.json`) split again the clusters round 1
+named as things, prefilled with their names; the relaxed pass
+(`--pass --relaxed`: score from 0.5, stability 0.7, edges kept, a 15 x 27
+grid) and round 3 (`round_three`, `object-names-3.json`) cluster its
+masks afresh, carry a name where a centre lies within 0.85 of a named one
+(a round 2 group lies a median 0.92 from its parent; different names
+rarely pass 0.7) and show only the new or unsure groups with the nearest
+names as suggestions. `classes --names2` takes round 2's names over round
+1's; `classes --relaxed DIR --names3` names the relaxed pass's masks by
+round 3. The seeded search (`agentzero.state.seeds`) ranks the relaxed
+masks by their likeness to the player's Inkspector boxes of each kind,
+for a yes/no sheet.
 
 ```bash
 uv run python -m agentzero.state.discover --masks                     # 40 frames an entry (GPU)
@@ -1005,6 +1034,9 @@ uv run python -m agentzero.state.sounds [--classes runs/state-masks]  # sound gr
 uv run agentzero-state-train --out runs/state/v2 --audio --classes runs/state-masks --objects runs/state-objects
 uv run python -m agentzero.state.probe --features runs/state/v2/best.pt --name v2 --mute --out runs/state/probe
 uv run python -m agentzero.state.weapons                              # the weapon per wave (banner)
+uv run python -m agentzero.state.probe --targets --azu --out runs/state/probe-azu   # the gate on Azu's held-out videos
+uv run python -m agentzero.state.discover --pass --relaxed --masks-out runs/state-masks-relaxed   # the relaxed pass (GPU)
+uv run python -m agentzero.state.classes --relaxed runs/state-masks-relaxed --names3 object-names-3.json
 uv run agentzero-state-train --out runs/state/v3 --audio --classes runs/state-masks --weapons runs/scores/weapons-store.json --weapon-input --distill 1.0
 ```
 
