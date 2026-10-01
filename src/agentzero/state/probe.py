@@ -57,8 +57,15 @@ from agentzero.idm.actions import turn
 from agentzero.idm.split import read_splits
 from agentzero.policy.data import session_tracks
 from agentzero.state.audio import load_frames_audio
-from agentzero.state.model import CONTEXT, StateEncoder, load_checkpoint
+from agentzero.state.model import (
+    CONTEXT,
+    WEAPON_CLASSES,
+    StateEncoder,
+    load_checkpoint,
+)
 from agentzero.state.store import EVERY, STORE, session_entry
+from agentzero.state.weapons import OUT as WEAPONS_STORE
+from agentzero.state.weapons import frame_weapons
 
 EVERY_T = 3
 """Frames between examples."""
@@ -181,11 +188,13 @@ def job_features(
     device: torch.device,
     batch: int = 64,
     audio: np.ndarray | None = None,
+    weapon: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
     """The encoder's outputs at each example ``t`` (video frames) from a
     store entry's frames: ``state``, ``cells`` and ``frame`` (see the
     module); ``audio``: the store frames' sound for a model that hears
-    (:func:`agentzero.state.audio.load_frames_audio`)."""
+    (:func:`agentzero.state.audio.load_frames_audio`); ``weapon``: the
+    store frames' weapon class for a model that takes it (-1 unknown)."""
     decoder = VideoDecoder(str(video), seek_mode="exact", num_ffmpeg_threads=2)
     count = min(decoder.metadata.num_frames, t.max() // EVERY + 1)
     tokens, cls = [], []
@@ -196,8 +205,13 @@ def job_features(
         if audio is not None:
             sound = torch.from_numpy(audio[start:stop]).float().to(device)[None]
             ok = torch.ones(1, stop - start, dtype=torch.bool, device=device)
+        held = None
+        if weapon is not None:
+            w = weapon[start:stop]
+            held = torch.from_numpy(np.where(w >= 0, w, len(WEAPON_CLASSES)))
+            held = held.to(device)[None]
         with torch.autocast(device.type, torch.bfloat16, enabled=device.type == "cuda"):
-            tok, _ = model.encode_frames(frames, sound, ok)
+            tok, _ = model.encode_frames(frames, sound, ok, held)
         tokens.append(tok[0].float())
         cls.append(tok[0, :, 0].float())
     tokens = torch.cat(tokens)
@@ -252,7 +266,18 @@ def write_features(
         if model.config.audio and not mute:
             t_s = np.load(entry / "signals.npz")["t_s"]
             audio = load_frames_audio(entry, t_s)
-        got = job_features(model, entry / "frames.mp4", t, device, audio=audio)
+        weapon = None
+        if model.config.weapon_input and WEAPONS_STORE.is_file():
+            meta = json.loads((entry / "meta.json").read_text())
+            read = json.loads(WEAPONS_STORE.read_text()).get(
+                session_entry(session, segment), {}
+            )
+            weapon = frame_weapons(
+                read, meta.get("waves", []), np.load(entry / "signals.npz")["t_s"]
+            )
+        got = job_features(
+            model, entry / "frames.mp4", t, device, audio=audio, weapon=weapon
+        )
         for feat, value in got.items():
             features[f"{key}__{feat}"] = value
         print(f"step {i + 1}/{len(jobs)} {job['name']} ({len(t)} examples)", flush=True)

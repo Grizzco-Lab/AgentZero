@@ -64,9 +64,11 @@ from agentzero.state.audio import FLOOR_DB, load_frames_audio
 from agentzero.state.classes import load_classes, read_groups
 from agentzero.state.model import (
     AUDIO_SHAPE,
+    CLASS_HEADS,
     CLASS_KEYS,
     CONTEXT,
     REGRESSION_HEADS,
+    WEAPON_CLASSES,
     FrameEncoder,
     StateConfig,
     StateEncoder,
@@ -78,6 +80,7 @@ from agentzero.state.model import (
 from agentzero.state.objectness import OBJECTS, load_objects
 from agentzero.state.store import STORE, read_index
 from agentzero.state.targets import INK
+from agentzero.state.weapons import frame_weapons
 
 PATIENCE = 6
 """Validations without a better ``val`` loss before training stops."""
@@ -88,7 +91,7 @@ JITTER = 0.15
 AUDIO_GAIN_DB = 6.0
 """Largest level change of a window's sound."""
 
-INPUT_KEYS = ("frames", "ink", "objects", "audio", "audio_ok")
+INPUT_KEYS = ("frames", "ink", "objects", "audio", "audio_ok", "weapon_in")
 """A batch's inputs and dense maps; the rest are the heads' targets."""
 
 
@@ -109,6 +112,7 @@ class StoreWindows(Dataset):
         audio: bool = False,
         classes: Path | None = None,
         groups: int = 0,
+        weapons: dict | None = None,
     ):
         self.store = store
         self.objects = objects
@@ -116,6 +120,7 @@ class StoreWindows(Dataset):
         self.audio = audio
         self.classes = classes
         self.groups = groups
+        self.weapons = weapons
         self.context = context
         self.entries = []
         self.windows = []
@@ -156,6 +161,14 @@ class StoreWindows(Dataset):
                 got["present"] = got["present"].astype(np.float16)  # kept small
                 got["nearest"] = got["nearest"].astype(np.float16)
                 targets.update(got)
+            if self.weapons is not None:
+                meta = json.loads((entry / "meta.json").read_text())
+                held = frame_weapons(
+                    self.weapons.get(name, {}),
+                    meta.get("waves", []),
+                    np.load(entry / "signals.npz")["t_s"],
+                )
+                targets["weapon"] = np.where(held >= 0, held, np.nan).astype(np.float32)
             sound = None
             if self.audio:
                 t_s = np.load(entry / "signals.npz")["t_s"]
@@ -181,6 +194,11 @@ class StoreWindows(Dataset):
         stop = min(start + self.context, len(ink))
         frames = self._decoders[k].get_frames_in_range(start, stop).data
         extra = {}
+        if self.weapons is not None:
+            held = targets["weapon"][start:stop]
+            extra["weapon_in"] = torch.from_numpy(
+                np.where(np.isnan(held), len(WEAPON_CLASSES), held).astype(np.int64)
+            )
         if self.audio:
             if sound is None:
                 extra["audio"] = torch.full((stop - start, *AUDIO_SHAPE), FLOOR_DB)
@@ -272,8 +290,9 @@ def validate(model: StateEncoder, loader: DataLoader, device: torch.device) -> d
     for batch in loader:
         frames = batch["frames"].to(device, non_blocking=True)
         audio, audio_ok = sound_of(batch, device)
+        weapon = batch["weapon_in"].to(device) if "weapon_in" in batch else None
         with torch.autocast(device.type, torch.bfloat16, enabled=device.type == "cuda"):
-            out = model(frames, audio, audio_ok)
+            out = model(frames, audio, audio_ok, weapon)
         targets = {k: v.to(device) for k, v in batch.items() if k not in INPUT_KEYS}
         loss, parts = state_loss(
             out, targets, batch["ink"].to(device), batch["objects"].to(device)
@@ -316,7 +335,7 @@ def validate(model: StateEncoder, loader: DataLoader, device: torch.device) -> d
             continue
         if name in REGRESSION_HEADS:
             result[f"{name}_mae"] = float(np.abs(s - t).mean())
-        elif name in ("alive", "wave"):
+        elif name in ("alive", "wave", "weapon"):
             result[f"{name}_acc"] = float((s == t).mean())
         else:
             value = auc(s, t)
@@ -412,6 +431,20 @@ def main() -> None:
         help="the class targets' folder (groups.json, classes.npz)",
     )
     parser.add_argument(
+        "--weapons",
+        type=Path,
+        help="the weapon per wave (weapons-store.json): the weapon head's target",
+    )
+    parser.add_argument(
+        "--weapon-input", action="store_true", help="the weapon in hand as an input too"
+    )
+    parser.add_argument(
+        "--weapon-drop",
+        type=float,
+        default=0.5,
+        help="rate of windows whose weapon input is hidden",
+    )
+    parser.add_argument(
         "--distill",
         type=float,
         default=0.0,
@@ -439,7 +472,13 @@ def main() -> None:
     groups = len(read_groups(args.classes)) if args.classes else 0
     if args.classes and not groups:
         raise SystemExit(f"no groups in {args.classes}/groups.json")
-    extra = {"audio": args.audio, "classes": args.classes, "groups": groups}
+    weapons = json.loads(args.weapons.read_text()) if args.weapons else None
+    extra = {
+        "audio": args.audio,
+        "classes": args.classes,
+        "groups": groups,
+        "weapons": weapons,
+    }
     train = StoreWindows(
         args.store,
         rows["train"],
@@ -495,7 +534,15 @@ def main() -> None:
         )
         for part, data in vals.items()
     }
-    config = StateConfig(audio=args.audio, classes=groups)
+    heads = dict(CLASS_HEADS)
+    if weapons is not None:
+        heads["weapon"] = len(WEAPON_CLASSES)
+    config = StateConfig(
+        audio=args.audio,
+        classes=groups,
+        class_heads=heads,
+        weapon_input=args.weapon_input and weapons is not None,
+    )
     model = StateEncoder(config, checkpointing=not args.no_checkpointing).to(device)
     teacher = None
     if args.distill > 0:
@@ -526,9 +573,14 @@ def main() -> None:
             group["lr"] = base * factor
         frames = jitter(batch["frames"].to(device, non_blocking=True))
         audio, audio_ok = sound_of(batch, device, args.audio_drop)
+        weapon = None
+        if "weapon_in" in batch and args.weapon_input:
+            weapon = batch["weapon_in"].to(device, non_blocking=True)
+            hidden = torch.rand(weapon.shape[0], 1, device=device) < args.weapon_drop
+            weapon = torch.where(hidden, len(WEAPON_CLASSES), weapon)
         targets = {k: v.to(device) for k, v in batch.items() if k not in INPUT_KEYS}
         with torch.autocast(device.type, torch.bfloat16, enabled=device.type == "cuda"):
-            out = model(frames, audio, audio_ok)
+            out = model(frames, audio, audio_ok, weapon)
             far = distill_loss(out, teacher, frames) if teacher is not None else None
         loss, parts = state_loss(
             out, targets, batch["ink"].to(device), batch["objects"].to(device)

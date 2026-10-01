@@ -440,3 +440,53 @@ def test_distill_loss_is_zero_for_the_teacher_itself():
             torch.randn_like(weight)
         )  # not a uniform shift, which the norm removes
         assert distill_loss(out, teacher, frames) > 1e-3
+
+
+def test_weapon_head_input_and_frames():
+    from agentzero.state.model import CLASS_HEADS, WEAPON_CLASSES
+    from agentzero.state.weapons import frame_weapons, weapon_class
+
+    assert weapon_class("Roller_Heavy_Coop") == "Roller" and weapon_class(None) is None
+    read = {"1": {"class": "Roller"}, "2": {"class": None}, "3": {"class": "Charger"}}
+    waves = [
+        {"wave": 1, "start_s": 1.0, "end_s": 2.0},
+        {"wave": 2, "start_s": 3.0, "end_s": 4.0},
+        {"wave": 3, "start_s": 5.0, "end_s": 6.0},
+    ]
+    held = frame_weapons(read, waves, np.arange(0, 7, 0.5))
+    roller, charger = WEAPON_CLASSES.index("Roller"), WEAPON_CLASSES.index("Charger")
+    assert held.tolist() == [
+        -1,
+        -1,
+        roller,
+        roller,
+        roller,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        charger,
+        charger,
+        charger,
+        -1,
+    ]
+    heads = {**CLASS_HEADS, "weapon": len(WEAPON_CLASSES)}
+    config = StateConfig(
+        layers=1, heads=2, context=4, class_heads=heads, weapon_input=True
+    )
+    model = StateEncoder(config, pretrained=False).eval()
+    frames = torch.randint(0, 255, (1, 3, 3, 252, 448), dtype=torch.uint8)
+    weapon = torch.tensor([[roller, roller, len(WEAPON_CLASSES)]])
+    with torch.no_grad():
+        out = model(frames, weapon=weapon)
+        other = model(
+            frames, weapon=torch.tensor([[charger, roller, len(WEAPON_CLASSES)]])
+        )
+        unknown = model(frames)
+    assert out["weapon"].shape == (1, 3, len(WEAPON_CLASSES))
+    assert not torch.allclose(out["state"][:, 0], other["state"][:, 0], atol=1e-4)
+    assert torch.isfinite(unknown["state"]).all()
+    tg = {"weapon": torch.tensor([[float(roller), float("nan"), float(charger)]])}
+    loss, parts = state_loss(out, tg, None)
+    assert parts["weapon"] > 0 and torch.isfinite(loss)

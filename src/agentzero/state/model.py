@@ -45,6 +45,13 @@ a learned "no sound" token instead.
 looked, :data:`NONE_WEIGHT` on none); from the state ``present`` (``G``
 logits) and ``nearest`` (``G x 3``: the offset of the group's thing
 nearest the crosshair and its size, smooth L1 where it is present).
+
+**The weapon** in hand (:data:`WEAPON_CLASSES`, per wave from Grizzco's
+banner, :mod:`agentzero.state.weapons`): a class head ``weapon`` (in
+``class_heads``) and, with ``StateConfig.weapon_input``, an input: its
+embedding added to each frame's state token ("unknown" where it is not
+known), since when a shot starts depends on the weapon (the gate scores
+within each class).
 """
 
 import math
@@ -128,6 +135,23 @@ AUDIO_OFFSET = 40.0
 AUDIO_SCALE = 20.0
 """Decibels to the audio encoder's input: ``(db + offset) / scale``."""
 
+WEAPON_CLASSES = (
+    "Shooter",
+    "Blaster",
+    "Roller",
+    "Brush",
+    "Charger",
+    "Slosher",
+    "Spinner",
+    "Maneuver",
+    "Shelter",
+    "Stringer",
+    "Saber",
+)
+"""The weapon classes of Salmon Run's pool (the first part of Lean's keys:
+Spinner the splatlings, Maneuver the dualies, Shelter the brellas, Saber
+the splatanas); Grizzco's weapons belong to theirs."""
+
 NONE_WEIGHT = 0.3
 """Weight of the "none" class in ``class_map``'s loss (most patches hold
 nothing)."""
@@ -149,6 +173,7 @@ class StateConfig:
     class_heads: dict = field(default_factory=lambda: dict(CLASS_HEADS))
     audio: bool = False
     classes: int = 0
+    weapon_input: bool = False
 
 
 class FrameEncoder(nn.Module):
@@ -266,6 +291,9 @@ class StateEncoder(nn.Module):
             self.audio = AudioEncoder(width)
             self.no_audio = nn.Parameter(torch.zeros(width))
             nn.init.normal_(self.no_audio, std=0.02)
+        if self.config.weapon_input:  # the weapon in hand, or "unknown" (the last)
+            self.weapon_embed = nn.Embedding(len(WEAPON_CLASSES) + 1, width)
+            nn.init.normal_(self.weapon_embed.weight, std=0.02)
         if self.config.classes:
             classes = self.config.classes
             self.class_head = nn.Linear(width, classes + 1)
@@ -299,6 +327,7 @@ class StateEncoder(nn.Module):
         frames: torch.Tensor,
         audio: torch.Tensor | None = None,
         audio_ok: torch.Tensor | None = None,
+        weapon: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """uint8 ``[B, T, 3, H, W]`` (and the frames' sound, see
         :meth:`audio_token`) -> the frame tokens ``[B, T, per_frame,
@@ -314,6 +343,15 @@ class StateEncoder(nn.Module):
         )
         tokens = torch.cat([cls[:, None], cells], 1)
         tokens = tokens.reshape(b, t, -1, tokens.shape[-1])
+        if (
+            self.config.weapon_input
+        ):  # long [B, T]: a class of WEAPON_CLASSES or unknown
+            if weapon is None:
+                weapon = torch.full(
+                    (b, t), len(WEAPON_CLASSES), dtype=torch.long, device=tokens.device
+                )
+            held = self.weapon_embed(weapon).to(tokens.dtype)[:, :, None]
+            tokens = torch.cat([tokens[:, :, :1] + held, tokens[:, :, 1:]], 2)
         if self.config.audio:
             sound = self.audio_token(audio, audio_ok, b, t)
             tokens = torch.cat([tokens, sound.to(tokens.dtype)], 2)
@@ -324,11 +362,12 @@ class StateEncoder(nn.Module):
         frames: torch.Tensor,
         audio: torch.Tensor | None = None,
         audio_ok: torch.Tensor | None = None,
+        weapon: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """uint8 ``[B, T, 3, H, W]`` -> the temporal outputs ``[B, T,
         per_frame, WIDTH]``: the state at each frame (slot 0), its cells
         (and its sound)."""
-        tokens, _ = self.encode_frames(frames, audio, audio_ok)
+        tokens, _ = self.encode_frames(frames, audio, audio_ok, weapon)
         return self.temporal(tokens)
 
     def cells_of(self, out: torch.Tensor) -> torch.Tensor:
@@ -341,12 +380,13 @@ class StateEncoder(nn.Module):
         frames: torch.Tensor,
         audio: torch.Tensor | None = None,
         audio_ok: torch.Tensor | None = None,
+        weapon: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
         """uint8 ``[B, T, 3, H, W]`` (and the frames' sound, see
         :meth:`audio_token`) -> ``ink`` ``[B, T, rows, cols, 2]`` logits,
         each head's logits ``[B, T, ...]`` and ``state`` ``[B, T,
         WIDTH]``."""
-        tokens, patches = self.encode_frames(frames, audio, audio_ok)
+        tokens, patches = self.encode_frames(frames, audio, audio_ok, weapon)
         out = self.temporal(tokens)
         state = out[:, :, 0]
         result = {

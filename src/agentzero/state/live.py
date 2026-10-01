@@ -24,7 +24,13 @@ from pathlib import Path
 
 import torch
 
-from agentzero.state.model import AUDIO_SHAPE, CONTEXT, StateEncoder, load_checkpoint
+from agentzero.state.model import (
+    AUDIO_SHAPE,
+    CONTEXT,
+    WEAPON_CLASSES,
+    StateEncoder,
+    load_checkpoint,
+)
 
 
 class LiveState:
@@ -40,12 +46,16 @@ class LiveState:
 
     @torch.no_grad()
     def push(
-        self, frame: torch.Tensor, audio: torch.Tensor | None = None
+        self,
+        frame: torch.Tensor,
+        audio: torch.Tensor | None = None,
+        weapon: int | None = None,
     ) -> dict[str, torch.Tensor]:
         """Encode a frame (and its 0.1 s of sound, float ``AUDIO_SHAPE``
         decibels, for a model that hears) and read the state at it:
         ``state`` ``[WIDTH]``, ``cells`` ``[CELLS, WIDTH]`` and each head's
-        logits."""
+        logits; ``weapon``: the class in hand (an index of
+        ``WEAPON_CLASSES``) for a model that takes it, None unknown."""
         x = frame.to(self.device, non_blocking=True)[None, None]
         sound = ok = None
         if audio is not None:
@@ -54,7 +64,11 @@ class LiveState:
         with torch.autocast(
             self.device.type, torch.bfloat16, enabled=self.device.type == "cuda"
         ):
-            tokens, _ = self.model.encode_frames(x, sound, ok)
+            held = None
+            if self.model.config.weapon_input:
+                index = len(WEAPON_CLASSES) if weapon is None else weapon
+                held = torch.tensor([[index]], device=self.device)
+            tokens, _ = self.model.encode_frames(x, sound, ok, held)
             self.tokens.append(tokens[0, 0])
             window = torch.stack(list(self.tokens))[None]
             out = self.model.temporal(window)[:, -1]
