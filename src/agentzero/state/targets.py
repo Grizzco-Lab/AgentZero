@@ -70,9 +70,34 @@ BINARY_KEYS = ("egg_in_hand", "near_basket", "own_down", *EVENT_KEYS)
 A = BUTTON_NAMES.index("a")
 
 
+DELIVERED_WITHIN = 15
+"""Store frames (1.5 s) within which the team's count must rise after an A
+press for the press to count as a throw: the IDM's A labels start more
+presses than the player makes, and only a delivered egg tells the own
+badge apart."""
+
+
+def delivered_throws(throws: np.ndarray, delivered: np.ndarray) -> np.ndarray:
+    """The throws (store frames) that a rise of the cleaned count follows
+    within :data:`DELIVERED_WITHIN` frames."""
+    rises = np.flatnonzero(
+        np.concatenate(
+            [[False], (delivered[1:] > delivered[:-1]) & (delivered[:-1] >= 0)]
+        )
+    )
+    keep = [
+        t
+        for t in throws
+        if len(rises) and np.any((rises > t) & (rises <= t + DELIVERED_WITHIN))
+    ]
+    return np.array(keep, int)
+
+
 def throw_frames(store: Path, entry: Path, meta: dict) -> np.ndarray | None:
-    """Store frames where the recorder's throws start, None without the
-    input (a corpus job the IDM has not labelled)."""
+    """Store frames where the recorder's deliveries start: the first A
+    press of a burst that a rise of the team's count follows
+    (:func:`delivered_throws`); None without the input (a corpus job the
+    IDM has not labelled)."""
     if meta.get("kind") == "session":
         session = load_session(Path(meta["video"]).parent)
         segment = next(s for s in session.segments if s.video.name == meta["segment"])
@@ -89,7 +114,8 @@ def throw_frames(store: Path, entry: Path, meta: dict) -> np.ndarray | None:
             ],
             bool,
         )
-    return signals.throws_of(pressed) // EVERY
+    delivered = np.load(entry / "signals.npz")["delivered"]
+    return delivered_throws(signals.throws_of(pressed) // EVERY, delivered)
 
 
 def own_icon_of(
