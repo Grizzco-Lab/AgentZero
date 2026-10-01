@@ -43,6 +43,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
+from torchcodec.decoders import VideoDecoder
 
 from agentzero.data.controller import BUTTON_NAMES
 from agentzero.data.session import load_session
@@ -636,3 +637,120 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+SALMONID_WORDS = {
+    "smallfry": "smallfry", "chum": "chum", "cohock": "cohock", "snatcher": "snatcher",
+    "steelhead": "steelhead", "flyfish": "flyfish", "steel eel": "steel_eel",
+    "stinger": "stinger", "maws": "maws", "scrapper": "scrapper", "drizzler": "drizzler",
+    "fish stick": "fish_stick", "flipper-flopper": "flipper_flopper",
+    "flipper flopper": "flipper_flopper", "big shot": "big_shot", "slammin": "slammin_lid",
+    "goldie": "goldie", "griller": "griller", "mudmouth": "mudmouth", "chinook": "chinook",
+    "mothership": "mothership", "cohozuna": "cohozuna", "horrorboros": "horrorboros",
+    "megalodontia": "megalodontia",
+}  # fmt: skip
+"""Words in the player's sound names and the labeling mode's class they
+name."""
+
+
+def kinds_named(names: dict) -> dict[str, list[int]]:
+    """The labeling mode's classes the player's sound names mention, each
+    with its sound groups (``sound-names.json``'s content)."""
+    out: dict[str, list[int]] = {}
+    for c, entry in names.get("clusters", {}).items():
+        text = (entry.get("name") or "").lower()
+        for word, kind in SALMONID_WORDS.items():
+            if word in text:
+                out.setdefault(kind, []).append(int(c))
+    return {k: sorted(set(v)) for k, v in out.items()}
+
+
+def moments_sheet(
+    out: Path,
+    store: Path,
+    names_path: Path,
+    boxed: set[str],
+    lab: str = "http://localhost:8090",
+    per_kind: int = 16,
+    per_entry: int = 3,
+) -> Path:
+    """``moments.html``: for each kind the player's sound names mention and
+    no box shows yet, the most typical onsets of its sound groups, each with
+    its clip, the frames 0.5 s before, at and after it, and a link that
+    opens the Inkspector's labeling mode at the onset's frame."""
+    from agentzero.state.discover import jpeg
+
+    names = json.loads(names_path.read_text())
+    data = np.load(out / "sounds.npz")
+    entries_ = json.loads((out / "sounds.json").read_text())["entries"]
+    label, sim = data["label"].astype(int), data["similarity"]
+    wanted = {k: v for k, v in kinds_named(names).items() if k not in boxed}
+    cards = []
+    for kind, groups in sorted(wanted.items()):
+        members = np.flatnonzero(np.isin(label, groups))
+        order = members[np.argsort(-sim[members])]
+        chosen, per = [], {}
+        for i in order:
+            e = int(data["entry"][i])
+            if per.get(e, 0) >= per_entry:
+                continue
+            chosen.append(int(i))
+            per[e] = per.get(e, 0) + 1
+            if len(chosen) >= per_kind:
+                break
+        items = []
+        for i in chosen:
+            name = entries_[int(data["entry"][i])]
+            entry = store / name
+            meta = json.loads((entry / "meta.json").read_text())
+            t = float(data["column"][i]) / HOPS_PER_S + float(data["start_s"][i])
+            decoder = VideoDecoder(
+                str(entry / "frames.mp4"), dimension_order="NHWC", seek_mode="exact"
+            )
+            count = decoder.metadata.num_frames
+            ks = [
+                min(count - 1, max(0, round((t + d) * FPS))) for d in (-0.5, 0.0, 0.5)
+            ]
+            pictures = decoder.get_frames_at(ks).data.numpy()
+            thumbs = "".join(
+                f'<img alt="" src="{jpeg(Image.fromarray(p).resize((224, 126)), 75)}">'
+                for p in pictures
+            )
+            session = meta["session"]
+            frame = round(t * 30)
+            link = f"{lab}/inspect/{session}?seg={meta['segment']}&n={frame}&label=1"
+            clip = ogg_clip(Path(meta["video"]), t)
+            items.append(
+                f'<div class="moment"><div class="frames">{thumbs}</div>'
+                f'<audio controls preload="none" src="{clip}"></audio>'
+                f'<a href="{html.escape(link)}" target="_blank" rel="noopener">{html.escape(session)} at {t:.1f} s: box it in the Inkspector</a></div>'
+            )
+        group_names = ", ".join(
+            f"#{g} {names['clusters'][str(g)].get('name', '')}" for g in groups
+        )
+        cards.append(
+            f'<section class="card"><div class="head"><span class="id">{html.escape(kind)}</span>'
+            f'<span class="meta">{len(members)} onsets of your sound {html.escape(group_names)}; the {len(chosen)} most typical, at most {per_entry} a session (frames 0.5 s before, at and after)</span></div>'
+            f"{''.join(items)}</section>"
+        )
+    style = (
+        SHEET_STYLE
+        + """
+.moment { margin: 8px 0 14px; }
+.moment .frames { display: flex; gap: 4px; flex-wrap: wrap; }
+.moment .frames img { width: 224px; max-width: 32%; border-radius: 4px; }
+.moment audio { height: 32px; width: min(320px, 100%); display: block; margin: 4px 0; }
+"""
+    )
+    page = f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Moments to box</title><style>{style}</style></head>
+<body><header><h1>Moments to box</h1>
+<span class="note">The kinds your sound names mention that have no box yet: where their sounds play in your sessions. Listen, look, and follow a link to box the creature in the Inkspector's labeling mode (the lab on this machine); the seeded search then finds more of it.</span></header>
+<main>{"".join(cards) or "<p>No kind without boxes is named in the sound names.</p>"}</main></body></html>
+"""
+    path = out / "moments.html"
+    path.write_text(page)
+    print(f"moments: {path} ({path.stat().st_size / 1e6:.1f} MB)", flush=True)
+    return path
