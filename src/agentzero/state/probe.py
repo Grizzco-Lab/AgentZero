@@ -476,11 +476,13 @@ def score(out: Path, names: list[str], store: Path = STORE) -> dict:
     for name in names:
         data = np.load(out / f"features-{name}.npz")
         for feat in ("state", "cells", "frame"):
-            sets[f"{name}:{feat}"] = {
+            got = {
                 k[: -len(feat) - 2]: data[k]
                 for k in data.files
                 if k.endswith(f"__{feat}")
             }
+            if got:  # a feature file may hold fewer sets (the policy's on Azu's jobs)
+                sets[f"{name}:{feat}"] = got
     fit_keys = [j["name"].replace("/", "__") for j in record["fit"]]
     test_keys = [j["name"].replace("/", "__") for j in record["test"]]
     groups = np.concatenate(
