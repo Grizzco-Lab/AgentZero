@@ -129,6 +129,113 @@ def frame_targets(
     return class_map, present, nearest
 
 
+def frames_classes(data, group: np.ndarray, groups: int) -> dict[str, np.ndarray]:
+    """The targets of a pass entry's frames (``masks.npz``'s content) from
+    each mask's group (-1: left out)."""
+    frames = data["frames"]
+    hud = hud_cells()
+    class_map = np.zeros((len(frames), ROWS, COLS), np.uint8)
+    present = np.zeros((len(frames), groups), np.float32)
+    nearest = np.full((len(frames), groups, 3), np.nan, np.float32)
+    if len(data["frame"]):
+        order = np.searchsorted(frames, data["frame"])
+        bounds = np.searchsorted(order, np.arange(len(frames) + 1))
+        for f in range(len(frames)):
+            sl = slice(bounds[f], bounds[f + 1])
+            class_map[f], present[f], nearest[f] = frame_targets(
+                data["box"][sl],
+                data["thumb"][sl],
+                data["area"][sl],
+                group[sl],
+                groups,
+                hud,
+            )
+    else:
+        class_map[:, hud] = IGNORE
+    return {
+        "frames": frames,
+        "class_map": class_map,
+        "present": present,
+        "nearest": nearest.astype(np.float16),
+    }
+
+
+def round_three_groups(out: Path, names3: dict | None) -> tuple[np.ndarray, list[dict]]:
+    """Each round 3 cluster's group (-1: left out) and the groups: the
+    player's round 3 name where given, else the name it carried from rounds
+    1 and 2 (:func:`agentzero.state.discover.round_three`); "junk" and the
+    nameless left out."""
+    data = np.load(out / "clusters-3.npz")
+    carried = [str(c) for c in data["carried"]]
+    given = {
+        int(c): (e.get("name") or "").strip()
+        for c, e in (names3 or {}).get("clusters", {}).items()
+    }
+    by_name: dict[str, int] = {}
+    groups: list[dict] = []
+    table = np.full(len(carried), -1, np.int64)
+    for c in range(len(carried)):
+        name = given.get(c) or carried[c]
+        if not name or name.lower() == "junk":
+            continue
+        if name not in by_name:
+            by_name[name] = len(groups)
+            groups.append({"name": name, "clusters": []})
+        table[c] = by_name[name]
+        groups[by_name[name]]["clusters"].append(c)
+    return table, groups
+
+
+def write_classes_relaxed(
+    relaxed: Path,
+    out: Path,
+    names3_path: Path | None,
+    min_similarity: float = MIN_SIMILARITY,
+) -> list[dict]:
+    """``classes.npz`` beside every entry of the relaxed pass and
+    ``groups.json``, its masks named by round 3 (each mask's nearest round 3
+    centre, in the clusters' PCA space; masks less alike than
+    ``min_similarity`` left out)."""
+    table, groups = round_three_groups(
+        out,
+        json.loads(names3_path.read_text())
+        if names3_path and names3_path.is_file()
+        else None,
+    )
+    centres = np.load(out / "clusters-3.npz")["centres"].astype(np.float32)
+    count = 0
+    for path in sorted(relaxed.rglob("masks.npz")):
+        data = np.load(path)
+        group = np.full(len(data["frame"]), -1, np.int64)
+        if len(data["frame"]):
+            y = data["pca"].astype(np.float32)
+            y /= np.linalg.norm(y, axis=1, keepdims=True) + 1e-6
+            sim = y @ centres.T
+            best = sim.argmax(1)
+            group = np.where(
+                sim[np.arange(len(best)), best] >= min_similarity, table[best], -1
+            )
+        result = frames_classes(data, group, len(groups))
+        partial = path.with_name(".classes.part.npz")
+        np.savez(partial, **result)
+        partial.replace(path.with_name("classes.npz"))
+        count += 1
+    (relaxed / "groups.json").write_text(
+        json.dumps(
+            {
+                "groups": groups,
+                "names3": None if names3_path is None else str(names3_path),
+                "min_similarity": min_similarity,
+                "entries": count,
+            },
+            indent=1,
+        )
+        + "\n"
+    )
+    print(f"done; {count} entries, {len(groups)} groups", flush=True)
+    return groups
+
+
 def entry_classes(
     masks_path: Path,
     table: np.ndarray,
@@ -309,8 +416,15 @@ def main() -> None:
     )
     parser.add_argument("--min-similarity", type=float, default=MIN_SIMILARITY)
     parser.add_argument("--names2", type=Path, help="round 2's object-names-2.json")
+    parser.add_argument(
+        "--relaxed", type=Path, help="name the relaxed pass's masks by round 3 instead"
+    )
+    parser.add_argument("--names3", type=Path, help="round 3's object-names-3.json")
     parser.add_argument("--clusters2", type=Path, default=OUT / "clusters-2.npz")
     args = parser.parse_args()
+    if args.relaxed:
+        write_classes_relaxed(args.relaxed, OUT, args.names3, args.min_similarity)
+        return
     write_classes(
         args.masks,
         args.clusters,
