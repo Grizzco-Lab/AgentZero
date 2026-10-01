@@ -9315,6 +9315,36 @@
           the bot start shooting.
         </p>
         <p>
+          <b>Nor does video, nor every object.</b> V-JEPA 2 ViT-L reading 1.6 s
+          clips (16 frames at 10 a second ending at the newest frame, the whole
+          frame at 256 × 256; <code>clip_frames.py</code>,
+          <code>vjepa_probe.py</code>): a shot's start 0.65 to 0.71 (the best,
+          its pooled features through the small network, equals the policy's own
+          state), throws 0.79 to 0.89, and the next turn better than any single
+          frame (left or right 0.72, how far r 0.39 to 0.40, near the state's
+          0.75 and 0.46): motion over a clip carries the turn, not the start of
+          a shot. OWLv2 as an object-centric encoder, every recognisable thing
+          boxed without words (the boxes' offsets from the reticle, sizes,
+          objectness and embeddings: the nearest box, the boxes over the
+          reticle, the 8 nearest, the 16 most object-like, the objectness map;
+          <code>owl_probe.py</code>): a shot's start 0.53 to 0.60, throws up to
+          0.87 (from the boxes' embeddings; their positions alone 0.66), the
+          next turn 0.51 to 0.58.
+        </p>
+        <p>
+          <b>Enemy ink under the feet.</b> Salmonid ink is teal in every job
+          (hue 135 to 185 degrees; the team's is pink, red or yellow), so its
+          share under the player's feet (a fixed region below the reticle,
+          <code>ink_feet.py</code>) is measurable on every frame. After a second
+          without shooting, you start a shot within 0.5 s at 16% of frames with
+          no enemy ink there, 21 to 22% with 5 to 40% of the region teal, 20%
+          above; the share alone foretells a shot's start at AUC 0.55 to 0.57.
+          f12-yes's probability of ZR does not follow it (0.19, 0.23, 0.21, then
+          0.12 where the most enemy ink is). The region is fixed on the screen,
+          so it moves with the camera's pitch: a label from the character's own
+          position would be cleaner.
+        </p>
+        <p>
           <b>The buttons come from the picture, the camera from the motion.</b>
           The held-out sets read again with one input taken away
           (<code>ablate_inputs.py</code>): the picture (every frame vector
