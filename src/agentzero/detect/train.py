@@ -1,18 +1,29 @@
 """Fine-tune D-FINE on the labeled frames, and measure it.
 
 The recipe follows D-FINE's own fine-tuning settings scaled to tiny data:
-AdamW (backbone at a quarter of the learning rate, weight decay 1e-4),
-a linear warm-up then a cosine decay, gradients clipped at 0.1, bf16
-autocast, and an exponential moving average of the weights (decay ramping
-up to ``--ema``), which is what is evaluated and saved: with a few dozen
-pictures an epoch is a handful of steps, and the EMA smooths the noise of
-the augmented batches. Augmentation is in :mod:`agentzero.detect.augment`.
+AdamW (the backbone at a quarter of the learning rate, ``--backbone-lr``,
+or frozen; weight decay 1e-4), a linear warm-up then a cosine decay,
+gradients clipped at 0.1, float32 with TF32 matrix products (bfloat16
+trained no better on a handful of frames, at the same speed, and rounds
+box coordinates to 1/256 of the frame), D-FINE's own loss
+(:mod:`agentzero.detect.loss`; transformers' leaves the queries inference
+reads untrained), and an exponential moving average of the weights (decay
+ramping up to ``--ema``), which is what is evaluated and saved: with a few
+dozen pictures an epoch is a handful of steps, and the EMA smooths the
+noise of the augmented batches. Augmentation is in
+:mod:`agentzero.detect.augment`; unreviewed model boxes are painted out of
+the training pictures (:class:`agentzero.detect.data.DetectionDataset`).
 
-The held-out frames are evaluated every ``--eval-every`` epochs; the best
-epoch by mAP50 is saved as ``<out>/best`` (transformers format, loadable
-with ``from_pretrained``), the last as ``<out>/last``, with ``train.json``
-(the arguments, the split, the classes and the best numbers) and
-``metrics.jsonl`` (one line per evaluation) next to them.
+The held-out frames (whole sessions, :func:`agentzero.detect.data.split_frames`)
+are evaluated every ``--eval-every`` epochs; the best epoch by mAP50 is
+saved as ``<out>/best`` (transformers format, loadable with
+``from_pretrained``), the last as ``<out>/last``, with ``train.json`` (the
+arguments, the split, the classes and the best numbers with AP50 per
+class), ``args.json`` (``steps``) and ``metrics.jsonl`` (``train`` rows per
+epoch, ``val`` rows per evaluation, as the studio's Pipeline reads them)
+next to them. ``--all`` holds nothing out, for the model to use once
+held-out runs have chosen the recipe and the number of epochs: its last
+epoch is ``best``.
 
 The process lowers its own priority (``nice`` 10) so the studio's capture
 and encoders come first, and refuses to start while a session is being
@@ -36,7 +47,7 @@ from torch.utils.data import DataLoader
 from agentzero.detect import data
 from agentzero.detect.augment import train_transform
 from agentzero.detect.metrics import ClassResult, evaluate, summary, table
-from agentzero.detect.model import MODEL, SIZE, load_model, postprocess
+from agentzero.detect.model import MODEL, SIZE, load_model, postprocess, use_tf32
 
 WORKERS = 4
 """Data loader workers: one heavy job at a time on this machine."""
@@ -59,11 +70,12 @@ def add_data_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def be_nice() -> None:
-    """Lower the process priority; only ever downwards."""
+    """Lower the process priority; only ever downwards (where there is
+    ``nice``: not on the win11 VM, whose GPU is not the studio's)."""
     try:
         if os.nice(0) < NICE:
             os.nice(NICE - os.nice(0))
-    except OSError:
+    except OSError, AttributeError:
         pass
 
 
@@ -89,7 +101,8 @@ def prepare_frames(
     )
     if decoded:
         print(f"cached {decoded} new frame(s) in {args.cache}", file=sys.stderr)
-    train, val, mode = data.split_frames(frames, args.val_sessions)
+    held_out = [] if getattr(args, "all", False) else args.val_sessions
+    train, val, mode = data.split_frames(frames, held_out)
     return classes, train, val, mode
 
 
@@ -97,18 +110,15 @@ def prepare_frames(
 def run_eval(
     model, loader: DataLoader, classes: list[str], device: str, min_score: float = 0.01
 ) -> list[ClassResult]:
-    """AP per class of ``model`` over ``loader``'s frames."""
+    """AP per class of ``model`` over ``loader``'s frames, their unreviewed
+    model boxes ignored."""
     model.eval()
     index = {name: i for i, name in enumerate(classes)}
-    detections, truths = [], []
-    for images, targets, _ in loader:
-        with torch.autocast(
-            device.split(":")[0], dtype=torch.bfloat16, enabled=device != "cpu"
-        ):
-            outputs = model(pixel_values=images.to(device))
-        found = postprocess(
-            outputs.logits.float(), outputs.pred_boxes.float(), classes, min_score
-        )
+    detections, truths, ignores = [], [], []
+    for images, targets, metas in loader:
+        ignores.extend(meta["ignore"] for meta in metas)
+        outputs = model(pixel_values=images.to(device))
+        found = postprocess(outputs.logits, outputs.pred_boxes, classes, min_score)
         for boxes, target in zip(found, targets, strict=True):
             detections.append(
                 [
@@ -133,7 +143,7 @@ def run_eval(
                     )
                 ]
             )
-    return evaluate(detections, truths, classes)
+    return evaluate(detections, truths, classes, ignores)
 
 
 def make_loader(
@@ -174,6 +184,7 @@ def train(args) -> None:
         file=sys.stderr,
     )
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    use_tf32()
     train_set = data.DetectionDataset(
         train_frames,
         classes,
@@ -181,6 +192,8 @@ def train(args) -> None:
         args.size,
         train_transform(),
         mosaic=args.mosaic,
+        paint=True,
+        degrade=args.degrade,
     )
     val_set = data.DetectionDataset(val_frames, classes, args.cache, args.size)
     train_loader = make_loader(train_set, args.batch_size, True, args.workers)
@@ -202,10 +215,13 @@ def train(args) -> None:
         for n, p in model.named_parameters()
         if ".backbone." not in n and p.requires_grad
     ]
-    optimizer = torch.optim.AdamW(
-        [{"params": backbone, "lr": args.lr * 0.25}, {"params": rest, "lr": args.lr}],
-        weight_decay=1e-4,
-    )
+    groups = [{"params": rest, "lr": args.lr}]
+    if args.backbone_lr > 0:
+        groups.append({"params": backbone, "lr": args.lr * args.backbone_lr})
+    else:
+        for p in backbone:
+            p.requires_grad_(False)
+    optimizer = torch.optim.AdamW(groups, weight_decay=1e-4)
     total_steps = args.epochs * data.batches_per_epoch(
         len(train_frames), args.batch_size
     )
@@ -223,12 +239,16 @@ def train(args) -> None:
     out.mkdir(parents=True, exist_ok=True)
     metrics_path = out / "metrics.jsonl"
     metrics_path.write_text("")
+    arguments = {
+        k: str(v) if isinstance(v, Path) else v
+        for k, v in vars(args).items()
+        if k != "func"
+    }
+    (out / "args.json").write_text(
+        json.dumps(arguments | {"steps": total_steps}, indent=2) + "\n"
+    )
     info = {
-        "args": {
-            k: str(v) if isinstance(v, Path) else v
-            for k, v in vars(args).items()
-            if k != "func"
-        },
+        "args": arguments,
         "model": args.model,
         "classes": classes,
         "split": {
@@ -240,16 +260,16 @@ def train(args) -> None:
         "best": None,
     }
     step, started = 0, time.perf_counter()
-    best_map50 = -1.0
+    best_score = -math.inf
     for epoch in range(1, args.epochs + 1):
         model.train()
         losses = []
+        epoch_started = time.perf_counter()
         for images, targets, _ in train_loader:
             labels = [{k: v.to(device) for k, v in t.items()} for t in targets]
-            with torch.autocast(device, dtype=torch.bfloat16, enabled=device == "cuda"):
-                outputs = model(
-                    pixel_values=images.to(device, non_blocking=True), labels=labels
-                )
+            outputs = model(
+                pixel_values=images.to(device, non_blocking=True), labels=labels
+            )
             loss = outputs.loss
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
@@ -261,46 +281,69 @@ def train(args) -> None:
             losses.append(loss.item())
         mean_loss = sum(losses) / len(losses)
         elapsed = time.perf_counter() - started
+        lr = scheduler.get_last_lr()[0]
         print(
-            f"epoch {epoch}/{args.epochs} step {step} loss {mean_loss:.3f} "
-            f"lr {scheduler.get_last_lr()[-1]:.2e} {elapsed:.0f}s",
+            f"epoch {epoch}/{args.epochs} step {step}/{total_steps} loss {mean_loss:.3f} "
+            f"lr {lr:.2e} {elapsed:.0f}s",
             file=sys.stderr,
         )
+        row = {
+            "step": step,
+            "split": "train",
+            "epoch": epoch,
+            "loss_total": mean_loss,
+            "lr": lr,
+            "s_per_step": (time.perf_counter() - epoch_started) / len(losses),
+        }
+        with metrics_path.open("a") as file:
+            file.write(json.dumps(row) + "\n")
         last = epoch == args.epochs
         if val_loader is not None and (epoch % args.eval_every == 0 or last):
             results = run_eval(ema, val_loader, classes, device)
-            means = summary(results)
+            # A class without held-out boxes has no AP, and held-out frames
+            # without any no mean: NaN, which strict JSON readers (the
+            # Pipeline's, the studio's of /health) refuse, so null or left out
+            means = {
+                k: None if math.isnan(v) else v for k, v in summary(results).items()
+            }
             record = {
-                "epoch": epoch,
                 "step": step,
+                "split": "val",
+                "epoch": epoch,
                 "loss": mean_loss,
                 **means,
-                "per_class": {r.name: asdict(r) for r in results},
+                "per_class": {r.name: asdict(r) for r in results if r.truths},
             }
             with metrics_path.open("a") as file:
                 file.write(json.dumps(record) + "\n")
             print(table(results), file=sys.stderr)
-            score = means["map50"] if not math.isnan(means["map50"]) else -mean_loss
-            if score > best_map50:
-                best_map50 = score
+            # mAP50, or the loss when no held-out frame holds a box
+            score = means["map50"] if means["map50"] is not None else -mean_loss
+            if score > best_score:
+                best_score = score
                 info["best"] = {
                     "epoch": epoch,
                     "step": step,
                     "loss": mean_loss,
                     **means,
+                    "ap50": {r.name: round(r.ap50, 4) for r in results if r.truths},
                 }
                 ema.save_pretrained(out / "best")
-                print(
-                    f"saved {out / 'best'} (mAP50 {means['map50']:.3f})",
-                    file=sys.stderr,
-                )
+                shown = "-" if means["map50"] is None else f"{means['map50']:.3f}"
+                print(f"saved {out / 'best'} (mAP50 {shown})", file=sys.stderr)
         elif last:
             info["best"] = {"epoch": epoch, "step": step, "loss": mean_loss}
             ema.save_pretrained(out / "best")
     ema.save_pretrained(out / "last")
     info["seconds"] = round(time.perf_counter() - started)
     (out / "train.json").write_text(json.dumps(info, indent=2) + "\n")
-    print(f"done in {info['seconds']} s; best {info['best']}", file=sys.stderr)
+    best = info["best"]
+    found = (
+        f"best mAP50 {best['map50']:.3f} at epoch {best['epoch']}"
+        if best.get("map50") is not None
+        else f"no held-out boxes; best epoch {best['epoch']}"
+    )
+    print(f"done; {found}, {info['seconds']} s", file=sys.stderr)
 
 
 def evaluate_checkpoint(args) -> None:
@@ -325,6 +368,7 @@ def evaluate_checkpoint(args) -> None:
             file=sys.stderr,
         )
         classes = model_classes
+    use_tf32()
     loader = make_loader(
         data.DetectionDataset(frames, classes, args.cache, args.size),
         args.batch_size,
@@ -343,6 +387,12 @@ def add_train_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--epochs", type=int, default=60)
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--lr", type=float, default=2e-4)
+    parser.add_argument(
+        "--backbone-lr",
+        type=float,
+        default=0.25,
+        help="the backbone's learning rate as a share of --lr (0: frozen)",
+    )
     parser.add_argument("--warmup", type=int, default=50, help="warm-up steps")
     parser.add_argument(
         "--ema", type=float, default=0.999, help="EMA decay at full speed"
@@ -350,10 +400,21 @@ def add_train_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--size", type=int, default=SIZE)
     parser.add_argument("--mosaic", type=float, default=0.5, help="chance of a mosaic")
     parser.add_argument(
+        "--degrade",
+        type=float,
+        default=0.0,
+        help="chance of reading a frame at a lower resolution",
+    )
+    parser.add_argument(
         "--eval-every", type=int, default=5, help="epochs between evaluations"
     )
     parser.add_argument("--workers", type=int, default=WORKERS)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument(
+        "--all",
+        action="store_true",
+        help="hold nothing out: train on every labeled frame",
+    )
     parser.add_argument("--force", action="store_true", help="run even while recording")
     parser.set_defaults(func=train)
 

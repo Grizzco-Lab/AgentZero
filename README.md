@@ -591,18 +591,27 @@ the studio's Inkspector (`Annotations/<session>/<segment
 stem>.objects.jsonl`, boxes as fractions of the frame, classes from
 `classes.json`; only frames a person labeled count, and only their boxes:
 prelabels still marked `by: model` are neither truth nor background until
-accepted). The model is D-FINE-S (`ustc-community/dfine-small-obj2coco`,
-Apache-2.0, 10M parameters) from transformers, pretrained on Objects365 and
-COCO, with a new head for our classes; training augments with mosaic,
-colour, zoom-out, IoU crops and flips at 640 px, keeps an EMA of the
-weights and saves the epoch with the best mAP50 on held-out frames (whole
-sessions once four are labeled, else the last fifth of each segment's
-labeled frames). The labeled frames are cached as PNG under
-`~/.cache/agentzero/detect`.
+accepted, so training paints them over in gray and the evaluation ignores
+a detection that matches one). The model is D-FINE-S
+(`ustc-community/dfine-small-obj2coco`, Apache-2.0, 10M parameters) from
+transformers, pretrained on Objects365 and COCO, with a new head for our
+classes, trained with D-FINE's own loss (`loss.py`): transformers' wiring
+of it matches the last decoder layer's ground truth to the denoising
+queries and shifts the auxiliary layers by one, so the queries inference
+reads were trained as background (scores under 0.1, mAP50 0.02 on a
+session never seen). Training augments with mosaic, colour, zoom-out, IoU
+crops and flips at 640 px in float32, keeps an EMA of the weights and
+saves the epoch with the best mAP50 on held-out frames: whole sessions
+once two are labeled (the smallest, never the largest), else the last
+fifth of each segment's labeled frames; `--all` holds nothing out, for the
+model to serve once held-out runs have chosen the recipe. The labeled
+frames are cached as PNG under `~/.cache/agentzero/detect`, decoded once by
+seeking the recording (frame `n` at `n / fps`, as the Inkspector shows it).
 
 ```bash
-uv run agentzero-detect status                       # frames and boxes per class, progress to 200
-nice -n 10 uv run agentzero-detect train --out runs/detect [--epochs 60]
+uv run agentzero-detect status                       # frames and boxes per class, the split
+nice -n 10 uv run agentzero-detect train --out runs/detect-cv [--epochs 60]   # held-out sessions
+nice -n 10 uv run agentzero-detect train --all --epochs N --out runs/detect   # the served model
 uv run agentzero-detect eval --checkpoint runs/detect/best   # AP50 / AP per class
 uv run agentzero-detect predict $D/2026-09-25_13-06-16/video-01.mkv --start 0 --count 300 --step 10
 uv run agentzero-detect-serve --port 7341 --checkpoint runs/detect/best
@@ -617,6 +626,37 @@ Follow: `GET /health`, `POST /detect` (`{"video", "start", "count", "step",
 "min_score"}`, JSON lines per frame) and `POST /detect/image` (one JPEG or
 PNG). Training and evaluation run at `nice` 10 and refuse to start while a
 session is being recorded.
+
+**Where it stands (2026-10-01).** The labels are 482 frames with 2,346
+people's boxes, but 437 of the frames are 15 seconds of one Smokeyard job
+recorded at 720p (2026-09-27_15-20-03), 44 come from one Spawning Grounds
+job at 360p (2026-09-25_13-06-16, 38 of them still carrying 125 of
+Follow's boxes nobody reviewed, and other objects there have no box at
+all) and one from a third. Held out by session (the corrected loss, 60
+epochs, AP50 at the last epoch; boxes of the class trained on / held out):
+
+| class | trained on 15-20-03, scored on the 360p sessions (45 frames) | trained on the 360p sessions, scored on 15-20-03 (437 frames) |
+| --- | --- | --- |
+| golden_egg | 0.25 (561 / 7) | 0.03 (7 / 561) |
+| player | 0.12 (556 / 13) | 0.12 (13 / 556) |
+| chum | 0.03 (337 / 30) | 0.01 (30 / 337) |
+| cohock | 0.01 (403 / 7) | 0.04 (7 / 403) |
+| snatcher | 0.56 (106 / 2) | 0.00 (2 / 106) |
+| goldie | | 0.00 (0 / 266) |
+| smallfry, stinger, slammin_lid | 0 (none trained) | |
+| mAP50 | 0.097 (transformers' loss: 0.023) | 0.034 |
+
+Most errors are Salmonids called `player` and objects with no box. 120
+epochs, frames read at a lower resolution (`--degrade 0.3`) and a frozen
+backbone (`--backbone-lr 0`) move these within the noise of 2 to 30
+held-out boxes a class: the labels, one clip of one stage, are the limit.
+Boxes on more sessions and stages would lift it, with every object of a
+labeled frame boxed (what has no box is learned as background) and
+Follow's boxes accepted or deleted. `runs/detect/best` is trained on all
+482 frames for 60 epochs. On the 4070 SUPER (while a SAM 2 pass kept it
+busy) the network takes 33 ms a frame at batch 1 and 12 ms at batch 8,
+and the service decodes and detects 57 frames a second of a 720p
+recording.
 
 ## Top-player video corpus
 

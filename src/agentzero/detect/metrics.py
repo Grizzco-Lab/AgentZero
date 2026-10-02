@@ -4,7 +4,9 @@ For each class and IoU threshold, the detections of all pictures are sorted
 by score and matched greedily to the unmatched truth box of highest IoU
 above the threshold; precision is interpolated (monotone from the right)
 and sampled at 101 recall points. ``AP50`` is the threshold 0.5, ``AP`` the
-mean over 0.5 to 0.95 in steps of 0.05.
+mean over 0.5 to 0.95 in steps of 0.05. A detection that matches no truth
+but an ignored region of its class (an unreviewed model box) at the
+threshold counts neither way, like COCO's crowd regions.
 """
 
 from dataclasses import dataclass
@@ -52,6 +54,7 @@ def evaluate(
     detections: list[list[tuple[int, float, list[float]]]],
     truths: list[list[tuple[int, list[float]]]],
     classes: list[str],
+    ignores: list[list[tuple[int, list[float]]]] | None = None,
 ) -> list[ClassResult]:
     """AP per class over pictures.
 
@@ -59,7 +62,11 @@ def evaluate(
         detections: per picture, ``(class index, score, xyxy)``.
         truths: per picture, ``(class index, xyxy)``.
         classes: names by index.
+        ignores: per picture, ``(class index, xyxy)`` of regions where an
+            unmatched detection is not counted.
     """
+    if ignores is None:
+        ignores = [[] for _ in truths]
     results = []
     for c, name in enumerate(classes):
         truth_count = sum(1 for picture in truths for k, _ in picture if k == c)
@@ -67,12 +74,12 @@ def evaluate(
         aps = []
         for threshold in THRESHOLDS:
             scores, matched = [], []
-            for dets, gts in zip(detections, truths, strict=True):
+            for dets, gts, igs in zip(detections, truths, ignores, strict=True):
                 dets = sorted((d for d in dets if d[0] == c), key=lambda d: -d[1])
                 gt_boxes = torch.tensor([b for k, b in gts if k == c]).reshape(-1, 4)
+                ig_boxes = torch.tensor([b for k, b in igs if k == c]).reshape(-1, 4)
                 taken = torch.zeros(len(gt_boxes), dtype=torch.bool)
                 for _, score, box in dets:
-                    scores.append(score)
                     hit = False
                     if len(gt_boxes):
                         ious = box_iou(torch.tensor([box]), gt_boxes)[0]
@@ -81,6 +88,14 @@ def evaluate(
                         if ious[best] >= threshold:
                             taken[best] = True
                             hit = True
+                    ignored = (
+                        not hit
+                        and len(ig_boxes) > 0
+                        and box_iou(torch.tensor([box]), ig_boxes).max() >= threshold
+                    )
+                    if ignored:
+                        continue
+                    scores.append(score)
                     matched.append(hit)
             aps.append(_average_precision(scores, matched, truth_count))
         results.append(

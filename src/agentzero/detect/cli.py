@@ -42,7 +42,8 @@ def status(args) -> None:
     if pending:
         print(
             f"  {len(pending)} frame(s) still carry {sum(f.pending for f in pending)} model box(es) "
-            "not accepted or removed; those objects are not truth until reviewed"
+            "not accepted or removed; until reviewed, training paints them out and "
+            "evaluation ignores detections on them"
         )
     segments: dict[tuple[str, str], list[data.LabeledFrame]] = {}
     for frame in frames:
@@ -72,7 +73,7 @@ def status(args) -> None:
         why = (
             ""
             if mode == "session"
-            else " (too few labeled sessions for a session split; the last fifth of each segment's labeled frames)"
+            else " (one labeled session: the last fifth of each segment's labeled frames)"
         )
         print(
             f"Split: {mode}{why}: {len(train)} training, {len(val)} held-out frame(s)"

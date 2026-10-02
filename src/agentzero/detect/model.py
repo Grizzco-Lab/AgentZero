@@ -13,11 +13,13 @@ frames at 640 px on a 12 GB GPU:
 - the ``obj2coco`` checkpoints were pretrained on Objects365 (365 classes,
   much closer to Salmonids and eggs than COCO's 80) and then COCO, and
   the paper shows that pretraining lifting small models most;
-- the S size (10M parameters, 25 GFLOPs at 640) trains at batch 8 in bf16
-  in under 6 GB, and runs a 640 px frame in a few ms on the RTX 4070, so
-  the studio can call it frame by frame;
-- like every DETR it needs no anchors and no NMS to tune, the loss is in
-  transformers, and its output is a plain ``(logits, boxes)``;
+- the S size (10M parameters, 25 GFLOPs at 640) trains at batch 8 in
+  float32 in about 5 GB, and runs a 640 px frame in about 12 ms on the RTX
+  4070 SUPER, so the studio can call it frame by frame;
+- like every DETR it needs no anchors and no NMS to tune, and its output is
+  a plain ``(logits, boxes)``; the loss is transformers' terms, given the
+  decoder's outputs as D-FINE's own code does (:mod:`agentzero.detect.loss`:
+  transformers' own wiring leaves the queries inference reads untrained);
 - YOLOX is Apache-2.0 too, but lives in its own repository with mmcv-era
   dependencies rather than a pip package, and Ultralytics' YOLO is AGPL.
 
@@ -36,6 +38,7 @@ import torch.nn.functional as F
 from torchcodec.decoders import VideoDecoder
 from transformers import DFineForObjectDetection
 
+from agentzero.detect import loss
 from agentzero.track.sam2 import GIB, free_gpu_bytes
 
 MODEL = "ustc-community/dfine-small-obj2coco"
@@ -73,23 +76,35 @@ def choose_device(requested: str, free_bytes: int | None) -> tuple[str, str]:
     return "cpu", f"GPU busy: {free}, {GPU_GIB:.1f} GiB needed"
 
 
+def use_tf32() -> None:
+    """Let float32 matrix products and convolutions use the GPU's TF32 units
+    (inputs rounded to 10 bits of mantissa, sums in float32): the training
+    and inference precision."""
+    torch.backends.cuda.matmul.allow_tf32 = True
+    torch.backends.cudnn.allow_tf32 = True
+
+
 def load_model(
     source: str | Path, classes: list[str] | None = None
 ) -> DFineForObjectDetection:
     """The detector from a trained run folder (``best``, with our classes
     in its config), or from a hub checkpoint with a fresh head for
-    ``classes``."""
+    ``classes``; either way computing D-FINE's own loss in training
+    (:mod:`agentzero.detect.loss`)."""
     source = str(source)
     if Path(source).is_dir():
-        return DFineForObjectDetection.from_pretrained(source)
-    if classes is None:
+        model = DFineForObjectDetection.from_pretrained(source)
+    elif classes is None:
         raise ValueError(f"{source} is not a trained run; classes are needed")
-    return DFineForObjectDetection.from_pretrained(
-        source,
-        id2label=dict(enumerate(classes)),
-        label2id={name: i for i, name in enumerate(classes)},
-        ignore_mismatched_sizes=True,
-    )
+    else:
+        model = DFineForObjectDetection.from_pretrained(
+            source,
+            id2label=dict(enumerate(classes)),
+            label2id={name: i for i, name in enumerate(classes)},
+            ignore_mismatched_sizes=True,
+        )
+    loss.install(model)
+    return model
 
 
 def model_classes(model: DFineForObjectDetection) -> list[str]:
@@ -177,6 +192,7 @@ class Detector:
     def load(self, device: str) -> float:
         """Load (or move) the model to ``device``; returns the time in ms."""
         started = time.perf_counter()
+        use_tf32()
         if self.model is None:
             self.model = load_model(self.source).eval()
             self.classes = model_classes(self.model)
@@ -209,18 +225,11 @@ class Detector:
 
     @torch.no_grad()
     def detect(self, frames: torch.Tensor, min_score: float) -> list[list[dict]]:
-        """Boxes on uint8 ``[B, 3, H, W]`` frames (any size)."""
+        """Boxes on uint8 ``[B, 3, H, W]`` frames (any size), in float32
+        as the network was trained."""
         assert self.model is not None
-        pixels = prepare(frames.to(self.device))
-        with torch.autocast(
-            self.device.split(":")[0],
-            dtype=torch.bfloat16,
-            enabled=self.device != "cpu",
-        ):
-            outputs = self.model(pixel_values=pixels)
-        return postprocess(
-            outputs.logits.float(), outputs.pred_boxes.float(), self.classes, min_score
-        )
+        outputs = self.model(pixel_values=prepare(frames.to(self.device)))
+        return postprocess(outputs.logits, outputs.pred_boxes, self.classes, min_score)
 
     def detect_video(
         self,

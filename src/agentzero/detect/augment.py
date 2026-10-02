@@ -2,6 +2,9 @@
 
 Every training picture gets, in this order:
 
+- **lower resolution** (with probability ``--degrade``, applied by the
+  dataset to each frame as it is read): shrunk and scaled back
+  (:func:`degrade`), the detail of a 360p recording or a compressed stream;
 - **mosaic** (with probability ``--mosaic``, applied by the dataset): four
   frames shrunk to a quarter each and tiled 2x2, so a picture shows more
   objects, at half scale, in new surroundings;
@@ -27,6 +30,20 @@ from torchvision.transforms.v2 import functional as F
 
 FILL = 114
 """Gray of the zoom-out canvas."""
+
+DEGRADE_SCALE = (0.35, 0.75)
+"""Range of :func:`degrade`'s shrink factor: a 720p frame down to 250-540
+lines, around the 360p of the first sessions."""
+
+
+def degrade(image: torch.Tensor) -> torch.Tensor:
+    """``image`` (``[3, H, W]``) shrunk by a random factor in
+    :data:`DEGRADE_SCALE` and scaled back to its size: the detail of a
+    lower resolution, boxes unchanged."""
+    height, width = image.shape[-2:]
+    factor = torch.empty(1).uniform_(*DEGRADE_SCALE).item()
+    small = [max(1, round(height * factor)), max(1, round(width * factor))]
+    return F.resize(F.resize(image, small, antialias=True), [height, width])
 
 
 class CropWithBoxes(v2.Transform):
