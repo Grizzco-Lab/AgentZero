@@ -658,6 +658,40 @@ busy) the network takes 33 ms a frame at batch 1 and 12 ms at batch 8,
 and the service decodes and detects 57 frames a second of a 720p
 recording.
 
+**Pseudo-boxes and ignore regions (AgentOne's gate 1).**
+`agentzero.detect.pseudo` turns the masks named on the naming sheets into
+weak labels: round 5b's groups, at similarity 0.74 or more to their
+sub-group's centre (rounds 1 to 3 label parts: a Cohock's hat, a basket's
+base), on the pass frames that hold one, decoded once at 720p into
+`runs/agentone/perception/data` (`pseudo.jsonl` and `frames/`) and held out
+by session and by video as the policies are. Every other thing on those
+frames is an ignore region: training does not push a prediction covering
+one towards background (`loss.PartialLoss`) and the evaluation does not
+count it. `train --pseudo DIR` adds them; the held-out numbers come per set
+(`user`: your boxes, `sessions` and `videos`: pseudo-boxes) with the recall
+at precision 0.8 beside AP. `agentzero.detect.check` builds the check page:
+30 held-out frames (your sessions, Azu's held-out videos and his test video)
+with the detector's boxes, a "wrong" tick per box and a "missed" tick per
+frame, kept in the browser, and Save writes `perception-check.json`.
+`agentzero.detect.weakpoints` gathers candidates for each boss's weak point
+(a class of its own, boxed only while it shows) from two cheap sources: the
+masks on and just above the bosses' pseudo-boxes, clustered into a naming
+sheet of at most 30 cards (`object-names-6w.json`), and where your
+crosshair sat on a boss while you fired just before it went (the detector's
+tracks on your sessions' store frames, your true ZR and R), its median per
+boss proposing a box checked on a yes/no sheet (`weak-aim-check.json`). The
+gate, the labels' check by eye and the numbers: `src/agentone/perception.md`.
+
+```bash
+uv run python -m agentzero.detect.pseudo manifest && uv run python -m agentzero.detect.pseudo decode
+uv run agentzero-detect train --pseudo runs/agentone/perception/data \
+    --val-sessions 2026-09-25_13-06-16 2026-09-25_11-26-22 --out runs/agentone/perception/det-a
+uv run python -m agentzero.detect.check --checkpoint runs/agentone/perception/det-a/last --out check.html
+uv run python -m agentzero.detect.weakpoints near                 # runs/agentone/perception/weak/sheet-6w.html
+uv run python -m agentzero.detect.weakpoints detect --checkpoint runs/agentone/perception/det-a/last
+uv run python -m agentzero.detect.weakpoints aim                  # weak-aim.html, aim-kills.json
+```
+
 ## Top-player video corpus
 
 `agentzero-corpus` (`src/agentzero/corpus/`) collects Salmon Run gameplay

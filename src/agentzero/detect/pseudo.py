@@ -133,9 +133,9 @@ costs about 6 MB of Dropbox reads (the pool's churn)."""
 MIN_FINE_SIMILARITY = 0.74
 """Least similarity of a mask to its round 5b sub-group's centre for it to
 be a label. On the crops checked by eye (Steelhead, Scrapper, Drizzler,
-Maws), the wrong masks lay at 0.51 to 0.90 (median 0.69), the right ones at
-0.60 to 0.89 (median 0.78): 0.74 keeps 86% of the right and 24% of the
-wrong ones."""
+Maws), the 29 wrong masks lay at 0.51 to 0.90 (median 0.70), the 49 right
+ones at 0.60 to 0.89 (median 0.78): 0.74 keeps 84% of the right and 21% of
+the wrong ones."""
 
 JPEG_QUALITY = 93
 

@@ -94,6 +94,11 @@ only when it clears both its interval and the seed spread.
 | 4 Pretraining | Does many players' Splattershot help? | Pretrained on every player's Splattershot waves, then post-trained on Azu's, the policy ranks Azu's held-out Splattershot starts better than one trained on Azu alone. |
 | 5 RL | Does the live game improve it? | On the tutorial, eggs delivered and deaths improve over the behaviour-cloned prior at a bounded KL from it. |
 
+Gate 1 is spelled out in [perception.md](perception.md): the detector's
+targets per class and why, the held-out sessions and videos, the read-back
+test, the labels (your boxes and the named masks' pseudo-boxes, checked by
+eye) and where it stands.
+
 ## Gate 0, first questions (queued 1 October)
 
 On the win11 GPU (`device: gpu:win11`), with the code of this branch as a

@@ -1,0 +1,355 @@
+# Gate 1: perception
+
+A policy cannot learn to look up at a Steelhead's bomb, dodge a Scrapper or
+carry eggs to the basket until perception provably sees those things. ev1's
+object slots saw 0 to 6% of the Salmonids you boxed, and emptying them moved
+its AUCs by 0.005 at most: nothing it decided rested on them. Gate 1 asks
+two things before anything is built on perception again:
+
+- **G1a, detection.** The detector (D-FINE-S, `src/agentzero/detect/`) finds
+  each class a decision turns on, in sessions and videos it never saw, well
+  enough for that decision (the table below).
+- **G1b, read-back.** Whatever the policy reads (its input representation)
+  still carries each class's presence and position, by a probe, and the
+  policy uses it, by an ablation.
+
+G1a is about the eyes, G1b about the wiring between the eyes and the
+decisions. ev1 would have failed G1b's probe at once.
+
+## The held-out sets
+
+Held out the way the policies are held out, so that G1b can be read on the
+same frames:
+
+| Set | What | Truth |
+|---|---|---|
+| Your held-out sessions | `splits.json`'s 9 `val` sessions (27 and 30 September) and the two sessions whose boxes the detector holds out (2026-09-25_13-06-16 at 360p, 11-26-22) | your boxes on the last two (45 frames); elsewhere the pseudo-boxes |
+| Azu's held-out videos | a7UaqbyTfiI, wq-8vgDmcig (the encoder's and the event policy's validation videos) | the pseudo-boxes |
+| Azu's test video | KD6OO2oZyxA, which nothing has trained on | your eyes: the check page |
+
+Nothing of these trains the detector: not their boxes, not their pseudo-boxes
+(`agentzero.detect.pseudo.held_out_sources`).
+
+**Truth, and what it cannot see.** Your boxes are complete on their frames.
+The pseudo-boxes are the named masks of the store-wide pass (below): every
+2 s of your sessions and every 4 s of Azu's store jobs, only masks of 0.03%
+to 12% of the frame, so a far Steelhead (under about 17 pixels across at
+720p) or a Maws filling the screen is never truth there. On those
+frames everything else that is a thing (Chums, eggs, mixed groups) is an
+ignore region: a detection on it counts neither way.
+
+**A verdict needs truth.** A class is scored only with at least 20 held-out
+boxes from at least 3 held-out sessions or videos; below that it is
+*unmeasured*, which fails the gate (no evidence is not a pass).
+
+## G1a: what each decision needs
+
+Each target is the recall at precision 0.8 (R@P80: one detection in five
+false) on the held-out sets, IoU 0.5, with held-out AP50 beside it as the
+curve's summary. Why these numbers:
+
+1. **The decision window.** The event policy reads what it sees at 10 Hz
+   (the state encoder and its slots take every third frame) and starts an
+   action 4 frames (0.13 s) ahead; a person reacts to what appears in about
+   a quarter of a second. A thing a decision turns on must be seen in at
+   least one of the last 3 perception steps (0.3 s). At a per-frame recall
+   of 0.7 that happens 97% of the time if misses were independent, at 0.5
+   88%, at 0.3 66%. Misses of one object in consecutive frames are not
+   independent (the same angle, the same blur), so 0.7 is a floor for what
+   must not be missed.
+2. **False alarms.** A policy that reads several frames can discount a
+   one-frame false bomb, not a steady one: precision 0.8 is the operating
+   point every target is read at.
+3. **What fails.** ev1's slots matched 0 to 6% of your boxed Salmonids and
+   their ablation moved nothing (README): recall that low is nothing to a
+   policy.
+4. **Size.** Lesser Salmonids are small (your boxes: Snatcher 32 x 56
+   pixels at 720p, Chum 63 x 91, Cohock 88 x 107, golden egg 71 x 72;
+   the bosses' pseudo-boxes 100 to 260), and they come in groups: where
+   the crowd is survives single misses, so their bar is lower.
+5. **Your word.** The Drizzler's torpedo is "a very high priority target".
+
+| Class | The decision | R@P80 | AP50 |
+|---|---|---|---|
+| **Aimed at: bosses and their weak points** | | | |
+| steelhead, and its bomb (no class yet) | look up, shoot the bomb before it bursts | 0.7 | 0.6 |
+| flyfish (the boxes are its launchers) | shoot into the open launchers | 0.7 | 0.6 |
+| stinger (the stack of pots) | shoot the stack from the side | 0.7 | 0.6 |
+| drizzler | wait for it to open, shoot inside | 0.7 | 0.6 |
+| drizzler_torpedo | shoot it in flight, before it rains | 0.7 | 0.6 |
+| scrapper, and its back (no class yet) | get behind it, or splat its front to stun it | 0.7 | 0.6 |
+| maws, and its mouth (no class yet) | step off the mark, throw a bomb into the mouth | 0.6 | 0.5 |
+| steel_eel (its head and driver) | shoot the driver from the side | 0.7 | 0.6 |
+| big_shot, big_shot_cannon | shoot the Big Shot; man its cannon | 0.6 / 0.8 | 0.5 / 0.7 |
+| fish_stick (its pillar) | climb the pillar, shoot up | 0.6 | 0.5 |
+| flipper_flopper | paint the ring it dives into | 0.6 | 0.5 |
+| slammin_lid | shoot it while it lifts | 0.6 | 0.5 |
+| griller | shoot its back | 0.6 | 0.5 |
+| mudmouth, gold_mudmouth | throw a bomb into its mouth | 0.6 | 0.5 |
+| goldie | chase it while it carries eggs | 0.7 | 0.6 |
+| **Weak points: a class each, boxed only while it shows** | | | |
+| steelhead_bomb (the green region on its head) | shoot it in the 1.1 s it shows | 0.7 | 0.6 |
+| scrapper_driver (the Salmonid at its back) | shoot it while its back is turned | 0.7 | 0.6 |
+| steel_eel_driver (the Salmonid at its tail) | shoot it from the side | 0.7 | 0.6 |
+| drizzler_inside (the Salmonid in the open umbrella) | shoot inside while it is open | 0.7 | 0.6 |
+| stinger_pot | shoot the pots | 0.7 | 0.6 |
+| flyfish_hatch (an open launcher hatch) | throw a bomb in while it is open | 0.7 | 0.6 |
+| maws_mouth | throw a bomb in while it surfaces | 0.6 | 0.5 |
+| **Eggs** | | | |
+| golden_egg | pick it up, steal it back | 0.7 | 0.6 |
+| basket | carry eggs to it, stay near it | 0.9 | 0.8 |
+| **The crew** | | | |
+| player (teammates) | follow, cover, pass eggs | 0.7 | 0.6 |
+| dead_player | revive | 0.7 | 0.6 |
+| **Lesser Salmonids** | | | |
+| snatcher | splat it before it steals an egg | 0.6 | 0.5 |
+| smallfry, chum, cohock | clear the way; do not stand next to a Cohock | 0.5 | 0.4 |
+
+The King Salmonids, Chinook and the Mothership wait until the policy plays
+past the tutorial.
+
+A weak point is a class of its own, not a part of its boss's box: its box
+is there only while it shows (the hatch open, the umbrella open, the bomb
+up, the back turned), so its presence beside its boss is whether it shows,
+and G1b reads it back as such. drizzler_torpedo is already a class; the
+other seven join the studio's class list (procon-rs `STARTER_CLASSES`,
+append only) when their labels come.
+
+## G1b: the read-back test
+
+Let R be what the policy reads at each 10 Hz step (for the event policy: the
+encoder's state, the object slots or detector tokens, the HUD; never its own
+actions, gate 0).
+
+**Probe.** On the held-out sets above, at every step, the targets are what
+the detector reports at its operating point (precision 0.8), per class:
+whether one is on screen, the nearest one's offset from the crosshair (right
+and down, in half screens) and its size. Linear probes on frozen R, fit on
+the training split's steps, must read back each class that passed G1a with
+
+- presence AUC at least 0.9, and
+- the nearest one's offset within 0.1 half screens (median absolute error)
+  on the steps where it is present,
+
+and beat the same probe on R without the picture (the HUD and time alone),
+with 90% intervals from 30 s blocks clear of it (`event_compare`'s blocks).
+The detector's own outputs are the probe's targets because G1a has measured
+them against the truth: the chain is truth to detector (G1a), detector to R
+(G1b). The README's signals without names, where the crosshair goes in the
+next 0.5 s and where the player moves in the next 1 s, are probed the same
+way.
+
+**Ablation.** Take class c out of R (zero its slots or tokens; where R has
+no part of its own, project out the probe's direction for c). On the steps
+where c is within 0.25 half screens of the crosshair the policy's start
+AUC (ZR's, the movement's) must move, the interval clear of 0; on the steps
+without c it must move less than the spread between seeds. Taking c out has
+to change the decisions near c, and only there.
+
+## The labels
+
+**Your boxes** (`Annotations/<session>/<segment>.objects.jsonl`, `by: user`;
+the model boxes still waiting are painted out and ignored). 2,346 boxes on
+482 frames, 437 of them from 15 seconds of one Smokeyard job:
+
+| Class | Training (2026-09-27_15-20-03) | Held out (2026-09-25_13-06-16, 11-26-22) |
+|---|---|---|
+| player | 556 | 13 |
+| golden_egg | 561 | 7 |
+| cohock | 403 | 7 |
+| chum | 337 | 30 |
+| goldie | 266 | 0 |
+| snatcher | 106 | 2 |
+| smallfry | 0 | 30 |
+| stinger | 0 | 20 |
+| slammin_lid | 0 | 6 |
+| scrapper, steel_eel | 0 | 1 each |
+
+**Pseudo-boxes** (`agentzero.detect.pseudo`): round 5b's names over the
+relaxed pass's masks. The crops say what they are worth. Rounds 1 to 3 named
+clusters of 448 x 252 crops and mostly label parts: of the 33 boxes you drew
+on the 7 pass frames that overlap your labeled ones, 6 golden eggs and 2
+players had a pseudo-box of their class (IoU 0.5 or more), no Chum, Cohock,
+Goldie, Snatcher or Stinger did, and none of the 14 Chum, Cohock and
+Snatcher pseudo-boxes there lay on one of yours (they were a Cohock's hat,
+the egg on a back, a Brella's canopy). Round 1's "Fish Stick" is the
+stages' wooden posts and its "golden egg" holds the stream overlays' player
+icons. So only round 5b's groups label (its sub-groups were named on 720p
+crops), at similarity 0.74 or more to their sub-group's centre: on crops
+checked by eye (Steelhead, Scrapper, Drizzler, Maws) the 29 wrong masks lay
+at 0.51 to 0.90 (median 0.70), the 49 right ones at 0.60 to 0.89 (median
+0.78), and 0.74 keeps 84% of the right ones and 21% of the wrong.
+
+Each frame needs a label other than the own character (each frame read
+costs about 6 MB of Dropbox reads; the own character is on every frame at
+the same place). 1,115 frames, decoded once at 720p into
+`runs/agentone/perception/data` (206 MB), 32 ignore regions a frame on
+average:
+
+| Class | What the box holds | Training | Held out | Checked by eye: right class / box right |
+|---|---|---|---|---|
+| scrapper | the front plate | 251 | 84 | 22 / 17 of 24 |
+| steel_eel | its head and driver, else a body segment | 154 | 80 | 17 / 7 of 24 |
+| big_shot_cannon | the yellow cannon (without its dark base) | 140 | 42 | 24 / 22 of 24 |
+| steelhead | the body (helmet and glass), not the bomb | 85 | 32 | 23 / 21 of 24 |
+| flyfish | the launchers | 66 | 51 | 20 / 20 of 24 |
+| griller | the lid, or the lid and the dripping body | 53 | 11 | 24 / 10 of 24 |
+| player | the own character from behind, or only its weapon | 40 | 23 | 24 / 16 of 24 |
+| stinger | the stack of pots | 39 | 14 | 24 / 24 of 24 |
+| basket | the basket, any side | 33 | 9 | 23 / 20 of 24 |
+| drizzler | the dome | 28 | 14 | 20 / 18 of 24 |
+| flipper_flopper | the diving fish | 12 | 12 | 22 / 22 of 24 |
+| slammin_lid | the lid | 10 | 9 | 19 / 19 of 19 |
+| mudmouth | rising teal or yellow fish (yellow may be Gold Mudmouths) | 6 | 10 | 10 / 7 of 16 |
+| maws | the rising pink mouth | 7 | 2 | 5 / 5 of 9 |
+| fish_stick | its pillar | 6 | 1 | 7 / 7 of 7 |
+
+The check: 24 random labels a class (all where fewer), round 5b's 720p
+crops, judged by the perception agent: "box right" when the box holds the
+object or the part the class's boxes consistently hold (second column);
+verdicts per crop in `runs/agentone/perception/pseudo-check.json`. No
+pseudo-boxes: golden_egg, goldie, smallfry, chum, cohock, snatcher,
+dead_player, big_shot, drizzler_torpedo, gold_mudmouth, the Kings.
+
+## Status (2 October)
+
+`ag1-perc-det` (win11, 45 min): D-FINE-S from Objects365/COCO on your 437
+training frames and the 805 pseudo-boxes' training frames, ignore regions
+on, 60 epochs, 640 x 640. Read at its last epoch (no epoch picked on the
+held-out sets), `runs/agentone/perception/det-a/last`. Each cell is R@P80 /
+AP50 (held-out boxes):
+
+| Class | Target | Your sessions | Azu held out | Your boxes | All held out | Verdict |
+|---|---|---|---|---|---|---|
+| steelhead (body) | 0.7 / 0.6 | 0.90 / 0.93 (21) | 0.73 / 0.92 (11) | – | 0.84 / 0.89 (32, 10 sources) | **pass** |
+| scrapper (front plate) | 0.7 / 0.6 | 0.79 / 0.85 (66) | 0.67 / 0.77 (18) | 0 / 0 (1) | 0.68 / 0.78 (85, 13) | fail, just |
+| flyfish (launchers) | 0.7 / 0.6 | 0.62 / 0.66 (39) | 0.75 / 0.77 (12) | – | 0.65 / 0.67 (51, 11) | fail |
+| steel_eel | 0.7 / 0.6 | 0.41 / 0.58 (51) | 0.90 / 0.93 (29) | 0 / 0 (1) | 0.59 / 0.68 (81, 12) | fail |
+| big_shot_cannon | 0.8 / 0.7 | 0.88 / 0.90 (33) | 0.89 / 0.89 (9) | – | 0.50 / 0.77 (42, 7) | fail |
+| stinger | 0.7 / 0.6 | 1.00 / 0.97 (12) | 1.00 / 1.00 (2) | 0.10 / 0.31 (20) | 0.47 / 0.61 (34, 7) | fail |
+| player | 0.7 / 0.6 | 0.22 / 0.30 (18) | 0.40 / 0.70 (5) | 0.08 / 0.11 (13) | 0.03 / 0.25 (36, 10) | fail |
+| drizzler | 0.7 / 0.6 | 0.73 / 0.77 (11) | 0.33 / 0.55 (3) | – | 0.36 / 0.55 (14, 10) | unmeasured |
+| mudmouth | 0.6 / 0.5 | 0.60 / 0.74 (10) | – | – | 0.60 / 0.68 (10, 5) | unmeasured |
+| slammin_lid | 0.6 / 0.5 | 0.40 / 0.55 (5) | 1.00 / 1.00 (4) | 0 / 0.01 (6) | 0.33 / 0.40 (15, 8) | unmeasured |
+| flipper_flopper | 0.6 / 0.5 | 0.50 / 0.74 (10) | 0 / 0.03 (2) | – | 0.42 / 0.56 (12, 8) | unmeasured |
+| griller | 0.6 / 0.5 | 1.00 / 0.86 (9) | 0.50 / 0.83 (2) | – | 0.27 / 0.75 (11, 2) | unmeasured |
+| basket | 0.9 / 0.8 | 1.00 / 0.80 (4) | 0.80 / 0.91 (5) | – | 0.67 / 0.78 (9, 4) | unmeasured |
+| golden_egg | 0.7 / 0.6 | – | – | 0.14 / 0.15 (7) | (7, 1) | unmeasured |
+| chum, smallfry, cohock, snatcher | 0.5 / 0.4 | – | – | 0 to 0.02 AP50 (30, 30, 7, 2) | (2 sources) | unmeasured |
+| maws, fish_stick, goldie, dead_player, big_shot, drizzler_torpedo, gold_mudmouth | | | | | under 3 boxes | unmeasured |
+
+mAP50 over each set's classes: your held-out sessions 0.69, Azu's held-out
+videos 0.77, your boxes 0.11 (the detector agent's model on your boxes
+alone: 0.10). How to read it:
+
+- **The bosses are learned, as the masks hold them.** On sessions and
+  videos never seen, the Steelhead's body passes, and the Scrapper's plate,
+  the Flyfish's launchers, the Big Shot's cannon and the Stinger's stack
+  are near or past their bars in each set alone. The truth there is the
+  same kind of mask the detector trained on, mid-sized and large ones only:
+  these numbers say it finds what the masks hold, not that it finds a far
+  Steelhead.
+- **Your boxed classes did not move.** Trained on 15 seconds of one
+  Smokeyard job, the lesser Salmonids, golden eggs and players stay near
+  zero on the Spawning Grounds session at 360p, as the detector agent found.
+  The pseudo-boxes do not reach them (no labels there).
+- **Pooling lowers the scores**: a confident false box in one set costs the
+  others' precision (the Big Shot's cannon: 0.88 and 0.89 in each set, 0.50
+  pooled).
+- **The test video, by eye.** On the check page's 10 frames of KD6OO2oZyxA
+  the agent saw golden eggs called Steel Eels or a Griller, a basket on the
+  stream's player list and most golden eggs missed. The check page puts
+  numbers on it: `runs/agentone/perception/check.html` (30 frames: 10 of
+  your held-out sessions, 10 of Azu's held-out videos, 10 of the test
+  video; half where a boss is reported; 152 boxes at score 0.4 or more;
+  Save writes `perception-check.json`).
+
+G1a is not passed: one class of 25 passes, 6 fail, 18 cannot be measured.
+
+## Weak points
+
+What aiming needs is often a part of a boss. What the classes hold now:
+
+| Weak point | Covered? | By what |
+|---|---|---|
+| Flyfish's hatches | the launchers, not their hatches | the flyfish class *is* the launchers (20 of 24 checked boxes) |
+| Stinger's pots | the stack, not each pot | the stinger class is the stack of pots (24 of 24) |
+| Steel Eel's driver (tail) | no | 7 of 24 steel_eel boxes hold its head, 10 a body segment |
+| Steelhead's bomb | no | the steelhead class is the body; no named group holds the bomb |
+| Scrapper's driver (back) | no | the scrapper boxes are its front plate (17 of 24); no group shows its back |
+| Drizzler's inside, its torpedo | no | the drizzler boxes are its dome; the torpedo class has no label |
+| Maws' mouth | barely | 9 maws labels, 5 of them the rising mouth |
+
+**The exposure windows.** The Cuttlefish store's game-data cards
+(`Knowledge/docs`, Lean's datamine) carry no frame parameters for the
+Salmonids: only `CoopEnemyInfo` (ActorMax, HitIkuraNum, KillIkuraNum,
+CalcAppearPriority, Category, GraphIdx) and Inkipedia's hit points
+(Steelhead: 300, its bomb). Inkipedia's Steelhead page says a new bomb
+comes 3 to 4 s after the last. So the 1.1 s the bomb's green region shows
+(your number) cannot be checked against the data yet; once the class has
+labels, the runs of its boxes in the 30 fps recordings measure it.
+
+**Candidates now, from two cheap sources** (`agentzero.detect.weakpoints`):
+
+1. **Masks near bosses** (`ag1-weak-near2`, sheet
+   `runs/agentone/perception/weak/sheet-6w.html`, 29 cards, saves
+   `object-names-6w.json`). On the 1,115 pseudo-boxes' frames, the relaxed
+   pass's masks on a boss's pseudo-box or just above it, a window per boss
+   (above or on the top of a Steelhead, inside a Scrapper or a Stinger, on
+   or above a Drizzler, on the top of a Flyfish's launchers, around a Steel
+   Eel or a Maws), at most half the box, never the stage, the HUD, eggs, the
+   basket or the players (the inks and the lesser Salmonids stay: a green
+   bomb may have been named ink, a driver looks like a Chum): 1,848
+   candidates. Embedded as round 5b did (DINOv2-B on the 720p crop) with
+   their place on the boss, clustered per boss (92 clusters); the tightest
+   spread over 4 jobs or more fill each boss's quota. Each picture shows the
+   boss's box in cyan and the thing outlined in magenta; each card names the
+   boss and where on it the group sits, with the boss's weak points as
+   suggestions. What the agent saw on it: consistent parts that are not
+   weak points (a Steel Eel's two orange head lamps, the handle on a
+   Scrapper's plate, ink along a Drizzler's dome) and few weak points. A
+   weak point that shows for about a second is rarely on a pass frame (one
+   every 2 s of your sessions, 4 s of Azu's jobs), and SAM 2's grid masks of
+   a boss mostly lie on its front. Name what is there; "junk" is fine.
+2. **Expert aim** (`ag1-weak-aim`, sheet
+   `runs/agentone/perception/weak/weak-aim.html`, 30 yes/no cards, saves
+   `weak-aim-check.json`). The detector on the store frames of your 27
+   sessions in their waves (80,561 frames at 10 Hz). A kill: a boss's track
+   of 1 s or more that ends away from the screen's edge and a wave's end,
+   with your crosshair on or near it while you fired (ZR, or R for a bomb)
+   in its last second, and no box of its class back near its place for
+   1.5 s (3 s kept 32 kills, 1.5 s keeps 130; golden eggs were detected
+   near 92 of them in the 3 s after). The crosshair's place in the boss's
+   box while you fired, its median per boss over the kills golden eggs
+   confirm (where there are 5), proposes the weak-point box:
+
+   | Boss | Kills (eggs seen) | Median aim in its box (across, down) | Spread (quartiles) |
+   |---|---|---|---|
+   | Steel Eel | 43 (29) | 0.76, 0.57 | wide: 0.20 to 1.01 across |
+   | Steelhead | 20 (14) | 0.53, 0.33 | wide: 0.22 to 0.71 down |
+   | Slammin' Lid | 17 (14) | 0.49, -0.08 | tight: just over the lid's top |
+   | Scrapper | 17 (10) | 0.56, 0.61 | wide |
+   | Griller | 11 (10) | 0.36, 0.74 | wide |
+   | Stinger | 8 | 0.51, 0.92 | tight: its bottom pot |
+   | Maws | 6 | 0.68, 0.66 | |
+   | Mudmouth, Flyfish, Drizzler | 4, 3, 1 | | too few |
+
+   The crosshair's place is the median of the masks you named "crosshair"
+   in your sessions (x 0.508, y 0.484 of the game picture; it moves up and
+   down within about 0.07). By eye on the sheet: the Slammin' Lid's aim
+   lies just over the lid in every card, one Steel Eel card aims at the end
+   of a body of green-topped segments (its tail), and some Steel Eel and
+   Steelhead kills are tracks of false boxes (on ink pillars), which the
+   sheet's "no" will tell.
+
+**After the sheets.** Each named group, each "yes", becomes labels of its
+class; the detector's own boxes then replace SAM 2's grid as the source:
+around each Steelhead box the region over its head, every Scrapper box split
+by appearance (front against back), the region before a Drizzler's dome,
+a Maws' mark, the shore beside a Big Shot's cannon (the Big Shot itself);
+SAM 2 prompted with the box there, clustered, on sheets of at most 30 cards
+of likely pure groups, never one already named. The same works for the
+lesser Salmonids, eggs and Goldies, whose only boxes now come from 15
+seconds of one Smokeyard job: the detector's whole-object boxes on every
+session and on Azu's jobs, grouped and named. The check page's ticks go back
+as hard negatives.

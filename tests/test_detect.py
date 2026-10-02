@@ -390,3 +390,77 @@ def test_recall_at_precision():
     assert recall_at(scores, matched, 6, 0.9) == pytest.approx(2 / 6)
     assert recall_at([], [], 6, 0.8) == 0.0
     assert recall_at(scores, matched, 0, 0.8) != recall_at(scores, matched, 0, 0.8)
+
+
+def test_check_page_helpers():
+    import random
+
+    from agentzero.detect.check import card, one_a_place, page, pick
+
+    boxes = [
+        {"class": "chum", "x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2, "score": 0.5},
+        {"class": "cohock", "x": 0.1, "y": 0.1, "w": 0.2, "h": 0.21, "score": 0.6},
+        {"class": "scrapper", "x": 0.6, "y": 0.6, "w": 0.2, "h": 0.2, "score": 0.4},
+    ]
+    # One place, two classes: the better one stays
+    assert [b["class"] for b in one_a_place(boxes)] == ["cohock", "scrapper"]
+    frames = [
+        {"source": f"s{i}", "frame": i, "boxes": boxes[2:] if i < 3 else []}
+        for i in range(10)
+    ]
+    chosen = pick(random.Random(0), frames, 4)
+    assert len(chosen) == 4 and sum(1 for f in chosen if f["boxes"]) >= 2
+    item = {
+        "set": "test",
+        "source": "video:x",
+        "t": 61.5,
+        "boxes": one_a_place(boxes),
+        "size": [1280, 720],
+        "jpeg": "",
+    }
+    html = page([item], "ckpt", 0.4, "run")
+    assert html.count('name="wrong-') == 2 and 'name="missed"' in html
+    assert "1:01.50" in card(0, item)
+
+
+def test_weak_point_helpers():
+    import numpy as np
+
+    from agentzero.detect import weakpoints as W
+
+    anchor = np.array([100.0, 100.0, 200.0, 300.0])
+    box = np.array([[140.0, 50.0, 160.0, 70.0], [100.0, 100.0, 200.0, 300.0]])
+    rel = W.relative(box, anchor)
+    # The first sits above the box's middle (y -0.2), a fiftieth of its area
+    assert rel[0].tolist() == pytest.approx([0.5, -0.2, 0.02])
+    assert W.iou_with(box, anchor).tolist() == pytest.approx([0.0, 1.0])
+
+    def line(frame, *boxes):
+        return {
+            "frame": frame,
+            "boxes": [
+                {"class": c, "x": x, "y": 0.4, "w": 0.1, "h": 0.1, "score": 0.9}
+                for c, x in boxes
+            ],
+        }
+
+    # A Steelhead seen in frames 0-1, lost for 2 frames, seen at 4: one
+    # track (the gap is within GAP); another far away: a track of its own
+    lines = [
+        line(0, ("steelhead", 0.40)),
+        line(1, ("steelhead", 0.41)),
+        line(4, ("steelhead", 0.42), ("steelhead", 0.80)),
+    ]
+    found = sorted(W.tracks(lines), key=lambda t: t["frames"][0])
+    assert [t["frames"] for t in found] == [[0, 1, 4], [4]]
+
+    kills = [
+        {"class": "stinger", "aim": [[0.5, 0.9], [0.52, 0.94]], "eggs": True},
+        {"class": "stinger", "aim": [[0.48, 0.88]], "eggs": False},
+    ]
+    weak = W.offsets(kills)["stinger"]
+    assert weak["kills"] == 2 and not weak["confirmed"]
+    assert weak["aim"] == pytest.approx([0.495, 0.9], abs=0.01)
+    x0, y0, x1, y1 = W.proposed([0.2, 0.2, 0.4, 0.6], weak["box"])
+    assert y0 < y1
+    assert 0.2 < x0 < x1 < 0.4 and y1 > 0.5

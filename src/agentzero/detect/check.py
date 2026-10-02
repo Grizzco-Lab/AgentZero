@@ -1,0 +1,419 @@
+"""The perception check page: held-out frames with the detector's boxes drawn,
+for the player to mark what is wrong (AgentOne's gate 1,
+``src/agentone/perception.md``).
+
+At most 30 frames, 10 from each held-out set: the player's held-out
+sessions and Azu's held-out videos (the pseudo-boxes' held-out frames,
+decoded already: :mod:`agentzero.detect.pseudo`) and Azu's test video
+KD6OO2oZyxA, which nothing trained on (inside its waves, from the corpus's
+wave table). In each set half the frames are drawn among those where the
+detector reports one of :data:`BOSSES`, half among all, at random (seeded),
+so the page checks the bosses without showing only them.
+
+Each frame shows the boxes the detector reports at ``--min-score`` or more
+(one box a place: a box overlapping a better one by IoU 0.7 is left out),
+numbered, with a "wrong" tick per box (the class is wrong, or there is
+nothing there) and a "missed" tick per frame (a thing the decisions need
+has no box), and a note. Ticks stay in the browser as they change; Save
+writes ``perception-check.json`` (``frames``: each with its source, time and
+boxes, each box with ``wrong``, and the frame's ``missed`` and ``note``).
+
+Usage::
+
+    uv run python -m agentzero.detect.check --checkpoint runs/agentone/perception/det-a/best \\
+        --out runs/agentone/perception/check.html
+"""
+
+import argparse
+import base64
+import html
+import io
+import json
+import random
+import subprocess
+from pathlib import Path
+
+import numpy as np
+import torch
+from PIL import Image
+from torchvision.ops import box_iou
+
+from agentzero.detect import pseudo
+from agentzero.detect.model import Detector
+
+CORPUS = Path("/home/cjr/DropboxRemote/SalmonRun/TopPlayers")
+TEST_VIDEO = "KD6OO2oZyxA"
+PER_SET = 10
+WIDTH = 960
+"""Width of the pictures on the page."""
+
+BOSSES = {
+    "steelhead",
+    "flyfish",
+    "scrapper",
+    "steel_eel",
+    "stinger",
+    "maws",
+    "drizzler",
+    "drizzler_torpedo",
+    "fish_stick",
+    "flipper_flopper",
+    "big_shot",
+    "big_shot_cannon",
+    "slammin_lid",
+    "griller",
+    "mudmouth",
+    "gold_mudmouth",
+}
+
+COLORS = {
+    "player": "#ff6fd8",
+    "golden_egg": "#ffd23f",
+    "basket": "#ffffff",
+    "goldie": "#e6a500",
+}
+"""Box colours; the bosses red, the lesser Salmonids blue, else gray."""
+
+
+def color(cls: str) -> str:
+    if cls in COLORS:
+        return COLORS[cls]
+    if cls in BOSSES:
+        return "#ff3b3b"
+    if cls in ("smallfry", "chum", "cohock", "snatcher"):
+        return "#4fb3ff"
+    return "#b0b0b0"
+
+
+def one_a_place(boxes: list[dict], iou: float = 0.7) -> list[dict]:
+    """The boxes by score, leaving out any that overlaps a better one by
+    ``iou`` or more (the detector may give one place two classes)."""
+    boxes = sorted(boxes, key=lambda b: -b["score"])
+    kept: list[dict] = []
+    for box in boxes:
+        xyxy = torch.tensor(
+            [[box["x"], box["y"], box["x"] + box["w"], box["y"] + box["h"]]]
+        )
+        if kept:
+            others = torch.tensor(
+                [[k["x"], k["y"], k["x"] + k["w"], k["y"] + k["h"]] for k in kept]
+            )
+            if box_iou(xyxy, others).max() >= iou:
+                continue
+        kept.append(box)
+    return kept
+
+
+def held_out_frames(folder: Path) -> dict[str, list[dict]]:
+    """The pseudo-boxes' held-out frames by set (``sessions``, ``videos``),
+    each with its picture's path, source and store frame."""
+    found: dict[str, list[dict]] = {"sessions": [], "videos": []}
+    for line in pseudo.read_manifest(folder / "pseudo.jsonl"):
+        if line["split"] != "val":
+            continue
+        kind = "sessions" if line["source"].startswith("session:") else "videos"
+        found[kind].append(
+            {
+                "set": kind,
+                "source": line["source"],
+                "entry": line["entry"],
+                "frame": line["frame"],
+                "path": str(folder / line["picture"]),
+            }
+        )
+    return found
+
+
+def test_video_times(
+    rng: random.Random, count: int
+) -> tuple[Path, dict | None, list[float]]:
+    """``count`` times inside the test video's waves (2 s after a wave's
+    start to 1 s before its end), its path and game region."""
+    jobs = [json.loads(line) for line in (CORPUS / "segments.jsonl").open()]
+    jobs = [
+        j
+        for j in jobs
+        if Path(j["video"]).stem == TEST_VIDEO and not j.get("dive") and j.get("waves")
+    ]
+    waves = [w for j in jobs for w in j["waves"]]
+    video = CORPUS / jobs[0]["video"]
+    table = video.with_suffix(".wave_starts.json")
+    region = json.loads(table.read_text()).get("region") if table.is_file() else None
+    times = []
+    for _ in range(count):
+        wave = rng.choice(waves)
+        times.append(round(rng.uniform(wave["start_s"] + 2, wave["end_s"] - 1), 2))
+    return video, region, sorted(times)
+
+
+def grab(video: Path, t: float, region: dict | None) -> Image.Image | None:
+    """The game picture at ``t`` s of a video, at its own size."""
+    vf = []
+    if region:
+        vf.append(f"crop={region['w']}:{region['h']}:{region['x']}:{region['y']}")
+    cmd = ["ffmpeg", "-v", "error", "-nostdin", "-ss", f"{t:.2f}", "-i", str(video)]
+    cmd += ["-frames:v", "1"] + (["-vf", ",".join(vf)] if vf else [])
+    cmd += ["-f", "image2pipe", "-vcodec", "png", "-"]
+    out = subprocess.run(cmd, capture_output=True, check=False).stdout
+    return Image.open(io.BytesIO(out)).convert("RGB") if out else None
+
+
+def detect(detector: Detector, image: Image.Image, min_score: float) -> list[dict]:
+    frame = torch.from_numpy(np.asarray(image).copy()).permute(2, 0, 1)
+    return one_a_place(detector.detect(frame[None], min_score)[0])
+
+
+def pick(rng: random.Random, frames: list[dict], count: int) -> list[dict]:
+    """Half among the frames with a boss box, half among all (no frame
+    twice), in the frames' order."""
+    with_boss = [f for f in frames if any(b["class"] in BOSSES for b in f["boxes"])]
+    chosen = rng.sample(with_boss, min(count // 2, len(with_boss)))
+    rest = [f for f in frames if f not in chosen]
+    chosen += rng.sample(rest, min(count - len(chosen), len(rest)))
+    return sorted(chosen, key=lambda f: (f["source"], f.get("frame", 0), f.get("t", 0)))
+
+
+def jpeg(image: Image.Image) -> str:
+    small = image.resize(
+        (WIDTH, round(image.height * WIDTH / image.width)), Image.BICUBIC
+    )
+    buf = io.BytesIO()
+    small.save(buf, "JPEG", quality=85)
+    return base64.b64encode(buf.getvalue()).decode()
+
+
+def card(k: int, item: dict) -> str:
+    w, h = item["size"]
+    shapes, rows = [], []
+    for n, box in enumerate(item["boxes"], 1):
+        x, y, bw, bh = box["x"] * w, box["y"] * h, box["w"] * w, box["h"] * h
+        c = color(box["class"])
+        shapes.append(
+            f'<rect x="{x:.1f}" y="{y:.1f}" width="{bw:.1f}" height="{bh:.1f}" stroke="{c}"/>'
+            f'<text x="{x + 3:.1f}" y="{max(y - 4, 14):.1f}" fill="{c}">{n}</text>'
+        )
+        rows.append(
+            f'<label class="box"><input type="checkbox" name="wrong-{n - 1}">'
+            f'<span class="n" style="color:{c}">{n}</span> {html.escape(box["class"])}'
+            f' <span class="score">{box["score"]:.2f}</span></label>'
+        )
+    where = (
+        f"{item['source']} · {int(item['t'] // 60)}:{item['t'] % 60:05.2f}"
+        if "t" in item
+        else f"{item['source']} · {item['entry']} · store frame {item['frame']}"
+    )
+    tag = {"sessions": "you", "videos": "azu", "test": "test"}[item["set"]]
+    label = {
+        "sessions": "your held-out session",
+        "videos": "Azu held out",
+        "test": "Azu's test video",
+    }[item["set"]]
+    listing = "".join(rows) or '<p class="none">No box at this score.</p>'
+    return f"""
+<section class="card" data-id="{k}">
+  <div class="head"><span class="id">#{k + 1}</span><span class="tag {tag}">{label}</span>
+    <span class="meta">{html.escape(where)} · {len(item["boxes"])} box(es)</span></div>
+  <div class="body">
+    <div class="pic"><img alt="frame" src="data:image/jpeg;base64,{item["jpeg"]}">
+      <svg viewBox="0 0 {w} {h}" preserveAspectRatio="none">{"".join(shapes)}</svg></div>
+    <div class="side">
+      <div class="boxes">{listing}</div>
+      <label class="wrong"><input type="checkbox" name="missed"> Missed something</label>
+      <input type="text" name="note" placeholder="What is wrong or missed (optional)">
+    </div>
+  </div>
+</section>"""
+
+
+STYLE = """
+:root { --bg: #f6f5f2; --card: #fff; --fg: #1d1d1f; --muted: #6b6b70; --line: #dcdad4;
+  --accent: #7a3cff; --bad: #c62828; --you: #2e7d32; --azu: #1565c0; --test: #8d5a00;
+  color-scheme: light dark; }
+@media (prefers-color-scheme: dark) { :root { --bg: #151517; --card: #1f1f22; --fg: #ececee;
+  --muted: #9a9aa2; --line: #333338; --accent: #a98bff; --bad: #ff6b6b; --you: #7bd88f;
+  --azu: #82b1ff; --test: #ffcc80; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { position: sticky; top: 0; z-index: 2; background: var(--bg); border-bottom: 1px solid var(--line);
+  padding: 10px 16px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+header h1 { font-size: 17px; margin: 0 8px 0 0; }
+header .note { color: var(--muted); flex: 1 1 320px; }
+header .count { font-variant-numeric: tabular-nums; color: var(--muted); }
+button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--line);
+  background: var(--card); color: var(--fg); cursor: pointer; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+main { padding: 12px 16px 40px; display: grid; gap: 12px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+.card.is-wrong { border-color: var(--bad); box-shadow: inset 3px 0 0 var(--bad); }
+.head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+.head .id { font-weight: 600; font-variant-numeric: tabular-nums; }
+.head .meta { color: var(--muted); font-size: 12.5px; }
+.tag { padding: 1px 8px; border-radius: 10px; font-size: 12px; border: 1px solid currentColor; }
+.tag.you { color: var(--you); } .tag.azu { color: var(--azu); } .tag.test { color: var(--test); }
+.body { display: grid; grid-template-columns: minmax(0, 960px) minmax(240px, 360px); gap: 12px; align-items: start; }
+@media (max-width: 900px) { .body { grid-template-columns: 1fr; } }
+.pic { position: relative; }
+.pic img { width: 100%; height: auto; display: block; border-radius: 4px; }
+.pic svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.pic rect { fill: none; stroke-width: 3; vector-effect: non-scaling-stroke; }
+.pic text { font: 600 22px system-ui, sans-serif; paint-order: stroke; stroke: #000; stroke-width: 4px; }
+.side { display: grid; gap: 8px; }
+.boxes { display: grid; gap: 3px; }
+.box { display: flex; gap: 6px; align-items: center; }
+.box .n { font-weight: 700; min-width: 1.6em; text-align: right; font-variant-numeric: tabular-nums; }
+.box .score { color: var(--muted); font-variant-numeric: tabular-nums; }
+.box input:checked ~ * { text-decoration: line-through; color: var(--bad); }
+.none { margin: 0; color: var(--muted); }
+.wrong { display: flex; gap: 6px; align-items: center; font-weight: 600; }
+input[type=checkbox] { width: 17px; height: 17px; }
+input[type=text] { font: inherit; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--line);
+  background: var(--bg); color: var(--fg); width: 100%; }
+"""
+
+SCRIPT = """
+const KEY = "agentone-perception-check-" + document.body.dataset.run;
+const FRAMES = %FRAMES%;
+const cards = [...document.querySelectorAll(".card")];
+function collect() {
+  let wrong = 0, boxes = 0, missed = 0;
+  const frames = cards.map((card) => {
+    const k = Number(card.dataset.id);
+    const f = FRAMES[k];
+    const marks = f.boxes.map((b, i) => {
+      const w = card.querySelector(`[name=wrong-${i}]`).checked;
+      wrong += w; boxes += 1;
+      return { ...b, wrong: w };
+    });
+    const isMissed = card.querySelector("[name=missed]").checked;
+    missed += isMissed;
+    const note = card.querySelector("[name=note]").value.trim();
+    card.classList.toggle("is-wrong", isMissed || marks.some((b) => b.wrong));
+    return { ...f, boxes: marks, missed: isMissed, note };
+  });
+  document.querySelector("#count").textContent =
+    `${wrong} of ${boxes} boxes wrong, ${missed} of ${frames.length} frames missing something`;
+  return { run: document.body.dataset.run, checkpoint: document.body.dataset.checkpoint,
+           min_score: Number(document.body.dataset.minScore), frames };
+}
+function save() { try { localStorage.setItem(KEY, JSON.stringify(collect())); } catch (e) {} }
+try {
+  const saved = JSON.parse(localStorage.getItem(KEY) || "null");
+  if (saved) for (const card of cards) {
+    const got = saved.frames.find((f) => f.id === Number(card.dataset.id));
+    if (!got) continue;
+    got.boxes.forEach((b, i) => {
+      const box = card.querySelector(`[name=wrong-${i}]`);
+      if (box) box.checked = !!b.wrong;
+    });
+    card.querySelector("[name=missed]").checked = !!got.missed;
+    card.querySelector("[name=note]").value = got.note || "";
+  }
+} catch (e) {}
+collect();
+document.addEventListener("input", save);
+document.addEventListener("change", save);
+document.querySelector("#save").addEventListener("click", () => {
+  const blob = new Blob([JSON.stringify(collect(), null, 1) + "\\n"], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = document.body.dataset.file; a.click();
+  URL.revokeObjectURL(a.href);
+});
+"""
+
+
+def page(items: list[dict], checkpoint: str, min_score: float, run: str) -> str:
+    frames = [
+        {k: v for k, v in item.items() if k not in ("jpeg", "path")} | {"id": i}
+        for i, item in enumerate(items)
+    ]
+    note = (
+        f"{len(items)} frames the detector never trained on: your held-out sessions, Azu's held-out "
+        f"videos and Azu's test video. Its boxes at score {min_score:.2f} or more are drawn "
+        "(red: bosses, blue: lesser Salmonids, yellow: eggs, pink: players, white: the basket). "
+        "Tick a box that is wrong (wrong class, or nothing there); tick Missed where a thing a "
+        "decision needs has no box (a boss, its weak point, an egg, the basket, a teammate), and "
+        "say what in the note. Your ticks stay in this browser; Save writes perception-check.json."
+    )
+    cards = "".join(card(i, item) for i, item in enumerate(items))
+    script = SCRIPT.replace("%FRAMES%", json.dumps(frames, ensure_ascii=False))
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Perception check</title><style>{STYLE}</style></head>
+<body data-file="perception-check.json" data-run="{html.escape(run)}" data-checkpoint="{html.escape(checkpoint)}" data-min-score="{min_score}">
+<header><h1>Perception check</h1><span class="note">{html.escape(note)}</span>
+<span class="count" id="count"></span>
+<button class="primary" id="save">Save perception-check.json</button></header>
+<main>{cards}
+</main>
+<script>{script}</script></body></html>
+"""
+
+
+def build(
+    checkpoint: Path,
+    folder: Path,
+    out: Path,
+    min_score: float,
+    seed: int,
+    per_set: int = PER_SET,
+) -> list[dict]:
+    """Pick the frames, run the detector on them and write the page."""
+    rng = random.Random(seed)
+    detector = Detector(checkpoint)
+    detector.load("cuda" if torch.cuda.is_available() else "cpu")
+    sets = held_out_frames(folder)
+    items = []
+    for name in ("sessions", "videos"):
+        frames = sets[name]
+        for f in frames:
+            with Image.open(f["path"]) as image:
+                f["boxes"] = detect(detector, image.convert("RGB"), min_score)
+        items += pick(rng, frames, per_set)
+    video, region, times = test_video_times(rng, per_set * 4)
+    test = []
+    for t in times:
+        image = grab(video, t, region)
+        if image is None:
+            continue
+        test.append(
+            {
+                "set": "test",
+                "source": f"video:{TEST_VIDEO}",
+                "t": t,
+                "boxes": detect(detector, image, min_score),
+                "image": image,
+            }
+        )
+    items += pick(rng, test, per_set)
+    for item in items:
+        image = item.pop("image", None) or Image.open(item["path"]).convert("RGB")
+        item["size"] = list(image.size)
+        item["jpeg"] = jpeg(image)
+        item.pop("path", None)
+    run = f"{checkpoint.parent.name}-seed{seed}"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(page(items, str(checkpoint), min_score, run))
+    return items
+
+
+def main() -> None:
+    """Command line entry point."""
+    parser = argparse.ArgumentParser(description="The perception check page.")
+    parser.add_argument("--checkpoint", type=Path, required=True)
+    parser.add_argument("--pseudo", type=Path, default=pseudo.OUT)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--min-score", type=float, default=0.4)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--per-set", type=int, default=PER_SET)
+    args = parser.parse_args()
+    items = build(
+        args.checkpoint, args.pseudo, args.out, args.min_score, args.seed, args.per_set
+    )
+    boxes = sum(len(i["boxes"]) for i in items)
+    print(f"done; {len(items)} frames, {boxes} boxes: {args.out}")
+
+
+if __name__ == "__main__":
+    main()
