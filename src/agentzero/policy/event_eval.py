@@ -79,6 +79,7 @@ from agentzero.corpus.store import read_segments
 from agentzero.data.controller import BUTTON_NAMES
 from agentzero.data.session import load_session, skipped_sessions
 from agentzero.idm.actions import STICK, STICK_REST_BINS, stick_class_grid, stick_rest
+from agentzero.idm.model import load_checkpoint
 from agentzero.idm.split import read_splits
 from agentzero.policy.actions import (
     MIN_PRESSES,
@@ -825,7 +826,7 @@ def held_buttons(args, data: EventData, streams: Streams, lead: int) -> np.ndarr
     each button's own threshold (the IDM's, tuned on the player's frames:
     B and A 0.8, R and ZR 0.7, Y 0.65, ZL 0.6; released below 3/7 of it).
     Read from the token cache (``args.cache``), as the tracks were."""
-    saved = torch.load(IDM, map_location="cpu", weights_only=False, mmap=True)
+    saved = load_checkpoint(IDM)  # saved on Linux, read on either OS
     on = saved["model"]["button_thresholds"].float().numpy()
     off = on * ZR_LATCH[1] / ZR_LATCH[0]
     u = targets_of(data, streams, lead)
