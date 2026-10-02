@@ -33,7 +33,10 @@ frame by frame with releases of at most :data:`ZR_BURST` frames merged
 objects emptied or taken from another moment of the same video, and the
 state likewise; :func:`conditional` reads the starts and stops by what the
 slots show (a Salmonid near the crosshair, one elsewhere, none; a threat
-on screen or not), the truth's and the policy's on the same frames.
+on screen or not), the truth's and the policy's on the same frames
+(kept with an event policy's frames as ``cond_*``). Every event policy is
+read at its own lead, against the truth ``lead`` frames after the frames
+it saw (the frame policies at 4), so that a lead sweep's scores compare.
 
 ``--calibrate SET`` first fits each event policy's hazard scales on that
 set (:func:`calibrate`; ``azu_val``, never the test) so that its draws
@@ -154,11 +157,12 @@ class Streams:
 
 def set_streams(data: EventData, lead: int, seeds: int = 1) -> Streams:
     """A stream per counted range of each track, ``seeds`` times each (the
-    copies of a range next to each other)."""
+    copies of a range next to each other); at lead 0 a range starts a frame
+    late, so that every target has its frame before in the track."""
     rows = [
         (k, a, b - a - lead)
         for k, t in enumerate(data.tracks)
-        for a, b in t.ranges
+        for a, b in ((max(a, 1 - lead), b) for a, b in t.ranges)
         if b - a - lead > 0
     ]
     rows = np.array([r for r in rows for _ in range(seeds)], np.int64).reshape(-1, 3)
@@ -1021,6 +1025,44 @@ def summary_line(row: dict) -> str:
     return line
 
 
+@dataclass
+class LeadView:
+    """A set read at one lead: its streams (one per range, and ``seeds``
+    copies), the truth at their targets, the slots' conditions at the
+    frames seen, and every button's truth (made when first needed)."""
+
+    single: Streams
+    seeded: Streams
+    truth: dict
+    truth_seeded: dict
+    conditions: dict
+    pressed: np.ndarray | None = None
+
+    def parts(self) -> tuple:
+        return (
+            self.single,
+            self.seeded,
+            self.truth,
+            self.truth_seeded,
+            self.conditions,
+        )
+
+
+def lead_view(data: EventData, lead: int, seeds: int, kinds: list[str]) -> LeadView:
+    """``data`` read at ``lead`` (see :class:`LeadView`): every policy is
+    scored against the truth at its own targets, ``lead`` frames after the
+    frames it saw."""
+    single = set_streams(data, lead)
+    seeded = set_streams(data, lead, seeds)
+    return LeadView(
+        single=single,
+        seeded=seeded,
+        truth=truths(data, single, lead),
+        truth_seeded=truths(data, seeded, lead),
+        conditions=slot_conditions(data, single, kinds, int(single.steps.max())),
+    )
+
+
 def calibrated_scales(
     args, path: Path, model, device, data: EventData | None = None
 ) -> dict[str, float]:
@@ -1032,7 +1074,7 @@ def calibrated_scales(
     if key not in known:
         if data is None:
             data = load_sets(args, [args.calibrate], device)[args.calibrate]
-        known[key] = calibrate(model, data)
+        known[key] = calibrate(model, data, model.config.lead)
         store.write_text(json.dumps(known, indent=1) + "\n")
         print(f"{path}: scales fitted on {args.calibrate}: {known[key]}", flush=True)
     return known[key]
@@ -1109,14 +1151,10 @@ def main() -> None:
         print(f"{set_name} {key} ({took:.0f} s): {summary_line(row)}", flush=True)
 
     for set_name, data in sets.items():
-        single = set_streams(data, 4)
-        seeded = set_streams(data, 4, args.seeds)
-        truth = truths(data, single, 4)
-        truth_seeded = truths(data, seeded, 4)
-        steps = int(single.steps.max())
-        conditions = slot_conditions(data, single, kinds, steps)
+        # the set read at each lead a policy is scored at (its own)
+        views = {4: lead_view(data, 4, args.seeds, kinds)}
+        single, seeded, truth, truth_seeded, conditions = views[4].parts()
         scene = None
-        pressed = None  # every button's truth, made once for the event policies
         for path in args.baselines:
             began = time.time()
             model = load_policy(path, device)
@@ -1152,6 +1190,11 @@ def main() -> None:
             if args.calibrate:
                 scales = calibrated_scales(args, path, model, device)
                 model.hazard_scales = scales
+            lead = model.config.lead
+            if lead not in views:
+                views[lead] = lead_view(data, lead, args.seeds, kinds)
+            at = views[lead]
+            single, seeded, truth, truth_seeded, conditions = at.parts()
             for ablation in ABLATIONS if args.ablations else ("full",):
                 if ablation.startswith("objects") and model.slot_out is None:
                     continue
@@ -1173,6 +1216,7 @@ def main() -> None:
                         free_moving=free["moving"],
                         free_pushed=pushed_bins(free["stick"]),
                         **{f"truth_{k}": v for k, v in truth.items()},
+                        **{f"cond_{k}": v for k, v in conditions.items()},
                     )
                 rows, conds = [], []
                 for s in range(args.seeds):
@@ -1183,17 +1227,18 @@ def main() -> None:
                     conds.append(conditional(sub, guess, conditions))
                 row = {
                     "kind": "event",
+                    "lead": lead,
                     "free": mean_scores(rows),
                     "teacher": teacher_scores(truth, scores, hazard=True),
                     "conditional": conds[0]
                     | {"policy": mean_scores([c["policy"] for c in conds])},
                 }
                 if full:  # the other buttons, drawn with the checkpoint's odds
-                    if pressed is None:
-                        pressed = held_buttons(args, data, seeded, 4)
+                    if at.pressed is None:
+                        at.pressed = held_buttons(args, data, seeded, lead)
                     row["buttons"] = button_scores(
                         free["buttons"],
-                        pressed,
+                        at.pressed,
                         truth_seeded["mask"],
                         model.button_thresholds.cpu().numpy(),
                         model.button_odds,

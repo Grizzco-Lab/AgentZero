@@ -401,3 +401,86 @@ def test_fitted_draws_ride_in_the_checkpoint(tmp_path):
     np.testing.assert_allclose(np.exp(sampler.press), press)
     np.testing.assert_allclose(np.exp(sampler.release), release)
     assert not list(tmp_path.glob("*.part"))
+
+
+def toy_event_data(frames: int = 40):
+    """An :class:`~agentzero.policy.event_train.EventData` of one track on
+    the CPU: ZR pressed on frames 10-19, two slots of a lesser Salmonid's
+    group at a fixed distance, the track counted from frame 0."""
+    from agentzero.policy.event_train import EventData, Track
+    from agentzero.policy.objects import EVERY
+
+    buttons = np.zeros((frames, len(BUTTON_NAMES)), bool)
+    buttons[10:20, ZR] = True
+    sticks = np.tile(np.r_[stick_rest(), 2100.0, 2100.0], (frames, 1)).astype(
+        np.float32
+    )
+    store = (frames + EVERY - 1) // EVERY
+    slot_box = np.zeros((store, 2, len(SLOT_FEATURES)), np.float16)
+    slot_box[..., 3] = 0.2  # the distance to the crosshair
+    track = Track(
+        name="toy",
+        tokens=np.zeros((frames, 8), np.float16),
+        count=np.ones(frames, bool),
+        buttons=buttons,
+        sticks=sticks,
+        gyro=np.zeros((frames, 3), np.float32),
+        turn_coef=np.zeros(3, np.float32),
+        ranges=[(0, frames)],
+        events=event_arrays(buttons, sticks),
+        features={
+            "state": np.zeros((store, 4), np.float16),
+            "slot_group": np.zeros((store, 2), np.int8),
+            "slot_box": slot_box,
+            "shares": np.zeros((store, 1), np.float16),
+        },
+        raw_zr=buttons[:, ZR].copy(),
+    )
+    return EventData([track], torch.device("cpu"))
+
+
+def test_each_lead_reads_the_truth_at_its_own_targets():
+    from agentzero.policy.event_eval import lead_view
+
+    data = toy_event_data()
+    for lead in (0, 2, 4, 8):
+        at = lead_view(data, lead, seeds=2, kinds=["lesser"])
+        first = int(at.single.first[0])
+        assert first == (1 if lead == 0 else 0)  # every target has its frame before
+        u = first + np.arange(at.single.steps[0]) + lead
+        assert at.truth["zr"][0].tolist() == ((u >= 10) & (u < 20)).tolist()
+        assert at.truth["zr_before"][0].tolist() == ((u >= 11) & (u < 21)).tolist()
+        assert at.truth_seeded["zr"].shape[0] == 2
+        assert at.conditions["salmonid_near"].all()
+
+
+def test_compare_pairs_blocks_and_reads_ratios():
+    from agentzero.policy import event_compare as ec
+
+    rng = np.random.default_rng(0)
+    b, t = 2, 3000
+    truth = rng.random((b, t)) < 0.3
+    mask = np.ones((b, t), bool)
+    frames = {
+        "truth_mask": mask,
+        "truth_zr": truth,
+        "truth_zr_before": np.roll(truth, 1, 1),
+        "truth_moving": truth,
+        "truth_moving_before": np.roll(truth, 1, 1),
+        "teacher": np.repeat(truth[..., None], 4, -1).astype(np.float16),
+        "free_zr": np.repeat(truth, 3, 0),
+        "free_moving": np.repeat(truth, 3, 0),
+        "cond_salmonid_near": np.ones((b, t), bool),
+        "cond_no_salmonid": np.ones((b, t), bool),
+    }
+    row = {"lead": 4}
+    runs = {"ref": ec.Run("ref", row, frames), "same": ec.Run("same", row, frames)}
+    aucs, diffs = ec.teacher_table(runs, "ref", rng)
+    assert aucs[("same", "zr_on")] == aucs[("ref", "zr_on")]
+    assert diffs[("same", "zr_on")] == (0.0, 0.0, 0.0)
+    zr, _ = runs["same"].draws()
+    assert zr.shape == (3, b, t) and (zr == truth).all()
+    counts = ec.start_f1s(runs, rng)
+    assert ec.f1(counts[("same", "zr", "start")].sum(0)) == 1.0
+    ratios = ec.shot_ratio(runs, rng)
+    assert abs(ratios["truth"][0] - 1.0) < 1e-9  # both conditions are every frame
