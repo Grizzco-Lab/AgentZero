@@ -142,6 +142,12 @@ length in units of :data:`~agentzero.idm.actions.STICK_RANGE` (0 at rest),
 and how long ZR's and the movement's state have lasted (``log1p(frames) /
 log1p(DURATION_CAP)``)."""
 
+ADVERSARY_TARGETS = ("zr", "move", "zr_time", "move_time")
+"""What the state adversary (``EventConfig.state_adversary``) reads back of
+the agent's own actions at the frame before the target (of
+:data:`ACTION_FEATURES`): both states, as logits, and how long each has
+lasted, as values."""
+
 HAZARD_WEIGHT = 4.0
 """Weight of the hazards' loss (each hazard's binary cross-entropy over the
 cross-entropy of its training rate, averaged over the four)."""
@@ -322,6 +328,14 @@ class EventConfig(PolicyConfig):
     (:data:`~agentzero.policy.objects.SIGNALS`; 0: none)."""
     signal_names: list = field(default_factory=list)
     """Their names, in the order read."""
+    state_adversary: bool = False
+    """An adversary head (``state_adversary_head``) that reads the agent's
+    own state at the frame before the target and how long it has lasted
+    (:data:`ADVERSARY_TARGETS`) off the transformer's states through a
+    reversed gradient, so that they carry less of it (``event_train
+    --adversary-weight``; Wen et al. 2020's copycat remedy: the hazard
+    heads are chosen by that state, so the states need not hold it); never
+    used live."""
 
 
 def zero_linear(inputs: int, outputs: int) -> nn.Linear:
@@ -364,6 +378,9 @@ class EventPolicy(Policy):
             self.share_proj = zero_linear(c.groups, d)
         self.action_proj = zero_linear(len(ACTION_FEATURES), d) if c.actions else None
         self.signal_proj = zero_linear(c.signals, d) if c.signals else None
+        self.state_adversary_head = (
+            nn.Linear(width, len(ADVERSARY_TARGETS)) if c.state_adversary else None
+        )
         self.hazard_head = nn.Linear(width, len(HAZARDS))
         self.direction_head = nn.Linear(width, PUSH_CLASSES)
         self.hazard_scales: dict[str, float] | None = None
@@ -603,6 +620,45 @@ def event_loss(
         + DIRECTION_WEIGHT * losses["direction"]
     )
     return losses
+
+
+class ReverseGrad(torch.autograd.Function):
+    """Identity forward; the gradient backward times ``-weight``."""
+
+    @staticmethod
+    def forward(ctx, x, weight: float):
+        ctx.weight = weight
+        return x.view_as(x)
+
+    @staticmethod
+    def backward(ctx, grad):
+        return -ctx.weight * grad, None
+
+
+def adversary_loss(
+    model: EventPolicy, states: torch.Tensor, batch: dict, weight: float
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """The state adversary's loss and logits ``[B, T, 4]``: it reads
+    :data:`ADVERSARY_TARGETS` (``batch["actions"]``, the frame before each
+    target) off the transformer's ``states`` through :class:`ReverseGrad`,
+    so the head learns to read them and the transformer to hide them; the
+    states' binary cross-entropy and the durations' squared error, over the
+    targets that count."""
+    index = [ACTION_FEATURES.index(k) for k in ADVERSARY_TARGETS]
+    logits = model.state_adversary_head(ReverseGrad.apply(states, weight)).float()
+    target = batch["actions"][..., index].float()
+    mask = (batch["mask"] & batch["count"][:, :-1]).float()[..., None]
+    each = torch.cat(
+        [
+            F.binary_cross_entropy_with_logits(
+                logits[..., :2], target[..., :2], reduction="none"
+            ),
+            F.mse_loss(logits[..., 2:], target[..., 2:], reduction="none"),
+        ],
+        -1,
+    )
+    loss = (each * mask).sum() / (mask.sum() * each.shape[-1]).clamp(min=1.0)
+    return loss, logits
 
 
 # ---------------------------------------------------------------- decoding

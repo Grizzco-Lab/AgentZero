@@ -115,11 +115,19 @@ each eval entry's last line is the queue's result.
 scores compare. It also keeps the slots' conditions with each policy's
 frames, for the shot ratio's intervals.
 
-The adversarial half of gate 0 waits for these numbers. If ev-noact keeps
-its starts and the lead sweep shows a leak, the next run adds an adversary
-to the event policy: a head that reads the frame-seen action through a
-reversed gradient, as `agentzero-policy-tokens --adversary-weight` does for
-the frame policies, conditioned on the target as in Wen et al.
+The adversarial half of gate 0 (`event_train --adversary-weight W`): a
+state adversary reads the agent's own state at the frame before the target
+(ZR held, moving) and how long each has lasted off the transformer's
+states, through a gradient reversed at weight W. The hazard heads are
+chosen by that state, so the states need not hold it (Wen et al.'s
+remedy, unconditioned: the selection does the conditioning). Validation
+reports how well the head still reads the state back
+(`adversary_auc_zr`, `adversary_auc_move`).
+
+| Entry | What |
+|---|---|
+| `ag1-noact-probe` | ev-noact with the head at W = 1e-6, a probe: how well its states still tell its own state. |
+| `ag1-noact-adv3`, `ag1-noact-adv10`, `ag1-eval-adv` | ev-noact with the adversary at W = 0.3 and 1.0, scored against ev-noact and ev1. |
 
 ## Data for gate 4
 

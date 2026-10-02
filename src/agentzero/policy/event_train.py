@@ -55,11 +55,13 @@ from agentzero.policy.corpus import CACHE, CORPUS
 from agentzero.policy.data import session_tracks, window_starts
 from agentzero.policy.events import (
     ACTION_FEATURES,
+    ADVERSARY_TARGETS,
     HAZARDS,
     ZR,
     ZR_LATCH,
     EventConfig,
     EventPolicy,
+    adversary_loss,
     build_event_policy,
     entropy,
     event_arrays,
@@ -353,15 +355,29 @@ def validate(
     sums, weights = {}, {}
     scores = {h: [] for h in HAZARDS}
     labels = {h: [] for h in HAZARDS}
+    read_back = {k: ([], []) for k in ADVERSARY_TARGETS[:2]}
     probs, truth, masks = [], [], []
     for a in range(0, len(windows), 64):
         batch = data.batch(
             windows[a : a + 64], args.context, args.lead, args.min_context
         )
         with torch.autocast(data.device.type, torch.bfloat16):
-            outputs = model.forward_events(batch["tokens"], model_inputs(batch))
+            states = model.event_states(batch["tokens"], model_inputs(batch))
+            outputs = model.read(states)
         target = targets(batch)
         losses = event_loss(outputs, target, batch, pos_weight, hazard_entropy)
+        if model.state_adversary_head is not None:
+            losses["adversary"], logits = adversary_loss(model, states, batch, 0.0)
+            chosen = batch["mask"] & batch["count"][:, :-1]
+            for k, name in enumerate(read_back):
+                read_back[name][0].append(logits[..., k][chosen].cpu().numpy())
+                read_back[name][1].append(
+                    batch["actions"][..., ACTION_FEATURES.index(name)][chosen]
+                    .float()
+                    .cpu()
+                    .numpy()
+                    > 0.5
+                )
         frames = float(batch["mask"].sum())
         for key, value in losses.items():
             sums[key] = sums.get(key, 0.0) + float(value) * frames
@@ -386,6 +402,9 @@ def validate(
         s, y = np.concatenate(scores[name]), np.concatenate(labels[name])
         metrics[f"auc_{name}"] = auc(s, y)
         metrics[f"rate_{name}"] = float(y.mean()) if len(y) else float("nan")
+    for name, (s, y) in read_back.items():  # how well the adversary reads it back
+        if s:
+            metrics[f"adversary_auc_{name}"] = auc(np.concatenate(s), np.concatenate(y))
     extra = {}
     if keep_probs:
         extra = {
@@ -508,6 +527,14 @@ def main() -> None:
     parser.add_argument("--no-state", action="store_true", help="leave the state out")
     parser.add_argument("--no-objects", action="store_true", help="leave the slots out")
     parser.add_argument("--no-actions", action="store_true", help="no own actions")
+    parser.add_argument(
+        "--adversary-weight",
+        type=float,
+        default=0.0,
+        help="a state adversary reads the own state before the target (and how "
+        "long it has lasted) off the transformer through a gradient reversed "
+        "at this weight, so the states carry less of it (Wen et al. 2020)",
+    )
     parser.add_argument("--limit-jobs", type=int, default=0, help="a smoke test")
     parser.add_argument(
         "--all-jobs",
@@ -550,6 +577,7 @@ def main() -> None:
         encoder=table["checkpoint"],
         signals=signals,
         signal_names=table.get("signals", []) if signals else [],
+        state_adversary=args.adversary_weight > 0,
         **{k: v for k, v in idm["config"].items() if k in sizes},
     )
     model = build_event_policy(config, idm)
@@ -574,7 +602,12 @@ def main() -> None:
             if args.no_objects
             else f" + {config.slots} slots of {config.groups} groups"
         )
-        + ("" if args.no_actions else " + own actions"),
+        + ("" if args.no_actions else " + own actions")
+        + (
+            f"; state adversary at {args.adversary_weight}"
+            if args.adversary_weight > 0
+            else ""
+        ),
         flush=True,
     )
     args.out.mkdir(parents=True, exist_ok=True)
@@ -595,8 +628,14 @@ def main() -> None:
         chosen = windows[rng.integers(0, len(windows), args.batch)]
         batch = train.batch(chosen, args.context, args.lead, args.min_context)
         with torch.autocast(device.type, torch.bfloat16):
-            outputs = model.forward_events(batch["tokens"], model_inputs(batch))
+            states = model.event_states(batch["tokens"], model_inputs(batch))
+            outputs = model.read(states)
         losses = event_loss(outputs, targets(batch), batch, pos_weight, hazard_entropy)
+        if args.adversary_weight > 0:
+            losses["adversary"], _ = adversary_loss(
+                model, states, batch, args.adversary_weight
+            )
+            losses["total"] = losses["total"] + losses["adversary"]
         optimizer.zero_grad(set_to_none=True)
         losses["total"].backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)

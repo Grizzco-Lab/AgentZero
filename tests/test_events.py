@@ -484,3 +484,26 @@ def test_compare_pairs_blocks_and_reads_ratios():
     assert ec.f1(counts[("same", "zr", "start")].sum(0)) == 1.0
     ratios = ec.shot_ratio(runs, rng)
     assert abs(ratios["truth"][0] - 1.0) < 1e-9  # both conditions are every frame
+
+
+def test_state_adversary_reads_the_state_back_through_a_reversed_gradient():
+    from agentzero.policy.events import ADVERSARY_TARGETS, ReverseGrad, adversary_loss
+
+    x = torch.ones(3, requires_grad=True)
+    ReverseGrad.apply(x, 0.5).sum().backward()
+    assert x.grad.tolist() == [-0.5, -0.5, -0.5]
+    torch.manual_seed(0)
+    model = build_event_policy(replace(TINY, state_adversary=True))
+    assert model.state_adversary_head.out_features == len(ADVERSARY_TARGETS)
+    tokens, inputs = tiny_inputs(2, 8)
+    states = model.event_states(tokens, inputs)
+    batch = {
+        "actions": inputs["actions"],
+        "mask": torch.ones(2, 8, dtype=torch.bool),
+        "count": torch.ones(2, 9, dtype=torch.bool),
+    }
+    loss, logits = adversary_loss(model, states, batch, 0.3)
+    assert logits.shape == (2, 8, len(ADVERSARY_TARGETS)) and torch.isfinite(loss)
+    loss.backward()
+    assert model.state_adversary_head.weight.grad.abs().sum() > 0
+    assert build_event_policy(TINY).state_adversary_head is None  # ev1's own
