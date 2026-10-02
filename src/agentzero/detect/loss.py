@@ -28,12 +28,93 @@ the same per layer, matched to their own ground truth. It runs in float32 with
 autocast off, as D-FINE keeps its criterion out of mixed precision.
 
 The terms themselves are transformers' (:class:`DFineLoss`): only what they
-are given changes. It is installed by :func:`install` on a model, which then
-computes it whenever it is called with ``labels``.
+are given changes, and one thing they do (:class:`PartialLoss`): a target may
+hold ``ignore`` regions (``[K, 4]``, centre and size like its boxes), where
+a frame has things nobody labeled (the pseudo-boxes' frames,
+:mod:`agentzero.detect.pseudo`). A query whose predicted box covers at
+least :data:`COVER` of a region's area, and that no ground truth matched,
+is not pushed towards background (the classification term's negative weight
+is zero there); everywhere else background stays background. It is
+installed by :func:`install` on a model, which then computes it whenever it
+is called with ``labels``.
 """
 
 import torch
+import torch.nn.functional as F
+from torchvision.ops import box_convert
 from transformers.loss.loss_d_fine import DFineLoss
+from transformers.loss.loss_for_object_detection import box_iou
+
+COVER = 0.5
+"""Share of an ignore region's area a predicted box must cover to be
+spared the background term."""
+
+
+def covered(boxes: torch.Tensor, regions: torch.Tensor) -> torch.Tensor:
+    """Bool ``[Q]``: which of ``boxes`` (``[Q, 4]``) cover at least
+    :data:`COVER` of the area of one of ``regions`` (``[K, 4]``), both centre
+    and size."""
+    if not len(regions):
+        return torch.zeros(len(boxes), dtype=torch.bool, device=boxes.device)
+    a = box_convert(boxes, "cxcywh", "xyxy")
+    b = box_convert(regions, "cxcywh", "xyxy")
+    low = torch.maximum(a[:, None, :2], b[None, :, :2])
+    high = torch.minimum(a[:, None, 2:], b[None, :, 2:])
+    inter = (high - low).clamp(min=0).prod(-1)
+    area = (b[:, 2:] - b[:, :2]).prod(-1).clamp(min=1e-9)
+    return (inter / area >= COVER).any(1)
+
+
+class PartialLoss(DFineLoss):
+    """:class:`DFineLoss` with ignore regions (see the module)."""
+
+    def loss_labels_vfl(self, outputs, targets, indices, num_boxes, log=True):
+        """Transformers' varifocal term (``RTDetrLoss.loss_labels_vfl``,
+        checked on 5.17) with the negative weight of the unmatched queries
+        that cover an ignore region set to zero."""
+        if not any(len(t.get("ignore", ())) for t in targets):
+            return super().loss_labels_vfl(outputs, targets, indices, num_boxes, log)
+        idx = self._get_source_permutation_idx(indices)
+        src_boxes = outputs["pred_boxes"][idx]
+        target_boxes = torch.cat(
+            [t["boxes"][i] for t, (_, i) in zip(targets, indices, strict=True)]
+        )
+        ious, _ = box_iou(
+            box_convert(src_boxes.detach(), "cxcywh", "xyxy"),
+            box_convert(target_boxes, "cxcywh", "xyxy"),
+        )
+        ious = torch.diag(ious)
+        src_logits = outputs["logits"]
+        dtype = src_logits.dtype
+        target_classes = torch.full(
+            src_logits.shape[:2],
+            self.num_classes,
+            dtype=torch.int64,
+            device=src_logits.device,
+        )
+        target_classes[idx] = torch.cat(
+            [t["class_labels"][i] for t, (_, i) in zip(targets, indices, strict=True)]
+        )
+        target = F.one_hot(target_classes, num_classes=self.num_classes + 1)[..., :-1]
+        target_score = torch.zeros_like(target_classes, dtype=dtype)
+        target_score[idx] = ious.to(dtype)
+        target_score = target_score.unsqueeze(-1) * target
+        pred_score = F.sigmoid(src_logits.detach())
+        negative = self.alpha * pred_score.pow(self.gamma) * (1 - target)
+        spared = torch.stack(
+            [
+                covered(boxes.detach(), t.get("ignore", boxes[:0]))
+                for boxes, t in zip(outputs["pred_boxes"], targets, strict=True)
+            ]
+        )
+        spared[idx] = False
+        negative = negative * (~spared).unsqueeze(-1)
+        weight = (negative + target_score).to(dtype)
+        loss = F.binary_cross_entropy_with_logits(
+            src_logits, target_score, weight=weight, reduction="none"
+        )
+        loss = loss.mean(1).sum() * src_logits.shape[1] / num_boxes
+        return {"loss_vfl": loss}
 
 
 def _layer(logits, boxes, corners=None, refs=None, teacher=None) -> dict:
@@ -117,7 +198,7 @@ def dfine_loss(
                     [dn_pre] if dn_pre else []
                 )
                 outputs["denoising_meta_values"] = denoising_meta_values
-        criterion = DFineLoss(config).to(device)
+        criterion = PartialLoss(config).to(device)
         loss_dict = criterion(outputs, labels)
     return sum(loss_dict.values()), loss_dict, auxiliary
 

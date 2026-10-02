@@ -285,3 +285,108 @@ def test_parse_request(tmp_path):
     ):
         with pytest.raises(ValueError):
             parse_request(bad)
+
+
+def test_ignore_regions_loss():
+    from transformers import DFineConfig
+
+    from agentzero.detect.loss import COVER, covered, dfine_loss
+
+    regions = torch.tensor([[0.5, 0.5, 0.2, 0.2]])
+    boxes = torch.tensor(
+        [[0.5, 0.5, 0.4, 0.4], [0.55, 0.5, 0.1, 0.2], [0.1, 0.1, 0.1, 0.1]]
+    )
+    # The first holds the whole region, the second half of it, the third none
+    assert covered(boxes, regions).tolist() == [True, COVER <= 0.5, False]
+    assert not covered(boxes, regions[:0]).any()
+
+    config = DFineConfig(num_labels=3, decoder_layers=3)
+    truth = {
+        "class_labels": torch.tensor([0, 2]),
+        "boxes": torch.tensor([[0.4, 0.4, 0.2, 0.2], [0.6, 0.5, 0.1, 0.2]]),
+    }
+
+    def loss(ignore):
+        labels = [truth | {"ignore": ignore}]
+        outputs = dfine_outputs(config)
+        logits, out = outputs["outputs_class"][:, -1], outputs["outputs_coord"][:, -1]
+        return dfine_loss(logits, labels, "cpu", out, config, **outputs)[1]
+
+    plain = loss(torch.zeros(0, 4))
+    # A region far from every predicted box changes nothing
+    assert (
+        loss(torch.tensor([[0.02, 0.02, 0.01, 0.01]]))["loss_vfl"] == plain["loss_vfl"]
+    )
+    # A region inside every predicted box (they lie in 0.3-0.7) spares the
+    # unmatched queries' background term: the classification loss drops,
+    # the box terms (matched queries only) stay
+    spared = loss(torch.tensor([[0.5, 0.5, 0.01, 0.01]]))
+    assert spared["loss_vfl"] < plain["loss_vfl"]
+    assert spared["loss_bbox"] == plain["loss_bbox"]
+
+
+def test_any_class_ignore_in_evaluation():
+    gts = [[(0, [0, 0, 10, 10])]]
+    dets = [[(0, 0.8, [0, 0, 10, 10]), (0, 0.9, [40, 40, 60, 60])]]
+    assert evaluate(dets, gts, ["chum"])[0].ap50 < 1.0
+    # The false detection covers a region of any class (a thing nobody
+    # labeled): not counted; a region it covers only a corner of is
+    held = evaluate(dets, gts, ["chum"], [[(-1, [45, 45, 50, 50])]])[0]
+    assert held.ap50 == pytest.approx(1.0)
+    corner = evaluate(dets, gts, ["chum"], [[(-1, [55, 55, 70, 70])]])[0]
+    assert corner.ap50 < 1.0
+
+
+def test_pseudo_frames(tmp_path):
+    picture = tmp_path / "frames" / "abc" / "job-00" / "00020.jpg"
+    picture.parent.mkdir(parents=True)
+    from torchvision.io import write_jpeg
+
+    write_jpeg(torch.zeros((3, 36, 64), dtype=torch.uint8), str(picture))
+    line = {
+        "entry": "abc/job-00",
+        "frame": 20,
+        "source": "video:abc",
+        "split": "val",
+        "picture": "frames/abc/job-00/00020.jpg",
+        "size": [64, 36],
+        "boxes": [
+            {
+                "class": "scrapper",
+                "x": 0.1,
+                "y": 0.1,
+                "w": 0.2,
+                "h": 0.3,
+                "by": "pseudo",
+            }
+        ],
+        "ignore": [[0.5, 0.5, 0.25, 0.25], [0.0, 0.5, 0.1, 0.1]],
+    }
+    (tmp_path / "pseudo.jsonl").write_text(json.dumps(line) + "\n")
+    train, val = data.pseudo_frames(tmp_path)
+    assert not train and len(val) == 1 and val[0].picture == picture
+    assert data.cache_path(tmp_path / "elsewhere", val[0]) == picture
+    dataset = data.DetectionDataset(val, ["chum", "scrapper"], tmp_path, 32)
+    _, target, meta = dataset[0]
+    assert target["class_labels"].tolist() == [1]
+    assert target["ignore"].shape == (2, 4)
+    assert target["ignore"][0].tolist() == pytest.approx([0.625, 0.625, 0.25, 0.25])
+    assert [k for k, _ in meta["ignore"]] == [data.IGNORE, data.IGNORE]
+    # Ignore regions follow the augmentation (a flip moves them too)
+    flipped = data.DetectionDataset(
+        val, ["chum", "scrapper"], tmp_path, 32, augment.v2.RandomHorizontalFlip(1.0)
+    )
+    _, target, _ = flipped[0]
+    assert target["ignore"][0].tolist() == pytest.approx([0.375, 0.625, 0.25, 0.25])
+    assert target["boxes"][0, 0].item() == pytest.approx(0.8)
+
+
+def test_recall_at_precision():
+    from agentzero.detect.metrics import recall_at
+
+    # Hits at ranks 1, 2, 4, 5 of 5, 6 truths: precision 1, 1, 2/3, 3/4, 4/5
+    scores, matched = [0.9, 0.8, 0.7, 0.6, 0.5], [True, True, False, True, True]
+    assert recall_at(scores, matched, 6, 0.8) == pytest.approx(4 / 6)
+    assert recall_at(scores, matched, 6, 0.9) == pytest.approx(2 / 6)
+    assert recall_at([], [], 6, 0.8) == 0.0
+    assert recall_at(scores, matched, 0, 0.8) != recall_at(scores, matched, 0, 0.8)

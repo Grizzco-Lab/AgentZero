@@ -81,6 +81,10 @@ PRIORITY = [
 """Classes the reviewers of the VOD comments name most: the bosses that
 decide a wave, the lessers, eggs, the basket and teammates to rescue."""
 
+IGNORE = -1
+"""Class index of an ignore region where boxes and classes travel together
+(augmentation, ``meta["ignore"]``): any class."""
+
 VAL_FRACTION = 0.2
 """Share of the labeled frames held out for evaluation."""
 
@@ -145,13 +149,19 @@ class Box:
 @dataclass
 class LabeledFrame:
     """A frame a person has labeled: its user boxes, and the model boxes
-    still waiting on it for review."""
+    still waiting on it for review; or a frame of pseudo-boxes
+    (:func:`pseudo_frames`), whose ``session`` is its source
+    (``session:<id>`` or ``video:<id>``), ``stem`` its store entry and
+    ``frame`` the store frame, with its own ``picture`` and ``ignore``
+    regions (``x, y, w, h`` fractions, any class)."""
 
     session: str
     stem: str
     frame: int
     boxes: list[Box] = field(default_factory=list)
     unreviewed: list[Box] = field(default_factory=list)
+    picture: Path | None = None
+    ignore: list[list[float]] = field(default_factory=list)
 
     @property
     def key(self) -> tuple[str, str, int]:
@@ -249,6 +259,27 @@ def labeled_frames(annotations: Path = ANNOTATIONS) -> list[LabeledFrame]:
     return frames
 
 
+def pseudo_frames(folder: Path) -> tuple[list[LabeledFrame], list[LabeledFrame]]:
+    """The training and held-out frames of the pseudo-boxes in ``folder``
+    (``pseudo.jsonl`` and the pictures :mod:`agentzero.detect.pseudo`
+    decoded beside it)."""
+    from agentzero.detect.pseudo import read_manifest
+
+    split: dict[str, list[LabeledFrame]] = {"train": [], "val": []}
+    for line in read_manifest(folder / "pseudo.jsonl"):
+        split[line["split"]].append(
+            LabeledFrame(
+                line["source"],
+                line["entry"],
+                int(line["frame"]),
+                [Box.from_json(b) for b in line["boxes"]],
+                picture=folder / line["picture"],
+                ignore=line["ignore"],
+            )
+        )
+    return split["train"], split["val"]
+
+
 def count_boxes(frames: list[LabeledFrame]) -> tuple[Counter, Counter]:
     """Boxes and frames per class over ``frames``."""
     boxes, with_class = Counter(), Counter()
@@ -304,6 +335,9 @@ def split_frames(
 
 
 def cache_path(cache: Path, frame: LabeledFrame) -> Path:
+    """A frame's picture: its own (pseudo-boxes), else the cached PNG."""
+    if frame.picture is not None:
+        return frame.picture
     return cache / "frames" / frame.session / frame.stem / f"{frame.frame:06d}.png"
 
 
@@ -329,7 +363,7 @@ def build_cache(
     """
     missing: dict[tuple[str, str], list[LabeledFrame]] = {}
     for frame in frames:
-        if not cache_path(cache, frame).is_file():
+        if frame.picture is None and not cache_path(cache, frame).is_file():
             missing.setdefault((frame.session, frame.stem), []).append(frame)
     done = 0
     for (session, stem), group in sorted(missing.items()):
@@ -353,11 +387,14 @@ class DetectionDataset(torch.utils.data.Dataset):
 
     ``pixel_values`` is a float ``[3, size, size]`` in ``[0, 1]`` (D-FINE
     takes no mean/std normalization), ``target`` has ``class_labels``
-    (``[N]``) and ``boxes`` (``[N, 4]``, center and size as fractions of the
-    picture), and ``meta`` the frame's key, its original size and
-    ``ignore``, its unreviewed model boxes as ``(class index, xyxy
+    (``[N]``), ``boxes`` (``[N, 4]``, center and size as fractions of the
+    picture) and ``ignore`` (``[K, 4]`` the same way: a frame's ignore
+    regions, which follow every augmentation as boxes of class -1 do, for
+    :mod:`agentzero.detect.loss`), and ``meta`` the frame's key, its
+    original size and ``ignore``, its unreviewed model boxes as ``(class
+    index, xyxy fractions)`` and its ignore regions as ``(-1, xyxy
     fractions)`` for the evaluation (right for pictures that are not
-    augmented). With ``paint``, the training's, those boxes are painted
+    augmented). With ``paint``, the training's, unreviewed boxes are painted
     over in the zoom-out's gray (:data:`agentzero.detect.augment.FILL`),
     unless one overlaps a person's box (IoU above 0.3, as the studio's
     Follow counts a box covered); with ``degrade``, a frame is read at a
@@ -408,6 +445,13 @@ class DetectionDataset(torch.utils.data.Dataset):
         xyxy = torch.tensor(
             [box.xyxy(width, height) for box in boxes], dtype=torch.float32
         ).reshape(-1, 4)
+        ignore = torch.tensor(
+            [
+                [x * width, y * height, (x + w) * width, (y + h) * height]
+                for x, y, w, h in frame.ignore
+            ],
+            dtype=torch.float32,
+        ).reshape(-1, 4)
         if self.paint and frame.unreviewed:
             unreviewed = torch.tensor(
                 [box.xyxy(width, height) for box in frame.unreviewed]
@@ -418,10 +462,15 @@ class DetectionDataset(torch.utils.data.Dataset):
                 image[:, y0 : math.ceil(y1), x0 : math.ceil(x1)] = augment.FILL
         if self.degrade and random.random() < self.degrade:
             image = augment.degrade(image)
-        labels = torch.tensor([self.index[box.cls] for box in boxes], dtype=torch.long)
+        labels = torch.tensor(
+            [self.index[box.cls] for box in boxes] + [IGNORE] * len(ignore),
+            dtype=torch.long,
+        )
         return (
             tv_tensors.Image(image),
-            tv_tensors.BoundingBoxes(xyxy, format="XYXY", canvas_size=(height, width)),
+            tv_tensors.BoundingBoxes(
+                torch.cat([xyxy, ignore]), format="XYXY", canvas_size=(height, width)
+            ),
             labels,
         )
 
@@ -436,7 +485,8 @@ class DetectionDataset(torch.utils.data.Dataset):
                 (self.index[box.cls], box.xyxy())
                 for box in frame.unreviewed
                 if box.cls in self.index
-            ],
+            ]
+            + [(IGNORE, [x, y, x + w, y + h]) for x, y, w, h in frame.ignore],
         }
         if self.mosaic and random.random() < self.mosaic:
             others = [self.load(random.randrange(len(self))) for _ in range(3)]
@@ -459,7 +509,12 @@ class DetectionDataset(torch.utils.data.Dataset):
             ],
             dim=1,
         ).reshape(-1, 4)
-        target = {"class_labels": labels, "boxes": cxcywh}
+        kept = labels != IGNORE
+        target = {
+            "class_labels": labels[kept],
+            "boxes": cxcywh[kept],
+            "ignore": cxcywh[~kept],
+        }
         return image.as_subclass(torch.Tensor), target, meta
 
 

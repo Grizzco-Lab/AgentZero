@@ -295,19 +295,20 @@ def round_five_b_groups(
     return by_entry, groups
 
 
-def write_classes_relaxed(
+def relaxed_mask_groups(
     relaxed: Path,
     out: Path,
     names3_path: Path | None,
     min_similarity: float = MIN_SIMILARITY,
     names4_path: Path | None = None,
     names5b_path: Path | None = None,
-) -> list[dict]:
-    """``classes.npz`` beside every entry of the relaxed pass and
-    ``groups.json``, its masks named by round 3 (each mask's nearest round 3
-    centre, in the clusters' PCA space; masks less alike than
-    ``min_similarity`` left out), round 4 where given and round 5b over
-    round 4 where given."""
+) -> tuple[list[tuple[Path, dict, np.ndarray]], list[dict]]:
+    """Every entry of the relaxed pass with each of its masks' group (-1:
+    left out), named by round 3 (each mask's nearest round 3 centre, in
+    the clusters' PCA space; masks less alike than ``min_similarity`` left
+    out), round 4 where given and round 5b over round 4 where given: per
+    entry its ``masks.npz`` path, the file's content and the groups of its
+    masks, and the groups."""
     table, groups = round_three_groups(
         out,
         json.loads(names3_path.read_text())
@@ -327,9 +328,9 @@ def write_classes_relaxed(
         else None
     )
     five, groups = round_five_b_groups(relaxed, out, names5b, groups)
-    count = 0
+    found = []
     for path in sorted(relaxed.rglob("masks.npz")):
-        data = np.load(path)
+        data = dict(np.load(path))
         group = np.full(len(data["frame"]), -1, np.int64)
         if len(data["frame"]):
             y = data["pca"].astype(np.float32)
@@ -351,11 +352,29 @@ def write_classes_relaxed(
             group = np.where(
                 sim[np.arange(len(best)), best] >= min_similarity, group, -1
             )
+        found.append((path, data, group))
+    return found, groups
+
+
+def write_classes_relaxed(
+    relaxed: Path,
+    out: Path,
+    names3_path: Path | None,
+    min_similarity: float = MIN_SIMILARITY,
+    names4_path: Path | None = None,
+    names5b_path: Path | None = None,
+) -> list[dict]:
+    """``classes.npz`` beside every entry of the relaxed pass and
+    ``groups.json``, its masks named as :func:`relaxed_mask_groups` names
+    them."""
+    found, groups = relaxed_mask_groups(
+        relaxed, out, names3_path, min_similarity, names4_path, names5b_path
+    )
+    for path, data, group in found:
         result = frames_classes(data, group, len(groups))
         partial = path.with_name(".classes.part.npz")
         np.savez(partial, **result)
         partial.replace(path.with_name("classes.npz"))
-        count += 1
     (relaxed / "groups.json").write_text(
         json.dumps(
             {
@@ -364,13 +383,13 @@ def write_classes_relaxed(
                 "names4": None if names4_path is None else str(names4_path),
                 "names5b": None if names5b_path is None else str(names5b_path),
                 "min_similarity": min_similarity,
-                "entries": count,
+                "entries": len(found),
             },
             indent=1,
         )
         + "\n"
     )
-    print(f"done; {count} entries, {len(groups)} groups", flush=True)
+    print(f"done; {len(found)} entries, {len(groups)} groups", flush=True)
     return groups
 
 

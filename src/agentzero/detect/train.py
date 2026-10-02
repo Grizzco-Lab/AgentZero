@@ -32,6 +32,7 @@ recorded.
 
 import argparse
 import copy
+import dataclasses
 import json
 import math
 import os
@@ -67,6 +68,11 @@ def add_data_arguments(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="sessions held out whole (default: see split_frames)",
     )
+    parser.add_argument(
+        "--pseudo",
+        type=Path,
+        help="a folder of pseudo-boxes (pseudo.jsonl and its pictures) to add",
+    )
 
 
 def be_nice() -> None:
@@ -91,7 +97,9 @@ def refuse_while_recording(dataset: Path, force: bool) -> None:
 def prepare_frames(
     args,
 ) -> tuple[list[str], list[data.LabeledFrame], list[data.LabeledFrame], str]:
-    """Classes, training and held-out frames (cached) and the split mode."""
+    """Classes, training and held-out frames (cached) and the split mode;
+    with ``--pseudo``, the pseudo-boxes' frames join both, split by their
+    manifest (:func:`agentzero.detect.data.pseudo_frames`)."""
     classes = data.read_classes(args.annotations)
     frames = data.labeled_frames(args.annotations)
     if not frames:
@@ -103,15 +111,35 @@ def prepare_frames(
         print(f"cached {decoded} new frame(s) in {args.cache}", file=sys.stderr)
     held_out = [] if getattr(args, "all", False) else args.val_sessions
     train, val, mode = data.split_frames(frames, held_out)
+    if getattr(args, "pseudo", None):
+        pseudo_train, pseudo_val = data.pseudo_frames(args.pseudo)
+        train = train + pseudo_train
+        val = val + ([] if getattr(args, "all", False) else pseudo_val)
+        mode += "+pseudo"
     return classes, train, val, mode
+
+
+def subset_of(frame: data.LabeledFrame) -> str:
+    """The held-out set a frame scores in: ``user`` (a person's boxes),
+    ``sessions`` or ``videos`` (pseudo-boxes on the player's held-out
+    sessions or Azu's held-out videos)."""
+    if frame.picture is None:
+        return "user"
+    return "sessions" if frame.session.startswith("session:") else "videos"
 
 
 @torch.no_grad()
 def run_eval(
-    model, loader: DataLoader, classes: list[str], device: str, min_score: float = 0.01
-) -> list[ClassResult]:
+    model,
+    loader: DataLoader,
+    classes: list[str],
+    device: str,
+    min_score: float = 0.01,
+    subsets: list[str] | None = None,
+) -> list[ClassResult] | tuple[list[ClassResult], dict[str, list[ClassResult]]]:
     """AP per class of ``model`` over ``loader``'s frames, their unreviewed
-    model boxes ignored."""
+    model boxes and ignore regions ignored; with ``subsets`` (each frame's,
+    in the loader's order), also per subset."""
     model.eval()
     index = {name: i for i, name in enumerate(classes)}
     detections, truths, ignores = [], [], []
@@ -143,7 +171,19 @@ def run_eval(
                     )
                 ]
             )
-    return evaluate(detections, truths, classes, ignores)
+    results = evaluate(detections, truths, classes, ignores)
+    if subsets is None:
+        return results
+    parts = {}
+    for name in sorted(set(subsets)):
+        keep = [i for i, s in enumerate(subsets) if s == name]
+        parts[name] = evaluate(
+            [detections[i] for i in keep],
+            [truths[i] for i in keep],
+            classes,
+            [ignores[i] for i in keep],
+        )
+    return results, parts
 
 
 def make_loader(
@@ -158,6 +198,10 @@ def make_loader(
         persistent_workers=workers > 0,
         pin_memory=True,
     )
+
+
+def none_for_nan(value: float) -> float | None:
+    return None if math.isnan(value) else value
 
 
 def ema_update(ema: torch.nn.Module, model: torch.nn.Module, decay: float) -> None:
@@ -185,6 +229,8 @@ def train(args) -> None:
     )
     device = "cuda" if torch.cuda.is_available() else "cpu"
     use_tf32()
+    if args.no_ignore:
+        train_frames = [dataclasses.replace(f, ignore=[]) for f in train_frames]
     train_set = data.DetectionDataset(
         train_frames,
         classes,
@@ -196,6 +242,7 @@ def train(args) -> None:
         degrade=args.degrade,
     )
     val_set = data.DetectionDataset(val_frames, classes, args.cache, args.size)
+    val_subsets = [subset_of(f) for f in val_frames]
     train_loader = make_loader(train_set, args.batch_size, True, args.workers)
     val_loader = (
         make_loader(val_set, args.batch_size, False, args.workers)
@@ -256,6 +303,7 @@ def train(args) -> None:
             "train": len(train_frames),
             "val": len(val_frames),
             "val_frames": [list(f.key) for f in val_frames],
+            "val_subsets": {name: val_subsets.count(name) for name in set(val_subsets)},
         },
         "best": None,
     }
@@ -299,7 +347,9 @@ def train(args) -> None:
             file.write(json.dumps(row) + "\n")
         last = epoch == args.epochs
         if val_loader is not None and (epoch % args.eval_every == 0 or last):
-            results = run_eval(ema, val_loader, classes, device)
+            results, parts = run_eval(
+                ema, val_loader, classes, device, subsets=val_subsets
+            )
             # A class without held-out boxes has no AP, and held-out frames
             # without any no mean: NaN, which strict JSON readers (the
             # Pipeline's, the studio's of /health) refuse, so null or left out
@@ -313,10 +363,24 @@ def train(args) -> None:
                 "loss": mean_loss,
                 **means,
                 "per_class": {r.name: asdict(r) for r in results if r.truths},
+                "subsets": {
+                    name: {
+                        "frames": val_subsets.count(name),
+                        "map50": none_for_nan(summary(part)["map50"]),
+                        "ap50": {r.name: round(r.ap50, 4) for r in part if r.truths},
+                        "recall_p80": {
+                            r.name: round(r.recall_p80, 4) for r in part if r.truths
+                        },
+                        "truths": {r.name: r.truths for r in part if r.truths},
+                    }
+                    for name, part in parts.items()
+                },
             }
             with metrics_path.open("a") as file:
                 file.write(json.dumps(record) + "\n")
             print(table(results), file=sys.stderr)
+            for name, part in parts.items():
+                print(f"held out, {name}:\n{table(part)}", file=sys.stderr)
             # mAP50, or the loss when no held-out frame holds a box
             score = means["map50"] if means["map50"] is not None else -mean_loss
             if score > best_score:
@@ -327,6 +391,7 @@ def train(args) -> None:
                     "loss": mean_loss,
                     **means,
                     "ap50": {r.name: round(r.ap50, 4) for r in results if r.truths},
+                    "subsets": record["subsets"],
                 }
                 ema.save_pretrained(out / "best")
                 shown = "-" if means["map50"] is None else f"{means['map50']:.3f}"
@@ -375,9 +440,14 @@ def evaluate_checkpoint(args) -> None:
         False,
         args.workers,
     )
-    results = run_eval(model, loader, classes, device, args.min_score)
+    results, parts = run_eval(
+        model, loader, classes, device, args.min_score, [subset_of(f) for f in frames]
+    )
     print(f"{len(frames)} {args.split} frame(s), {mode} split, {args.checkpoint}")
     print(table(results))
+    if len(parts) > 1:
+        for name, part in parts.items():
+            print(f"\n{name}:\n{table(part)}")
 
 
 def add_train_arguments(parser: argparse.ArgumentParser) -> None:
@@ -414,6 +484,11 @@ def add_train_arguments(parser: argparse.ArgumentParser) -> None:
         "--all",
         action="store_true",
         help="hold nothing out: train on every labeled frame",
+    )
+    parser.add_argument(
+        "--no-ignore",
+        action="store_true",
+        help="train without the pseudo-boxes' ignore regions (their evaluation keeps them)",
     )
     parser.add_argument("--force", action="store_true", help="run even while recording")
     parser.set_defaults(func=train)
