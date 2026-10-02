@@ -425,6 +425,44 @@ def test_keep_masks_drops_edges_hud_and_duplicates():
     assert discover.boxes_of(masks).tolist() == [[200.0, 100.0, 240.0, 130.0]]
 
 
+def test_round_five_b_pieces(tmp_path):
+    from agentzero.state import discover
+
+    assert discover.creature_name("flyflish") == "Flyfish"
+    assert discover.creature_name("slammin_lid") == "Slammin' Lid"
+    assert discover.creature_name("own character with a roller") == (
+        "own character with a roller"
+    )
+    rng = np.random.default_rng(0)
+    y = np.concatenate(
+        [
+            rng.normal(size=(n, 8)) * 0.05 + np.eye(8)[i]
+            for i, n in enumerate((40, 40, 3))
+        ]
+    ).astype(np.float32)
+    y /= np.linalg.norm(y, axis=1, keepdims=True)
+    centres, label = discover.split_group(y, 3, 0)
+    assert len(centres) == 2 and np.bincount(label).min() >= discover.LEAST_SHOWN
+    for name in ("sessions/2026-09-25_11-26-22/video-01", "a7UaqbyTfiI/job-01"):
+        (tmp_path / name).mkdir(parents=True)
+        np.savez(
+            tmp_path / name / "masks.npz",
+            frame=np.zeros(2, np.int32),
+            box=np.zeros((2, 4), np.float32),
+            thumb=np.zeros((2, 128), np.uint8),
+            area=np.zeros(2, np.float16),
+            cluster=np.zeros(2, np.int16),
+            pca=np.zeros((2, 96), np.float16),
+        )
+    for sessions, names in (
+        (True, ["sessions/2026-09-25_11-26-22/video-01"]),
+        (False, ["a7UaqbyTfiI/job-01"]),
+        (None, ["a7UaqbyTfiI/job-01", "sessions/2026-09-25_11-26-22/video-01"]),
+    ):
+        masks, got = discover.load_pass(tmp_path, tmp_path, sessions)
+        assert got == names and len(masks["frame"]) == 2 * len(names)
+
+
 def test_distill_loss_is_zero_for_the_teacher_itself():
     from agentzero.state.model import FrameEncoder, distill_loss
 

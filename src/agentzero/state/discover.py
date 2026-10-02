@@ -41,6 +41,7 @@ import html
 import io
 import json
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -51,7 +52,7 @@ from torchcodec.decoders import VideoDecoder
 
 from agentzero.state.objectness import HUD_PATCHES, MODEL
 from agentzero.state.signals import FRAME, PATCH
-from agentzero.state.store import STORE, entries, entry_name, save_npz
+from agentzero.state.store import EVERY, STORE, entries, entry_name, save_npz
 
 OUT = STORE.parent / "state" / "discover"
 
@@ -501,6 +502,12 @@ PASS_BATCH = 4
 MASKS = STORE.parent / "state-masks"
 """The pass's output, ``<entry name>/masks.npz`` each."""
 
+RELAXED_MASKS = STORE.parent / "state-masks-relaxed"
+"""The relaxed pass's output (rounds 3 to 5b)."""
+
+SEEDS = STORE.parent / "state" / "seeds"
+"""The player's Inkspector boxes (:mod:`agentzero.state.seeds`)."""
+
 
 def torch_features(emb: torch.Tensor) -> torch.Tensor:
     """:func:`features` on the device."""
@@ -921,6 +928,8 @@ def write_sheet(
     suggestions: dict[int, list[tuple[str, float]]] | None = None,
     shown: list[int] | None = None,
     hint_from: str = "round 1",
+    picture: Callable[[int], Image.Image] | None = None,
+    picture_px: int = 96,
 ) -> Path:
     """A naming sheet (see the module) of masks: ``entry`` (an index into
     ``entry_names``), ``frame`` (the store frame), ``box``, ``thumb`` and
@@ -928,7 +937,9 @@ def write_sheet(
     to the cluster's centre. ``hints`` prefill a cluster's name field
     (noted as ``hint_from``'s name);
     the page saves ``file`` and keeps the names in the browser under
-    ``run``."""
+    ``run``. ``picture``, when given, makes each mask's picture (an index
+    into ``masks``) instead of :func:`crop_picture` on the store's frame,
+    shown at ``picture_px``."""
     k = len(centres)
     chosen: dict[int, list[int]] = {}
     for c in range(k):
@@ -936,7 +947,7 @@ def write_sheet(
         chosen[c] = pick_examples(members, similarity, masks["entry"], examples)
     needed: dict[int, set[int]] = {}
     for picked in chosen.values():
-        for i in picked:
+        for i in picked if picture is None else picked[:contexts]:
             needed.setdefault(int(masks["entry"][i]), set()).add(int(masks["frame"][i]))
     pictures: dict[tuple[int, int], np.ndarray] = {}
     times: dict[int, np.ndarray] = {}
@@ -946,9 +957,11 @@ def write_sheet(
             str(store / name / "frames.mp4"), dimension_order="NHWC", seek_mode="exact"
         )
         ks = sorted(ks)
-        for kk, picture in zip(ks, decoder.get_frames_at(ks).data.numpy()):
-            pictures[(e, kk)] = picture
-        times[e] = np.load(store / name / "signals.npz")["t_s"]
+        for kk, frame in zip(ks, decoder.get_frames_at(ks).data.numpy()):
+            pictures[(e, kk)] = frame
+    for picked in chosen.values():
+        for e in {int(masks["entry"][i]) for i in picked} - set(times):
+            times[e] = np.load(store / entry_names[e] / "signals.npz")["t_s"]
     sizes = np.bincount(label, minlength=k)
     cards = []
     for c in chain_order(centres, sizes):
@@ -958,14 +971,16 @@ def write_sheet(
         crops, frames_html = [], []
         for n, i in enumerate(chosen[int(c)]):
             e, kk = int(masks["entry"][i]), int(masks["frame"][i])
-            picture = pictures[(e, kk)]
             title = html.escape(f"{entry_names[e]} at {float(times[e][kk]):.1f} s")
-            crops.append(
-                f'<img alt="" title="{title}" src="{jpeg(crop_picture(picture, masks["box"][i], masks["thumb"][i]))}">'
+            crop = (
+                crop_picture(pictures[(e, kk)], masks["box"][i], masks["thumb"][i])
+                if picture is None
+                else picture(i)
             )
+            crops.append(f'<img alt="" title="{title}" src="{jpeg(crop)}">')
             if n < contexts:
                 frames_html.append(
-                    f'<img alt="" title="{title}" src="{jpeg(context_picture(picture, masks["box"][i]), 75)}">'
+                    f'<img alt="" title="{title}" src="{jpeg(context_picture(pictures[(e, kk)], masks["box"][i]), 75)}">'
                 )
         sessions = np.mean(
             [
@@ -996,7 +1011,8 @@ def write_sheet(
     page = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Name the objects</title><style>{SHEET_STYLE}</style></head>
+<title>Name the objects</title><style>{SHEET_STYLE}
+.crops img {{ width: {picture_px}px; height: {picture_px}px; }}</style></head>
 <body data-run="{html.escape(run)}" data-file="{html.escape(file)}">
 <header><h1>Name the objects</h1>
 <span class="note">{note}</span>
@@ -1045,20 +1061,29 @@ def sheet(out: Path, store: Path) -> Path:
     )
 
 
-def load_pass(masks_dir: Path, store: Path) -> tuple[dict[str, np.ndarray], list[str]]:
+def load_pass(
+    masks_dir: Path, store: Path, sessions: bool | None = None
+) -> tuple[dict[str, np.ndarray], list[str]]:
     """Every mask of the store-wide pass (:func:`write_pass`): ``entry`` (an
     index into the names returned), ``frame``, ``box``, ``thumb``, ``area``,
-    ``cluster`` (round 1's) and ``pca``."""
+    ``cluster`` (round 1's) and ``pca``; ``sessions``: only the player's
+    sessions (True), only the corpus's jobs (False) or both (None).
+
+    Rounds 3 and 4 numbered the relaxed pass's masks before the corpus's
+    jobs joined it: their rows are the masks of ``sessions=True``."""
     names, parts = (
         [],
         {k: [] for k in ("entry", "frame", "box", "thumb", "area", "cluster", "pca")},
     )
     for path in sorted(masks_dir.rglob("masks.npz")):
+        name = path.parent.relative_to(masks_dir).as_posix()
+        if sessions is not None and name.startswith("sessions/") != sessions:
+            continue
         data = np.load(path)
         if not len(data["frame"]):
             continue
         e = len(names)
-        names.append(path.parent.relative_to(masks_dir).as_posix())
+        names.append(name)
         parts["entry"].append(np.full(len(data["frame"]), e, np.int32))
         for key in ("frame", "box", "thumb", "area", "cluster", "pca"):
             parts[key].append(data[key])
@@ -1219,7 +1244,7 @@ def round_three(
     :data:`UNSURE`; the rest go on a sheet with the nearest names as
     suggestions (``sheet-3.html``, ``object-names-3.json``), and
     ``clusters-3.npz`` keeps every cluster with the name it carried."""
-    masks, entry_names = load_pass(relaxed, store)
+    masks, entry_names = load_pass(relaxed, store, sessions=True)
     y = masks["pca"].astype(np.float32)
     y /= np.linalg.norm(y, axis=1, keepdims=True) + 1e-6
     centres, label, _ = kmeans(y, k, seed)
@@ -1296,7 +1321,7 @@ def round_four(
     as suggestions (``sheet-4.html``, ``object-names-4.json``;
     ``clusters-4.npz`` keeps the centres and which round 3 clusters were
     split)."""
-    masks, entry_names = load_pass(relaxed, store)
+    masks, entry_names = load_pass(relaxed, store, sessions=True)
     y = masks["pca"].astype(np.float32)
     y /= np.linalg.norm(y, axis=1, keepdims=True) + 1e-6
     centres3 = np.load(out / "clusters-3.npz")["centres"]
@@ -1370,7 +1395,7 @@ def round_five(
     suggestions (``sheet-5.html``, ``object-names-5.json``;
     ``clusters-5.npz`` keeps the rows, labels, centres and each
     sub-group's parent)."""
-    masks, entry_names = load_pass(relaxed, store)
+    masks, entry_names = load_pass(relaxed, store, sessions=True)
     y = masks["pca"].astype(np.float32)
     y /= np.linalg.norm(y, axis=1, keepdims=True) + 1e-6
     four = np.load(out / "clusters-4.npz")
@@ -1446,6 +1471,525 @@ def round_five(
     )
 
 
+FINE_MODEL = "facebook/dinov2-base"
+"""Round 5b's embedding, DINOv2 ViT-B/14 (the passes' is ViT-S/14,
+:data:`~agentzero.state.model.BACKBONE`)."""
+
+SHOW = 144
+SHOW_MARGIN = 2.0
+SHOW_LEAST = 40.0
+"""Round 5b's pictures: their side in pixels, the crop's side over the
+box's longer side (wider than the embedding's, so that a part shows its
+creature) and its least side in store pixels."""
+
+SEEDS_PER_KIND = 80
+"""The player's Inkspector boxes of a kind embedded beside round 5b's
+masks, the player's own boxes first."""
+
+FINE = "fine-5b.npz"
+
+
+def round_four_pool(
+    relaxed: Path, store: Path, out: Path, min_similarity: float = 0.35
+) -> tuple[dict[str, np.ndarray], list[str]]:
+    """Every mask of round 4's groups: the player's (round 4's own rows) and
+    the corpus's jobs' masks whose nearest round 3 centre is the one round
+    4 split, at least ``min_similarity`` alike (the class targets' rule,
+    :mod:`agentzero.state.classes`), each in its nearest round 4 group
+    (``group``); the other keys as :func:`load_pass`'s."""
+    four = np.load(out / "clusters-4.npz")
+    centres3 = np.load(out / "clusters-3.npz")["centres"]
+    own, own_names = load_pass(relaxed, store, sessions=True)
+    parts = [{k: v[four["rows"]] for k, v in own.items()} | {"group": four["label"]}]
+    jobs, job_names = load_pass(relaxed, store, sessions=False)
+    y = jobs["pca"].astype(np.float32)
+    y /= np.linalg.norm(y, axis=1, keepdims=True) + 1e-6
+    sim = y @ centres3.T
+    best = sim.argmax(1)
+    rows = np.flatnonzero(
+        np.isin(best, four["split"]) & (sim[np.arange(len(y)), best] >= min_similarity)
+    )
+    part = {k: v[rows] for k, v in jobs.items()}
+    part["entry"] = part["entry"] + len(own_names)
+    part["group"] = (y[rows] @ four["centres"].T).argmax(1)
+    parts.append(part)
+    return {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}, (
+        own_names + job_names
+    )
+
+
+def source_frames(store: Path, name: str, frames: list[int]) -> np.ndarray:
+    """RGB uint8 ``[N, H, W, 3]``: an entry's store frames ``frames`` from
+    its source video at the source's size (a session's frame :data:`EVERY`
+    times the store's, a job's at the store frame's time; the game's region
+    when the entry has one). A store box times ``W /`` the store's width is
+    the box there."""
+    meta = json.loads((store / name / "meta.json").read_text())
+    decoder = VideoDecoder(
+        meta["video"],
+        dimension_order="NHWC",
+        seek_mode="approximate",
+        num_ffmpeg_threads=4,
+    )
+    if meta["kind"] == "session":
+        pictures = decoder.get_frames_at([EVERY * k for k in frames]).data.numpy()
+    else:
+        t = np.load(store / name / "signals.npz")["t_s"]
+        pictures = decoder.get_frames_played_at([float(t[k]) for k in frames])
+        pictures = pictures.data.numpy()
+    region = meta.get("region")
+    if region:
+        x, y, w, h = region["x"], region["y"], region["w"], region["h"]
+        pictures = pictures[:, y : y + h, x : x + w]
+    return pictures
+
+
+class Fine:
+    """Round 5b's embedding (:data:`FINE_MODEL`) of masks on frames at
+    their source's size."""
+
+    def __init__(self, device: torch.device):
+        from transformers import Dinov2Model
+
+        from agentzero.state.model import MEAN, STD
+
+        self.device = device
+        self.dtype = torch.bfloat16 if device.type == "cuda" else torch.float32
+        self.dino = Dinov2Model.from_pretrained(FINE_MODEL).to(device, self.dtype)
+        self.dino.eval()
+        self.mean = torch.tensor(MEAN, device=device).view(1, 3, 1, 1)
+        self.std = torch.tensor(STD, device=device).view(1, 3, 1, 1)
+
+    def tokens(self, crops: torch.Tensor) -> torch.Tensor:
+        """DINOv2's last hidden state of crops float ``[M, 3, CROP, CROP]``
+        (0 to 255)."""
+        x = ((crops / 255 - self.mean) / self.std).to(self.dtype)
+        return self.dino(pixel_values=x).last_hidden_state.float()
+
+    @torch.no_grad()
+    def embed(
+        self,
+        frames: torch.Tensor,
+        boxes: torch.Tensor,
+        bits: torch.Tensor,
+        index: torch.Tensor,
+        scale: float,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Masks on frames uint8 ``[B, H, W, 3]`` on the device, each given
+        by its box float ``[M, 4]`` in the frame's pixels, its bit map in
+        the box float ``[M, THUMB, THUMB]`` and its frame (``index``);
+        ``scale``: the frame's pixels per store pixel.
+
+        Returns:
+            ``tight`` ``[M, 2 D]``: the class token of the square crop
+            :data:`CROP_MARGIN` wider than the box (at least
+            :data:`MIN_CROP` store pixels) at :data:`CROP`, and its patch
+            tokens averaged under the mask, as :func:`embed_masks` does;
+            ``shown`` uint8 ``[M, SHOW, SHOW, 3]``, the sheet's pictures
+            (:data:`SHOW_MARGIN`).
+        """
+        from torchvision.ops import roi_align
+
+        image = frames.permute(0, 3, 1, 2).float()
+
+        def square(margin: float, least: float) -> torch.Tensor:
+            cx = (boxes[:, 0] + boxes[:, 2]) / 2
+            cy = (boxes[:, 1] + boxes[:, 3]) / 2
+            side = torch.maximum(boxes[:, 2] - boxes[:, 0], boxes[:, 3] - boxes[:, 1])
+            side = (side * margin).clamp(min=least * scale)
+            return torch.stack(
+                [cx - side / 2, cy - side / 2, cx + side / 2, cy + side / 2], 1
+            )
+
+        def crops(rois: torch.Tensor, side: int) -> torch.Tensor:
+            return roi_align(
+                image, torch.cat([index[:, None].float(), rois], 1), side, aligned=True
+            )
+
+        tight_rois = square(CROP_MARGIN, MIN_CROP)
+        hidden = self.tokens(crops(tight_rois, CROP))
+        cells = CROP // 14
+        # Each patch's share of the mask: the bit map, placed in its box,
+        # sampled 4 x 4 per patch over the crop (zero outside the box)
+        steps = (torch.arange(cells * 4, device=boxes.device) + 0.5) / (cells * 4)
+        x = tight_rois[:, 0:1] + steps[None] * (tight_rois[:, 2:3] - tight_rois[:, 0:1])
+        y = tight_rois[:, 1:2] + steps[None] * (tight_rois[:, 3:4] - tight_rois[:, 1:2])
+        u = 2 * (x - boxes[:, 0:1]) / (boxes[:, 2:3] - boxes[:, 0:1]) - 1
+        v = 2 * (y - boxes[:, 1:2]) / (boxes[:, 3:4] - boxes[:, 1:2]) - 1
+        grid = torch.stack(torch.broadcast_tensors(u[:, None, :], v[:, :, None]), -1)
+        weights = F.avg_pool2d(
+            F.grid_sample(bits[:, None], grid, align_corners=False), 4
+        ).flatten(1)
+        weights = weights / weights.sum(1, keepdim=True).clamp(min=1e-6)
+        pooled = (hidden[:, 1:] * weights[:, :, None]).sum(1)
+        tight = torch.cat([hidden[:, 0], pooled], 1)
+        shown = crops(square(SHOW_MARGIN, SHOW_LEAST), SHOW)
+        shown = shown.round().clamp(0, 255).to(torch.uint8).permute(0, 2, 3, 1)
+        return tight, shown
+
+
+def show_box(box: np.ndarray, scale: float = 1.0) -> np.ndarray:
+    """The square of a round 5b picture (:data:`SHOW_MARGIN`) around a box
+    in store pixels: ``x0, y0, x1, y1`` times ``scale``."""
+    x0, y0, x1, y1 = box
+    side = max(max(x1 - x0, y1 - y0) * SHOW_MARGIN, SHOW_LEAST)
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    return (
+        np.array([cx - side / 2, cy - side / 2, cx + side / 2, cy + side / 2]) * scale
+    )
+
+
+OUTSIDE = 0.45
+"""Brightness of a round 5b picture outside its mask (busy scenes: what
+the mask holds stands out)."""
+
+
+def fine_picture(fine: dict, i: int) -> Image.Image:
+    """Round 5b's picture of mask ``i`` of ``fine`` (``fine-5b.npz``), dimmed
+    outside the mask (:data:`OUTSIDE`), its edge drawn in magenta."""
+    a, b = fine["offset"][i], fine["offset"][i + 1]
+    image = Image.open(io.BytesIO(fine["jpeg"][a:b].tobytes())).convert("RGB")
+    left, top, right, _ = show_box(fine["box"][i])
+    x0, y0, x1, y1 = fine["box"][i]
+    scale = SHOW / (right - left)
+    bits = np.unpackbits(fine["thumb"][i])[: THUMB * THUMB].reshape(THUMB, THUMB)
+    size = (max(1, round((x1 - x0) * scale)), max(1, round((y1 - y0) * scale)))
+    inside = Image.new("L", image.size, round(255 * OUTSIDE))
+    inside.paste(
+        Image.fromarray(bits * 255)
+        .resize(size, Image.BILINEAR)
+        .point(lambda v: round(255 * OUTSIDE + v * (1 - OUTSIDE))),
+        (round((x0 - left) * scale), round((y0 - top) * scale)),
+    )
+    pixels = np.asarray(image).astype(np.float32) * (
+        np.asarray(inside)[..., None] / 255
+    )
+    image = Image.fromarray(pixels.round().astype(np.uint8))
+    edge = outline(bits)
+    draw = ImageDraw.Draw(image)
+    for y, x in zip(*np.nonzero(edge)):
+        px = (x0 + (x + 0.5) / THUMB * (x1 - x0) - left) * scale
+        py = (y0 + (y + 0.5) / THUMB * (y1 - y0) - top) * scale
+        draw.point((px, py), fill=(255, 0, 255))
+    return image
+
+
+def write_fine(
+    relaxed: Path,
+    store: Path,
+    out: Path,
+    device: torch.device,
+    seeds_dir: Path | None = None,
+    seed: int = 0,
+) -> Path:
+    """Round 5b's features (``--fine``, a GPU): every mask of round 4's
+    groups (:func:`round_four_pool`, the corpus's jobs too) and up to
+    :data:`SEEDS_PER_KIND` of the player's Inkspector boxes of each kind
+    (``seed-boxes.json`` of :mod:`agentzero.state.seeds`, the box as the
+    mask), cropped from the source video at its own size (720p, a few early
+    sessions 360p; the passes crop the store's 448 x 252 frames) and
+    embedded by :class:`Fine`. ``<out>/fine-5b.npz``: the pool's keys,
+    ``group`` (-1 for a box) and ``kind`` (a box's class), ``names`` (the
+    entries), ``tight`` (float16), ``scale`` (source pixels
+    per store pixel) and the pictures as JPEG (``jpeg``, each from
+    ``offset[i]`` to ``offset[i + 1]``)."""
+    pool, names = round_four_pool(relaxed, store, out)
+    pool["kind"] = np.full(len(pool["frame"]), "", dtype=object)
+    if seeds_dir is not None and (seeds_dir / "seed-boxes.json").is_file():
+        rows = json.loads((seeds_dir / "seed-boxes.json").read_text())
+        rng = np.random.default_rng(seed)
+        picked = []
+        for kind in sorted({r["class"] for r in rows}):
+            mine = [i for i, r in enumerate(rows) if r["class"] == kind]
+            rng.shuffle(mine)
+            mine.sort(key=lambda i: rows[i]["by"] != "user")
+            picked += mine[:SEEDS_PER_KIND]
+        index = {n: i for i, n in enumerate(names)}
+        for i in picked:
+            if rows[i]["entry"] not in index:
+                index[rows[i]["entry"]] = len(names)
+                names.append(rows[i]["entry"])
+        full = np.packbits(np.ones((len(picked), THUMB * THUMB), bool), axis=1)
+        seeds = {
+            "entry": np.array([index[rows[i]["entry"]] for i in picked]),
+            "frame": np.array([rows[i]["frame"] for i in picked]),
+            "box": np.array([rows[i]["box"] for i in picked], np.float32),
+            "thumb": full,
+            "area": np.array(
+                [
+                    (rows[i]["box"][2] - rows[i]["box"][0])
+                    * (rows[i]["box"][3] - rows[i]["box"][1])
+                    / (FRAME[0] * FRAME[1])
+                    for i in picked
+                ]
+            ),
+            "group": np.full(len(picked), -1),
+            "kind": np.array([rows[i]["class"] for i in picked], dtype=object),
+        }
+        pool = {k: np.concatenate([pool[k], seeds[k]]) for k in seeds}
+    count = len(pool["frame"])
+    print(f"{count} masks and boxes on {len(names)} entries", flush=True)
+    model = Fine(device)
+    tight = np.zeros((count, 2 * 768), np.float16)
+    scale = np.zeros(count, np.float32)
+    pictures: list[bytes] = [b""] * count
+    started = time.time()
+    for e in np.unique(pool["entry"]):
+        rows_e = np.flatnonzero(pool["entry"] == e)
+        frames = sorted(set(pool["frame"][rows_e].tolist()))
+        decoded = source_frames(store, names[e], frames)
+        s = decoded.shape[2] / FRAME[1]
+        at = {k: i for i, k in enumerate(frames)}
+        for start in range(0, len(frames), 16):
+            part = frames[start : start + 16]
+            inside = rows_e[np.isin(pool["frame"][rows_e], part)]
+            if not len(inside):
+                continue
+            batch = torch.from_numpy(decoded[[at[k] for k in part]]).to(device)
+            local = {k: i for i, k in enumerate(part)}
+            index = torch.tensor(
+                [local[int(k)] for k in pool["frame"][inside]], device=device
+            )
+            boxes = torch.from_numpy(pool["box"][inside].astype(np.float32) * s)
+            bits = np.unpackbits(pool["thumb"][inside], axis=1)[:, : THUMB * THUMB]
+            bits = torch.from_numpy(bits.reshape(-1, THUMB, THUMB).astype(np.float32))
+            for m in range(0, len(inside), EMBED_BATCH):
+                sl = slice(m, m + EMBED_BATCH)
+                t, shown = model.embed(
+                    batch, boxes[sl].to(device), bits[sl].to(device), index[sl], s
+                )
+                rows_m = inside[sl]
+                tight[rows_m] = t.cpu().numpy()
+                scale[rows_m] = s
+                for i, picture in zip(rows_m, shown.cpu().numpy()):
+                    buf = io.BytesIO()
+                    Image.fromarray(picture).save(buf, "JPEG", quality=88)
+                    pictures[i] = buf.getvalue()
+        done = int((scale > 0).sum())
+        print(
+            f"{names[e]}: {done}/{count} embedded, {time.time() - started:.0f} s",
+            flush=True,
+        )
+    offset = np.cumsum([0] + [len(p) for p in pictures]).astype(np.int64)
+    target = out / FINE
+    save_npz(
+        target,
+        {
+            **{k: v for k, v in pool.items() if k not in ("kind", "pca", "cluster")},
+            "kind": pool["kind"].astype(str),
+            "names": np.array(names),
+            "tight": tight,
+            "scale": scale,
+            "jpeg": np.frombuffer(b"".join(pictures), np.uint8),
+            "offset": offset,
+        },
+    )
+    print(
+        f"done; {count} in {(time.time() - started) / 60:.1f} min: {target}", flush=True
+    )
+    return target
+
+
+PER_SUBGROUP = 30
+"""Round 5b splits a round 4 group into one sub-group per this many masks
+(``ks`` may set a group's k); a sub-group of fewer than :data:`LEAST_SHOWN`
+joins its nearest."""
+
+LEAST_SHOWN = 12
+
+CARRY_FINE = 0.90
+"""Round 5b's :data:`CARRY` in its own features: the sub-groups of one kind
+the player named (Scrappers, Big Shot cannons, Flyfish, Stingers, his own
+character) lie at 0.90 to 0.98 from his examples of it; mixed ones reached
+0.89."""
+
+SEED_LEAST = 5
+"""Boxes of a kind that make it a reference of round 5b."""
+
+
+def fine_features(fine: dict) -> np.ndarray:
+    """Round 5b's clustering features: the patch tokens averaged under each
+    mask (the second half of ``tight``), unit length (the class token sorts
+    the crops by the ink around them)."""
+    pooled = fine["tight"][:, 768:].astype(np.float32)
+    return pooled / (np.linalg.norm(pooled, axis=1, keepdims=True) + 1e-6)
+
+
+def creature_name(name: str) -> str:
+    """A name as :data:`SALMONIDS` spells it, when one is alike (the
+    player's "flyflish", a box's ``slammin_lid``), else the name."""
+    import difflib
+
+    def key(n: str) -> str:
+        return "".join(ch for ch in n.lower() if ch.isalpha())
+
+    known = {key(n): n for n in SALMONIDS}
+    found = difflib.get_close_matches(key(name), list(known), n=1, cutoff=0.85)
+    return known[found[0]] if found else name.strip()
+
+
+def fine_references(
+    fine: dict, y: np.ndarray, out: Path
+) -> tuple[np.ndarray, list[str]]:
+    """The names the player gave, in round 5b's features: each round 4 group
+    he named after one kind (no "+", not mixed), as the mean of the examples
+    its sheet showed him, and each kind of his Inkspector boxes with
+    :data:`SEED_LEAST` boxes or more; names spelled by
+    :func:`creature_name`."""
+    four = np.load(out / "clusters-4.npz")
+    named = json.loads((out / "object-names-4.json").read_text())["clusters"]
+    vecs, names = [], []
+    rows = len(four["rows"])  # the pool's first rows are round 4's, in order
+    for c, entry in named.items():
+        name = (entry.get("name") or "").strip()
+        if not name or "+" in name or entry.get("mixed"):
+            continue
+        shown = pick_examples(
+            np.flatnonzero(four["label"] == int(c)),
+            four["similarity"],
+            fine["entry"][:rows],
+            24,
+        )
+        vecs.append(y[shown].mean(0))
+        names.append(creature_name(name))
+    for kind in sorted(set(fine["kind"].tolist()) - {""}):
+        boxes = np.flatnonzero(fine["kind"] == kind)
+        if len(boxes) >= SEED_LEAST:
+            vecs.append(y[boxes].mean(0))
+            names.append(creature_name(kind))
+    vecs = np.stack(vecs)
+    return vecs / np.linalg.norm(vecs, axis=1, keepdims=True), names
+
+
+def split_group(
+    y: np.ndarray, k: int, seed: int, least: int = LEAST_SHOWN
+) -> tuple[np.ndarray, np.ndarray]:
+    """Spherical k-means of one group's rows ``y`` into ``k``, then each
+    sub-group of fewer than ``least`` rows given to its rows' nearest other
+    centres, smallest first: the centres and each row's sub-group."""
+    centres, label, _ = kmeans(y, k, seed)
+    while len(centres) > 1:
+        sizes = np.bincount(label, minlength=len(centres))
+        small = int(np.argmin(sizes))
+        if sizes[small] >= least:
+            break
+        keep = np.arange(len(centres)) != small
+        centres = centres[keep]
+        label = (y @ centres.T).argmax(1)
+        for c in range(len(centres)):
+            mean = y[label == c].sum(0)
+            centres[c] = mean / (np.linalg.norm(mean) + 1e-6)
+        label = (y @ centres.T).argmax(1)
+    return centres, label
+
+
+def round_five_b(
+    out: Path,
+    store: Path,
+    ks: dict[int, int] | None = None,
+    seed: int = 0,
+) -> Path:
+    """Round 5b: each of round 4's groups with the corpus's jobs' masks
+    (:func:`write_fine`) split again in round 5b's features
+    (:func:`fine_features`), one sub-group per :data:`PER_SUBGROUP` masks
+    unless ``ks`` gives the group's k; a sub-group whose centre lies within
+    :data:`CARRY_FINE` of a name the player gave (:func:`fine_references`),
+    no other name within :data:`UNSURE`, keeps that name and is not shown;
+    the rest go on a sheet with the full-size pictures, each name field
+    starting with its round 4 group's name and the four nearest names as
+    suggestions (``sheet-5b.html``, ``object-names-5b.json``).
+    ``clusters-5b.npz``: the pool's rows (``rows``, into ``fine-5b.npz``),
+    their sub-group (``label``) and similarity, the centres, each
+    sub-group's round 4 group (``parent``) and the name it carried (``carried``,
+    "" when shown)."""
+    fine = dict(np.load(out / FINE))
+    y = fine_features(fine)
+    named = json.loads((out / "object-names-4.json").read_text())["clusters"]
+    ref, ref_names = fine_references(fine, y, out)
+    rows_all, labels, centres_all, parents, hints, split_into = [], [], [], [], {}, {}
+    for g in sorted(set(fine["group"].tolist()) - {-1}):
+        rows = np.flatnonzero(fine["group"] == g)
+        k = (ks or {}).get(g) or max(1, round(len(rows) / PER_SUBGROUP))
+        centres, label = split_group(y[rows], k, seed)
+        base = len(centres_all)
+        rows_all.append(rows)
+        labels.append(label + base)
+        centres_all.extend(centres)
+        parents.extend([g] * len(centres))
+        for c in range(base, base + len(centres)):
+            hints[c] = (named.get(str(g), {}).get("name") or "").strip()
+        split_into[g] = len(centres)
+    rows = np.concatenate(rows_all)
+    label = np.concatenate(labels)
+    centres = np.stack(centres_all).astype(np.float32)
+    similarity = (y[rows] * centres[label]).sum(1)
+    sim = centres @ ref.T
+    carried, shown, suggestions = {}, [], {}
+    for c in range(len(centres)):
+        order = np.argsort(-sim[c])
+        best = order[0]
+        rivals = [j for j in order[1:] if ref_names[j] != ref_names[best]]
+        unsure = rivals and sim[c, rivals[0]] >= sim[c, best] - UNSURE
+        if sim[c, best] >= CARRY_FINE and not unsure:
+            carried[c] = ref_names[best]
+            continue
+        shown.append(c)
+        seen, chips = set(), []
+        for j in order:
+            if ref_names[j] not in seen:
+                seen.add(ref_names[j])
+                chips.append((ref_names[j], float(sim[c, j])))
+            if len(chips) >= 4:
+                break
+        suggestions[c] = chips
+    np.savez(
+        out / "clusters-5b.npz",
+        rows=rows,
+        label=label,
+        similarity=similarity,
+        centres=centres,
+        parent=np.array(parents),
+        carried=np.array([carried.get(c, "") for c in range(len(centres))]),
+    )
+    masks = {key: fine[key][rows] for key in ("entry", "frame", "box", "thumb", "area")}
+    kept: dict[str, int] = {}
+    for name in carried.values():
+        kept[name] = kept.get(name, 0) + 1
+    parts = ", ".join(f"#{g} into {k}" for g, k in split_into.items())
+    note = (
+        f"Round 5b: round 4's {len(rows)} things, yours and Azu's (each of his masks in the round 4 "
+        "group nearest it), cropped again from the 720p video and grouped by DINOv2-B on the "
+        f"thing itself ({parts}). {len(carried)} groups were like a name you gave and keep it ("
+        + ", ".join(f"{n} {k}" for n, k in sorted(kept.items(), key=lambda x: -x[1]))
+        + f"); the {len(shown)} below are new (each picture dims what lies outside the "
+        "thing). Each name starts as its round 4 group's name: "
+        'keep one kind, a click on a suggestion fills the name, tick "mixed" when a group holds '
+        'several kinds, "junk" drops one. Hover a picture for its source.'
+    )
+    print(f"split {parts}; {len(carried)} carried, {len(shown)} shown", flush=True)
+    return write_sheet(
+        out / "sheet-5b.html",
+        store,
+        masks,
+        [str(n) for n in fine["names"]],
+        label,
+        similarity,
+        centres,
+        f"{out.name}-5b",
+        "object-names-5b.json",
+        note,
+        hints=hints,
+        options=tuple(dict.fromkeys(SALMONIDS + tuple(ref_names))),
+        examples=14,
+        contexts=2,
+        suggestions=suggestions,
+        shown=shown,
+        hint_from="round 4",
+        picture=lambda i: fine_picture(fine, int(rows[i])),
+        picture_px=SHOW,
+    )
+
+
 def main() -> None:
     """Command line entry point."""
     parser = argparse.ArgumentParser(description="Object discovery for naming.")
@@ -1488,6 +2032,19 @@ def main() -> None:
         default=SESSION_EVERY,
         help="store frames between a session's pass frames",
     )
+    parser.add_argument(
+        "--fine",
+        action="store_true",
+        help="round 5b's features of round 4's groups (write_fine)",
+    )
+    parser.add_argument(
+        "--round-5b",
+        dest="round_5b",
+        action="store_true",
+        help="round 5b's sheet from --fine's features (round_five_b)",
+    )
+    parser.add_argument("--relaxed-masks", type=Path, default=RELAXED_MASKS)
+    parser.add_argument("--seeds", type=Path, default=SEEDS)
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--cpu", action="store_true")
     args = parser.parse_args()
@@ -1514,6 +2071,10 @@ def main() -> None:
             RELAXED_GRID if args.relaxed else PASS_GRID,
             RELAXED if args.relaxed else None,
         )
+    if args.fine:
+        write_fine(args.relaxed_masks, args.store, args.out, device, args.seeds)
+    if args.round_5b:
+        round_five_b(args.out, args.store)
 
 
 if __name__ == "__main__":
