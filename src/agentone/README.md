@@ -108,8 +108,51 @@ the snapshot's paths back at the checkout it runs in):
 | `ag1-lead0`, `ag1-lead2`, `ag1-lead8`, `ag1-eval-lead` | The lead sweep: ev-noact's recipe at leads 0, 2 and 8 (4 is ev-noact), with start AUC against lead. A step at short leads that the drift from 4 to 8 does not explain means the pictures show the answer. |
 | `ag1-noact-all`, `ag1-eval-all` | ev-noact on all 627 jobs (tokens only), against ev1-all: does 4 times the data lift it as it lifted ev1-all? |
 
-Results land in `runs/scores/agentone/{noact,lead,all}/compare.txt`, and
-each eval entry's last line is the queue's result.
+Results land in `runs/scores/agentone/{noact,lead,adv,all}/compare.txt`,
+and each eval entry's last line is the queue's result.
+
+**First readings (1 October, 23:30).** ev-noact against ev1 on Azu's test
+video, 90% intervals from 30 s blocks. Both seeds agree, and each seed
+pair differs by 0.012 at most.
+
+- **Teacher-forced AUC.** Start AUC drops: ZR's by −0.036 [−0.046, −0.026]
+  and the movement's by −0.064 [−0.074, −0.054]. Stop AUC: ZR's barely
+  moves (−0.006), the movement's drops by −0.110 [−0.120, −0.099].
+  - So the own state carried most of ev1's movement ranking: how long a
+    push has lasted tells its end.
+  - ev-noact is still at or above the frame recipe on the same jobs
+    (f12-sub-azu): ZR start 0.687 against 0.687, movement start 0.704
+    against 0.652.
+  - On your sessions the movement's start drops by −0.114.
+- **Free draws, scales fitted on validation.** They keep Azu's rhythm (ZR
+  15.9 starts a minute, his 15.8). Start F1 within 4 frames ties ev1 for
+  ZR (−0.004) and is higher for the movement (+0.021 [+0.013, +0.029]).
+- **Shots by the crosshair.** The Salmonid-near shot ratio is 1.48 for
+  ev-noact and 1.55 for ev1. But ev1 at seed 1 gives 1.29, and ev-noact
+  at seed 1 gives 1.27. The ratio moves by about 0.25 between seeds, as
+  much as the difference the README credited to the objects.
+- **The standstill.** Replayed, ev-noact moves 55% of the time (ev1 56%)
+  and starts sooner (1.8 s against 4.1 s).
+
+**The lead sweep at training's validation** (Azu's held-out videos;
+`metrics.jsonl`; the test video's table comes with `ag1-eval-lead`):
+
+| Lead | ZR start AUC | Move start AUC | Same on your sessions (true input) |
+|---|---|---|---|
+| 0 | 0.871 | 0.809 | 0.793 / 0.655 |
+| 2 | 0.813 | 0.718 | 0.712 / 0.650 |
+| 4 | 0.741 (seed 1: 0.741) | 0.691 (0.684) | 0.673 / 0.647 |
+| 8 | 0.665 | 0.643 | 0.615 / 0.654 |
+
+- **ZR:** the start AUC falls 0.03 to 0.04 a frame up to lead 4, then
+  0.02 a frame up to 8.
+- **The movement:** the start AUC falls 0.045 a frame from 0 to 2 on
+  Azu's labels, then about 0.013. On your true input it is flat.
+- **The pictures show the answer** when the target is among the frames
+  seen (lead 0) or next to them. For Azu's movement, part of that is the
+  IDM labelling his stick from the same frames' motion.
+- **At the live lead (4)** the frames end 4 before the target: what
+  remains is anticipation, not the answer.
 
 `event_eval` now reads every event policy at its own lead, so a lead sweep's
 scores compare. It also keeps the slots' conditions with each policy's
