@@ -317,6 +317,11 @@ class EventConfig(PolicyConfig):
     1, groups + 1]``), which live play reads the encoder's class map with."""
     encoder: str = ""
     """The state encoder checkpoint the features came from."""
+    signals: int = 0
+    """The state encoder's heads read beside its state
+    (:data:`~agentzero.policy.objects.SIGNALS`; 0: none)."""
+    signal_names: list = field(default_factory=list)
+    """Their names, in the order read."""
 
 
 def zero_linear(inputs: int, outputs: int) -> nn.Linear:
@@ -358,6 +363,7 @@ class EventPolicy(Policy):
             self.slot_out = zero_linear(2 * SLOT_WIDTH, d)
             self.share_proj = zero_linear(c.groups, d)
         self.action_proj = zero_linear(len(ACTION_FEATURES), d) if c.actions else None
+        self.signal_proj = zero_linear(c.signals, d) if c.signals else None
         self.hazard_head = nn.Linear(width, len(HAZARDS))
         self.direction_head = nn.Linear(width, PUSH_CLASSES)
         self.hazard_scales: dict[str, float] | None = None
@@ -381,11 +387,13 @@ class EventPolicy(Policy):
 
     def fuse(self, tokens: torch.Tensor, inputs: dict) -> torch.Tensor:
         """``[B, T, d_model]`` tokens with the inputs added (``state``,
-        ``slot_group``, ``slot_box``, ``shares`` and ``actions``, each
-        ``[B, T, ...]``, as the config reads them)."""
+        ``signals``, ``slot_group``, ``slot_box``, ``shares`` and
+        ``actions``, each ``[B, T, ...]``, as the config reads them)."""
         x = tokens.float()
         if self.state_proj is not None:
             x = x + self.state_proj(inputs["state"].float())
+        if self.signal_proj is not None:
+            x = x + self.signal_proj(inputs["signals"].float())
         if self.slot_out is not None:
             x = x + self.objects(
                 inputs["slot_group"].long(), inputs["slot_box"].float()
@@ -792,9 +800,10 @@ class EventLive:
         self.inputs: dict[str, torch.Tensor] = {}
         self.encoder = None
         c = model.config
-        if c.state or c.slots:
+        if c.state or c.slots or c.signals:
             table = GroupTable(c.group_names, np.array(c.group_table, np.float32))
-            self.encoder = Encoder(Path(c.encoder), table, self.device)
+            names = tuple(c.signal_names) if c.signals else ()
+            self.encoder = Encoder(Path(c.encoder), table, self.device, names)
 
     @torch.no_grad()
     def step(

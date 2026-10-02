@@ -81,6 +81,11 @@ the crosshair (``hypot(x, y)``) and mean confidence."""
 MIN_CONFIDENCE = 0.4
 """Least probability of a patch's group for the patch to count as it."""
 
+SIGNALS = ("hit_2s",)
+"""The state encoder's heads the policy reads beside its state, as
+probabilities, of those the checkpoint has: ``hit_2s``, the damage-taken
+indicator coming on screen within 2 s (from v6)."""
+
 THING_WORDS = (
     "salmonid", "smallfry", "chum", "cohock", "steelhead", "flyfish", "scrapper",
     "steel eel", "stinger", "maws", "drizzler", "fish stick", "flipper",
@@ -92,8 +97,9 @@ THING_WORDS = (
 """Words that make a group a thing (slots): every Salmonid of Salmon Run
 and their threats, the eggs, the basket, the players, geysers and pipes;
 groups named otherwise (the inks, terrain, walls, water, the HUD, effects)
-are stuff, which only the shares carry, as is any group named after ink
-("Salmonid ink"). A group named later (a relaxed pass's Maws, Big Shot's
+are stuff, which only the shares carry, as is any group named after ink or
+terrain ("Salmonid ink", "some special terrain where geyser and mudmouth
+can spawn"). A group named later (a relaxed pass's Maws, Big Shot's
 cannon) is a thing as soon as its name holds one."""
 
 THREAT_WORDS = (
@@ -114,7 +120,8 @@ def group_kind(name: str) -> str:
     ``egg``, ``basket``, ``teammate``, ``self`` (the player's own
     character), ``thing`` (another thing) or ``stuff``."""
     low = name.lower()
-    if "ink" in low.replace("+", " ").split() or not any(w in low for w in THING_WORDS):
+    words = low.replace("+", " ").split()
+    if "ink" in words or "terrain" in words or not any(w in low for w in THING_WORDS):
         return "stuff"
     if any(w in low for w in THREAT_WORDS):
         return "threat"
@@ -261,6 +268,7 @@ class Encoder:
         checkpoint: Path,
         groups: list[dict] | GroupTable,
         device: torch.device,
+        signals: tuple[str, ...] | None = None,
     ):
         """
         Args:
@@ -269,6 +277,8 @@ class Encoder:
                 reads them for the encoder's classes) or the table itself
                 (as a feature cache or an event policy keeps it).
             device: where it runs.
+            signals: the heads read beside the state (None: those of
+                :data:`SIGNALS` the checkpoint has).
         """
         self.model, saved = load_checkpoint(checkpoint, device)
         self.model.eval()
@@ -287,6 +297,18 @@ class Encoder:
         self.context = config.context
         self.step = saved.get("step")
         self.recent: list[torch.Tensor] = []
+        wanted = SIGNALS if signals is None else tuple(signals)
+        self.signals = [n for n in wanted if n in self.model.heads]
+        if signals is not None and len(self.signals) < len(wanted):
+            raise ValueError(f"{checkpoint} has no {set(wanted) - set(self.signals)}")
+
+    @torch.no_grad()
+    def signal_values(self, state: torch.Tensor) -> torch.Tensor:
+        """float ``[..., len(signals)]``: the :attr:`signals` heads'
+        probabilities from states ``[..., WIDTH]``."""
+        with torch.autocast(self.device.type, torch.bfloat16):
+            logits = [self.model.heads[n](state).float() for n in self.signals]
+        return torch.sigmoid(torch.cat(logits, -1))
 
     @torch.no_grad()
     def tokens(
@@ -331,8 +353,9 @@ class Encoder:
         """One frame of a live stream (uint8 ``[3, 252, 448]``), read with
         the frames before it (at most the context) as :meth:`states` reads
         a stored entry's: ``state`` ``[1, WIDTH]``, ``slot_group`` ``[1,
-        slots]``, ``slot_box`` ``[1, slots, 5]`` and ``shares`` ``[1,
-        groups]``, on the device."""
+        slots]``, ``slot_box`` ``[1, slots, 5]``, ``shares`` ``[1, groups]``
+        and with :attr:`signals` ``signals`` ``[1, len(signals)]``, on the
+        device."""
         tokens, group_map, conf = self.tokens(frame[None])
         self.recent = [*self.recent[1 - self.context :], tokens[0]]
         window = torch.stack(self.recent)[None]
@@ -345,28 +368,36 @@ class Encoder:
         def put(a, dtype=torch.float32):
             return torch.from_numpy(np.asarray(a)).to(self.device, dtype)[None]
 
-        return {
+        out = {
             "state": state.float(),
             "slot_group": put(group, torch.long),
             "slot_box": put(box),
             "shares": put(shares),
         }
+        if self.signals:
+            out["signals"] = self.signal_values(state)
+        return out
 
     def entry(self, chunks) -> dict[str, np.ndarray]:
         """An entry's features from its frames, given as consecutive uint8
         chunks ``[n, 3, 252, 448]``: ``state``, ``group_map`` and
-        ``group_conf``."""
+        ``group_conf``, and with :attr:`signals` ``signals``."""
         tokens, maps, confs = [], [], []
         for chunk in chunks:
             t, m, c = self.tokens(chunk)
             tokens.append(t)
             maps.append(m)
             confs.append(c)
-        return {
-            "state": self.states(torch.cat(tokens)),
+        state = self.states(torch.cat(tokens))
+        out = {
+            "state": state,
             "group_map": np.concatenate(maps),
             "group_conf": np.concatenate(confs),
         }
+        if self.signals:
+            values = self.signal_values(torch.from_numpy(state).to(self.device))
+            out["signals"] = values.half().cpu().numpy()
+        return out
 
 
 CHUNK = 64
@@ -454,7 +485,9 @@ def load_features(root: Path, name: str, frames: int) -> dict[str, np.ndarray] |
     data = np.load(path)
     need = (frames + EVERY - 1) // EVERY
     out = {}
-    for key in ("state", "slot_group", "slot_box", "shares"):
+    for key in ("state", "slot_group", "slot_box", "shares", "signals"):
+        if key not in data.files:  # signals: from v6 on
+            continue
         a = data[key]
         if len(a) < need:
             a = np.concatenate([a, np.repeat(a[-1:], need - len(a), 0)])
@@ -475,6 +508,12 @@ def main() -> None:
         help="the named groups (the class targets' groups.json)",
     )
     parser.add_argument("--entries", nargs="*", help="store entries (default all)")
+    parser.add_argument(
+        "--entry-list",
+        type=Path,
+        help="a file of more store entries (built ones, whether index.json lists "
+        "them or not), beside the index's",
+    )
     parser.add_argument(
         "--jobs", type=Path, help="a file of corpus jobs (<video>/job-NN) to decode"
     )
@@ -517,6 +556,7 @@ def main() -> None:
                 "table": table.matrix.tolist(),
                 "groups_json": str(args.groups.resolve()),
                 "groups_sha1": hashlib.sha1(source).hexdigest(),
+                "signals": encoder.signals,
             },
             ensure_ascii=False,
         )
@@ -530,6 +570,12 @@ def main() -> None:
             work.append(
                 (row["name"], lambda r=row: store_chunks(args.store / r["name"]))
             )
+    if args.entry_list:
+        listed = {row["name"] for row in rows}
+        for name in args.entry_list.read_text().split():
+            if name not in listed and (args.store / name / "meta.json").is_file():
+                listed.add(name)
+                work.append((name, lambda n=name: store_chunks(args.store / n)))
     if args.jobs:
         wanted = {
             line.strip() for line in args.jobs.read_text().splitlines() if line.strip()

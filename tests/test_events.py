@@ -49,6 +49,8 @@ TINY = EventConfig(
     state=6,
     groups=3,
     slots=4,
+    signals=1,
+    signal_names=["hit_2s"],
 )
 """An event policy small enough for the CPU."""
 
@@ -144,6 +146,12 @@ def test_slots_from_a_class_map():
     names = ["Chum", "terrain", "golden egg"]
     table = group_table(3, [{"name": n, "clusters": [i]} for i, n in enumerate(names)])
     assert [group_kind(n) for n in names] == ["lesser", "stuff", "egg"]
+    spawn = "some special terrain where geyser and mudmouth can spawn"
+    assert [group_kind(n) for n in (spawn, "Mudmouth", "geyser")] == [
+        "stuff",
+        "threat",
+        "thing",
+    ]
     group_map = np.zeros((ROWS, COLS), np.uint8)
     conf = np.full((ROWS, COLS), 255, np.uint8)
     group_map[8:10, 15:17] = 1  # a Chum at the crosshair
@@ -180,6 +188,7 @@ def tiny_inputs(b: int, t: int, seed: int = 0) -> tuple[torch.Tensor, dict]:
         "slot_group": groups,
         "slot_box": torch.rand(b, t, TINY.slots, len(SLOT_FEATURES), generator=g),
         "shares": torch.rand(b, t, TINY.groups, generator=g),
+        "signals": torch.rand(b, t, TINY.signals, generator=g),
         "actions": torch.rand(b, t, len(ACTION_FEATURES), generator=g),
     }
     return tokens, inputs
@@ -282,7 +291,7 @@ def test_play_runs_an_event_policy_on_frames():
     from agentzero.policy.future import stream_for
 
     torch.manual_seed(0)
-    config = replace(TINY, state=0, groups=0, slots=0)  # no encoder needed
+    config = replace(TINY, state=0, groups=0, slots=0, signals=0)  # no encoder
     model = build_event_policy(config).eval()
     with torch.no_grad():  # always start: ZR and a push to the right
         model.hazard_head.weight.zero_()
@@ -330,10 +339,21 @@ def test_encoder_reads_a_live_stream_as_a_stored_entry(tmp_path):
         18,
         32,
     )
-    live = [encoder.live(f)["state"][0].numpy() for f in frames]
+    live = [encoder.live(f) for f in frames]
     np.testing.assert_allclose(
-        np.stack(live), stored["state"].astype(np.float32), atol=0.05, rtol=0.05
+        np.stack([x["state"][0].numpy() for x in live]),
+        stored["state"].astype(np.float32),
+        atol=0.05,
+        rtol=0.05,
     )
+    # The damage indicator's head, read beside the state
+    assert encoder.signals == ["hit_2s"] and stored["signals"].shape == (7, 1)
+    np.testing.assert_allclose(
+        np.stack([x["signals"][0].numpy() for x in live]),
+        stored["signals"].astype(np.float32),
+        atol=0.02,
+    )
+    assert Encoder(tmp_path / "enc.pt", groups, torch.device("cpu"), ()).signals == []
 
 
 def test_button_odds_fit_the_truths_rates():

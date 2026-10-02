@@ -192,7 +192,12 @@ def load_sets(args, names: list[str], device) -> dict[str, EventData]:
                 args.features,
             )
         else:
-            videos = set(args.test_videos) if name == "azu_test" else encoder_held_out()
+            if name == "azu_test":
+                videos = set(args.test_videos)
+            elif args.val_videos:
+                videos = set(args.val_videos.read_text().split())
+            else:
+                videos = encoder_held_out()
             tracks = [
                 corpus_track(args.cache, j, args.features, coef, pos_weight)
                 for j in jobs
@@ -282,6 +287,8 @@ def run_event_policy(
         inputs = {}
         if model.state_proj is not None:
             inputs["state"] = data.state[state_at[:, i]]
+        if model.signal_proj is not None:  # the state's heads, moved with it
+            inputs["signals"] = data.signals[state_at[:, i]]
         if model.slot_out is not None:
             index = objects_at[:, i]
             groups, boxes = data.slot_group[index], data.slot_box[index]
@@ -688,7 +695,11 @@ def replay_data(name: str, arrays: dict, device) -> EventData:
         turn_coef=np.full(3, np.nan, np.float32),
         ranges=[(int(np.argmax(arrays["valid"])), frames)],
         events=event_arrays(buttons, sticks),
-        features={k: arrays[k] for k in ("state", "slot_group", "slot_box", "shares")},
+        features={
+            k: arrays[k]
+            for k in ("state", "slot_group", "slot_box", "shares", "signals")
+            if k in arrays
+        },
         raw_zr=np.zeros(frames, bool),
     )
     return EventData([track], device)
@@ -1053,6 +1064,12 @@ def main() -> None:
     parser.add_argument("--corpus-dir", type=Path, default=CORPUS)
     parser.add_argument("--splits", type=Path, default=Path("splits.json"))
     parser.add_argument("--test-videos", nargs="*", default=["KD6OO2oZyxA"])
+    parser.add_argument(
+        "--val-videos",
+        type=Path,
+        help="a file of azu_val's videos (default: the encoder's held-out ones "
+        "in the store's index)",
+    )
     parser.add_argument(
         "--videos", type=Path, nargs="*", default=[], help="sessions to replay"
     )

@@ -229,6 +229,9 @@ class EventData:
             self.slot_group = cat(lambda t: t.features["slot_group"], torch.int8)
             self.slot_box = cat(lambda t: t.features["slot_box"], torch.float16)
             self.shares = cat(lambda t: t.features["shares"], torch.float16)
+        self.signals = None
+        if self.features and "signals" in tracks[0].features:
+            self.signals = cat(lambda t: t.features["signals"], torch.float16)
 
     def windows(self, length: int, lead: int, stride: int) -> np.ndarray:
         """int64 ``[n, 2]``: (track, first frame) of every window whose
@@ -285,6 +288,8 @@ class EventData:
                 "slot_box": self.slot_box[store],
                 "shares": self.shares[store],
             }
+            if self.signals is not None:
+                batch["signals"] = self.signals[store]
         if self.device != self.storage:
             batch = {k: v.to(self.device, non_blocking=True) for k, v in batch.items()}
         return batch
@@ -306,7 +311,7 @@ class EventData:
         return out
 
 
-INPUT_KEYS = ("state", "slot_group", "slot_box", "shares", "actions")
+INPUT_KEYS = ("state", "signals", "slot_group", "slot_box", "shares", "actions")
 
 
 def model_inputs(batch: dict) -> dict:
@@ -527,6 +532,9 @@ def main() -> None:
     sizes += ("motion", "pool", "flow", "turn")
     table = json.loads((args.features / "groups.json").read_text())
     groups = [g["name"] for g in table["groups"]]
+    # The encoder's heads beside its state, read with it
+    no_signals = args.no_state or train.signals is None
+    signals = 0 if no_signals else int(train.signals.shape[1])
     config = EventConfig(
         context=args.context,
         dropout=args.dropout,
@@ -540,6 +548,8 @@ def main() -> None:
         group_names=groups,
         group_table=table["table"],
         encoder=table["checkpoint"],
+        signals=signals,
+        signal_names=table.get("signals", []) if signals else [],
         **{k: v for k, v in idm["config"].items() if k in sizes},
     )
     model = build_event_policy(config, idm)
@@ -558,6 +568,7 @@ def main() -> None:
         + ", ".join(f"{h} {rates[h]:.4f}" for h in HAZARDS)
         + f"; {trainable / 1e6:.1f}M trainable; inputs: tokens"
         + ("" if args.no_state else " + state")
+        + (f" + {signals} of its heads" if signals else "")
         + (
             ""
             if args.no_objects
