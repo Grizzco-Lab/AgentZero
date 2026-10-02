@@ -425,6 +425,24 @@ def test_keep_masks_drops_edges_hud_and_duplicates():
     assert discover.boxes_of(masks).tolist() == [[200.0, 100.0, 240.0, 130.0]]
 
 
+def test_class_names_across_rounds():
+    from agentzero.state import classes
+
+    assert classes.kept_name({"name": "Cohock + chum"}) == ""
+    assert classes.kept_name({"name": "Steelhead", "mixed": True}) == ""
+    assert classes.kept_name(" junk ") == ""
+    groups: list[dict] = []
+    scrapper = classes.group_index(groups, "scrapper")
+    assert classes.group_index(groups, "Scrapper") == scrapper
+    assert groups[scrapper]["name"] == "Scrapper"
+    assert groups[classes.group_index(groups, "flyflish")]["name"] == "Flyfish"
+    far = classes.group_index(groups, "objects in the background")
+    assert classes.group_index(groups, "object in the background") == far
+    assert classes.group_index(groups, "paintable wall") != classes.group_index(
+        groups, "unpaintable wall"
+    )
+
+
 def test_round_five_b_pieces(tmp_path):
     from agentzero.state import discover
 

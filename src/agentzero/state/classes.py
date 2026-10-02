@@ -29,12 +29,22 @@ Usage::
 """
 
 import argparse
+import difflib
 import json
 from pathlib import Path
 
 import numpy as np
 
-from agentzero.state.discover import MASKS, OUT, THUMB, hud_cells
+from agentzero.state.discover import (
+    FINE,
+    MASKS,
+    OUT,
+    SALMONIDS,
+    THUMB,
+    creature_name,
+    hud_cells,
+    round_four_pool,
+)
 from agentzero.state.signals import FRAME, PATCH
 
 MIN_COVER = 0.3
@@ -160,29 +170,66 @@ def frames_classes(data, group: np.ndarray, groups: int) -> dict[str, np.ndarray
     }
 
 
+SAME_NAME = 0.95
+"""How alike two names' letters must be (difflib's ratio) for one group:
+"object in the background" joins "objects in the background", "paintable
+wall" stays apart from "unpaintable wall" (0.93)."""
+
+
+def kept_name(given: dict | str | None) -> str:
+    """A name the player gave (an ``object-names`` entry or a carried name)
+    as a group's, or "" when its masks are left out: no name, "junk",
+    marked mixed, or naming several kinds ("Cohock + chum")."""
+    if isinstance(given, dict):
+        if given.get("mixed"):
+            return ""
+        given = given.get("name")
+    name = (given or "").strip()
+    return "" if not name or name.lower() == "junk" or "+" in name else name
+
+
+def group_index(groups: list[dict], name: str) -> int:
+    """The group a kept name belongs to, added when new: a Salmonid's name
+    spelled as :data:`~agentzero.state.discover.SALMONIDS` spells it
+    ("scrapper", "flyflish"), else a group's whose letters are alike within
+    :data:`SAME_NAME`."""
+
+    def letters(n: str) -> str:
+        return "".join(ch for ch in n.lower() if ch.isalpha())
+
+    spelled = creature_name(name)
+    if spelled not in SALMONIDS:
+        alike = [
+            g["name"]
+            for g in groups
+            if difflib.SequenceMatcher(None, letters(name), letters(g["name"])).ratio()
+            >= SAME_NAME
+        ]
+        spelled = alike[0] if alike else name
+    for i, g in enumerate(groups):
+        if g["name"] == spelled:
+            return i
+    groups.append({"name": spelled, "clusters": []})
+    return len(groups) - 1
+
+
 def round_three_groups(out: Path, names3: dict | None) -> tuple[np.ndarray, list[dict]]:
     """Each round 3 cluster's group (-1: left out) and the groups: the
-    player's round 3 name where given, else the name it carried from rounds
-    1 and 2 (:func:`agentzero.state.discover.round_three`); "junk" and the
-    nameless left out."""
+    player's round 3 name where given (marked mixed: left out), else the
+    name it carried from rounds 1 and 2
+    (:func:`agentzero.state.discover.round_three`), as :func:`kept_name`
+    and :func:`group_index` keep and spell it."""
     data = np.load(out / "clusters-3.npz")
     carried = [str(c) for c in data["carried"]]
-    given = {
-        int(c): (e.get("name") or "").strip()
-        for c, e in (names3 or {}).get("clusters", {}).items()
-    }
-    by_name: dict[str, int] = {}
+    given = {int(c): e for c, e in (names3 or {}).get("clusters", {}).items()}
     groups: list[dict] = []
     table = np.full(len(carried), -1, np.int64)
     for c in range(len(carried)):
-        name = given.get(c) or carried[c]
-        if not name or name.lower() == "junk":
-            continue
-        if name not in by_name:
-            by_name[name] = len(groups)
-            groups.append({"name": name, "clusters": []})
-        table[c] = by_name[name]
-        groups[by_name[name]]["clusters"].append(c)
+        mine = given.get(c, {})
+        name = kept_name(mine if mine.get("name") or mine.get("mixed") else carried[c])
+        if name:
+            table[c] = group_index(groups, name)
+            groups[table[c]]["clusters"].append(c)
     return table, groups
 
 
@@ -191,27 +238,61 @@ def round_four_groups(
 ) -> tuple[np.ndarray | None, np.ndarray | None, np.ndarray, list[dict]]:
     """Round 4's split of mixed round 3 clusters (:func:`agentzero.state.discover.round_four`):
     its centres, the round 3 clusters it split, each of its groups' group
-    (-1: round 3 decides, -2: junk) and the groups with its names added."""
+    (-1: round 3 decides, -2: left out) and the groups with its names added."""
     path = out / "clusters-4.npz"
     if names4 is None or not path.is_file():
         return None, None, np.zeros(0, np.int64), groups
     data = np.load(path)
     groups = [dict(g) for g in groups]
-    by_name = {g["name"]: i for i, g in enumerate(groups)}
     table = np.full(len(data["centres"]), -1, np.int64)
     for c, entry in names4.get("clusters", {}).items():
-        name = (entry.get("name") or "").strip()
-        if not name:
+        if not (entry.get("name") or "").strip() and not entry.get("mixed"):
             continue
-        if name.lower() == "junk":
+        name = kept_name(entry)
+        if not name:
             table[int(c)] = -2
             continue
-        if name not in by_name:
-            by_name[name] = len(groups)
-            groups.append({"name": name, "clusters": []})
-        table[int(c)] = by_name[name]
-        groups[by_name[name]].setdefault("round4", []).append(int(c))
+        table[int(c)] = group_index(groups, name)
+        groups[table[int(c)]].setdefault("round4", []).append(int(c))
     return data["centres"].astype(np.float32), data["split"], table, groups
+
+
+def round_five_b_groups(
+    relaxed: Path, out: Path, names5b: dict | None, groups: list[dict]
+) -> tuple[dict[str, tuple[np.ndarray, np.ndarray]], list[dict]]:
+    """Round 5b's names (:func:`agentzero.state.discover.round_five_b`) over
+    every mask of its pool, the player's sessions' and the corpus's jobs'
+    (:func:`agentzero.state.discover.round_four_pool`): per entry, the rows
+    of its masks in the pool and their group (-2: left out), and the groups
+    with its names added. A sub-group takes the player's name, a hidden one
+    the name it carried; both as :func:`kept_name` keeps them."""
+    path = out / "clusters-5b.npz"
+    if names5b is None or not path.is_file():
+        return {}, groups
+    five = np.load(path)
+    fine = np.load(out / FINE)
+    pool, names = round_four_pool(relaxed, relaxed, out)
+    n = len(pool["frame"])
+    if not (
+        np.array_equal(fine["frame"][:n], pool["frame"])
+        and np.array_equal(fine["box"][:n], pool["box"])
+    ):
+        raise ValueError(f"round 5b's pool ({FINE}) is not the relaxed pass's now")
+    given = names5b.get("clusters", {})
+    groups = [dict(g) for g in groups]
+    table = np.full(len(five["centres"]), -2, np.int64)
+    for c in range(len(five["centres"])):
+        name = kept_name(given.get(str(c), str(five["carried"][c])))
+        if name:
+            table[c] = group_index(groups, name)
+            groups[table[c]].setdefault("round5b", []).append(c)
+    sub = np.full(n, -1, np.int64)
+    sub[five["rows"]] = five["label"]
+    by_entry = {}
+    for e in np.unique(pool["entry"]):
+        rows = np.flatnonzero(pool["entry"] == e)
+        by_entry[names[e]] = (pool["row"][rows], table[sub[rows]])
+    return by_entry, groups
 
 
 def write_classes_relaxed(
@@ -220,11 +301,13 @@ def write_classes_relaxed(
     names3_path: Path | None,
     min_similarity: float = MIN_SIMILARITY,
     names4_path: Path | None = None,
+    names5b_path: Path | None = None,
 ) -> list[dict]:
     """``classes.npz`` beside every entry of the relaxed pass and
     ``groups.json``, its masks named by round 3 (each mask's nearest round 3
     centre, in the clusters' PCA space; masks less alike than
-    ``min_similarity`` left out)."""
+    ``min_similarity`` left out), round 4 where given and round 5b over
+    round 4 where given."""
     table, groups = round_three_groups(
         out,
         json.loads(names3_path.read_text())
@@ -238,6 +321,12 @@ def write_classes_relaxed(
         else None
     )
     centres4, split, table4, groups = round_four_groups(out, names4, groups)
+    names5b = (
+        json.loads(names5b_path.read_text())
+        if names5b_path and names5b_path.is_file()
+        else None
+    )
+    five, groups = round_five_b_groups(relaxed, out, names5b, groups)
     count = 0
     for path in sorted(relaxed.rglob("masks.npz")):
         data = np.load(path)
@@ -255,6 +344,10 @@ def write_classes_relaxed(
                     group[inside] = np.where(
                         named == -2, -1, np.where(named >= 0, named, group[inside])
                     )
+            rows, named = five.get(
+                path.parent.relative_to(relaxed).as_posix(), ((), ())
+            )
+            group[np.asarray(rows, np.int64)] = np.maximum(np.asarray(named), -1)
             group = np.where(
                 sim[np.arange(len(best)), best] >= min_similarity, group, -1
             )
@@ -269,6 +362,7 @@ def write_classes_relaxed(
                 "groups": groups,
                 "names3": None if names3_path is None else str(names3_path),
                 "names4": None if names4_path is None else str(names4_path),
+                "names5b": None if names5b_path is None else str(names5b_path),
                 "min_similarity": min_similarity,
                 "entries": count,
             },
@@ -465,11 +559,22 @@ def main() -> None:
     )
     parser.add_argument("--names3", type=Path, help="round 3's object-names-3.json")
     parser.add_argument("--names4", type=Path, help="round 4's object-names-4.json")
+    parser.add_argument(
+        "--names5b", type=Path, help="round 5b's object-names-5b.json (over round 4)"
+    )
+    parser.add_argument(
+        "--out", type=Path, default=OUT, help="the discovery's folder (clusters-*.npz)"
+    )
     parser.add_argument("--clusters2", type=Path, default=OUT / "clusters-2.npz")
     args = parser.parse_args()
     if args.relaxed:
         write_classes_relaxed(
-            args.relaxed, OUT, args.names3, args.min_similarity, args.names4
+            args.relaxed,
+            args.out,
+            args.names3,
+            args.min_similarity,
+            args.names4,
+            args.names5b,
         )
         return
     write_classes(

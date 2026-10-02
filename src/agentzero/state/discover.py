@@ -142,6 +142,7 @@ SALMONIDS = (
     "Steelhead bomb",
     "Big Shot cannon",
     "Drizzler storm",
+    "Drizzler torpedo",
     "egg cannon",
     "junk",
 )
@@ -1065,15 +1066,19 @@ def load_pass(
     masks_dir: Path, store: Path, sessions: bool | None = None
 ) -> tuple[dict[str, np.ndarray], list[str]]:
     """Every mask of the store-wide pass (:func:`write_pass`): ``entry`` (an
-    index into the names returned), ``frame``, ``box``, ``thumb``, ``area``,
-    ``cluster`` (round 1's) and ``pca``; ``sessions``: only the player's
+    index into the names returned), ``row`` (its row in the entry's file),
+    ``frame``, ``box``, ``thumb``, ``area``, ``cluster`` (round 1's) and
+    ``pca``; ``sessions``: only the player's
     sessions (True), only the corpus's jobs (False) or both (None).
 
     Rounds 3 and 4 numbered the relaxed pass's masks before the corpus's
     jobs joined it: their rows are the masks of ``sessions=True``."""
     names, parts = (
         [],
-        {k: [] for k in ("entry", "frame", "box", "thumb", "area", "cluster", "pca")},
+        {
+            k: []
+            for k in ("entry", "row", "frame", "box", "thumb", "area", "cluster", "pca")
+        },
     )
     for path in sorted(masks_dir.rglob("masks.npz")):
         name = path.parent.relative_to(masks_dir).as_posix()
@@ -1085,6 +1090,7 @@ def load_pass(
         e = len(names)
         names.append(name)
         parts["entry"].append(np.full(len(data["frame"]), e, np.int32))
+        parts["row"].append(np.arange(len(data["frame"]), dtype=np.int32))
         for key in ("frame", "box", "thumb", "area", "cluster", "pca"):
             parts[key].append(data[key])
     return {k: np.concatenate(v) for k, v in parts.items()}, names
