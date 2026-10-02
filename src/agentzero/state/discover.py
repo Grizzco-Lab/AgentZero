@@ -98,6 +98,9 @@ PCA_DIMS = 96
 RESTARTS = 3
 ITERATIONS = 40
 
+ROUND_FIVE_MIN = 60
+"""Round 5 leaves a round 4 group with fewer masks than this."""
+
 SALMONIDS = (
     "Smallfry",
     "Chum",
@@ -917,11 +920,13 @@ def write_sheet(
     contexts: int = 3,
     suggestions: dict[int, list[tuple[str, float]]] | None = None,
     shown: list[int] | None = None,
+    hint_from: str = "round 1",
 ) -> Path:
     """A naming sheet (see the module) of masks: ``entry`` (an index into
     ``entry_names``), ``frame`` (the store frame), ``box``, ``thumb`` and
     ``area`` per mask, each mask's cluster (``label``) and its similarity
-    to the cluster's centre. ``hints`` prefill a cluster's name field;
+    to the cluster's centre. ``hints`` prefill a cluster's name field
+    (noted as ``hint_from``'s name);
     the page saves ``file`` and keeps the names in the browser under
     ``run``."""
     k = len(centres)
@@ -971,7 +976,7 @@ def write_sheet(
         area = float(np.median(masks["area"][members].astype(np.float32))) * 100
         entries_n = len(set(masks["entry"][members].tolist()))
         hint = (hints or {}).get(int(c), "")
-        hint_note = f", round 1: {html.escape(hint)}" if hint else ""
+        hint_note = f", {hint_from}: {html.escape(hint)}" if hint else ""
         chips = "".join(
             f'<button type="button" class="chip" data-fill="{html.escape(name)}" title="similarity {sim:.2f}">{html.escape(name)} {sim:.2f}</button>'
             for name, sim in (suggestions or {}).get(int(c), [])
@@ -1171,13 +1176,16 @@ def references(
     out: Path, seeds_dir: Path | None = None
 ) -> tuple[np.ndarray, list[str]]:
     """Every named centre so far, unit length, and its name: round 1's
-    clusters (``object-names.json``), round 2's (``object-names-2.json``)
+    clusters (``object-names.json``), round 2's (``object-names-2.json``),
+    round 3's and 4's (``object-names-3.json``, ``object-names-4.json``)
     and the mean of the player's Inkspector boxes of each kind (``boxes:
     <kind>``, :mod:`agentzero.state.seeds`)."""
     vecs, names = [], []
     for clusters, named in (
         ("clusters.npz", "object-names.json"),
         ("clusters-2.npz", "object-names-2.json"),
+        ("clusters-3.npz", "object-names-3.json"),
+        ("clusters-4.npz", "object-names-4.json"),
     ):
         if not (out / clusters).is_file() or not (out / named).is_file():
             continue
@@ -1342,6 +1350,99 @@ def round_four(
         note,
         options=options,
         suggestions=suggestions,
+    )
+
+
+def round_five(
+    relaxed: Path,
+    store: Path,
+    out: Path,
+    split: list[int],
+    seeds_dir: Path | None = None,
+    per_group: int = 175,
+    seed: int = 0,
+) -> Path:
+    """Round 5: each of round 4's groups ``split`` (the mixed ones, or
+    named after several kinds) clustered again as round 4 split round 3's
+    #100, into one group per ``per_group`` masks (3 to 12; groups under
+    :data:`ROUND_FIVE_MIN` masks are left), each name field starting with
+    its parent's name and the nearest names of every round so far as
+    suggestions (``sheet-5.html``, ``object-names-5.json``;
+    ``clusters-5.npz`` keeps the rows, labels, centres and each
+    sub-group's parent)."""
+    masks, entry_names = load_pass(relaxed, store)
+    y = masks["pca"].astype(np.float32)
+    y /= np.linalg.norm(y, axis=1, keepdims=True) + 1e-6
+    four = np.load(out / "clusters-4.npz")
+    names4 = json.loads((out / "object-names-4.json").read_text())["clusters"]
+    rows_all, labels, centres_all, parents, hints, split_into = [], [], [], [], {}, {}
+    for g in split:
+        rows = four["rows"][four["label"] == g]
+        if len(rows) < ROUND_FIVE_MIN:
+            continue
+        k = int(np.clip(round(len(rows) / per_group), 3, 12))
+        centres, label, _ = kmeans(y[rows], k, seed)
+        base = len(centres_all)
+        rows_all.append(rows)
+        labels.append(label + base)
+        centres_all.extend(centres)
+        parents.extend([g] * k)
+        for c in range(base, base + k):
+            hints[c] = names4[str(g)]["name"]
+        split_into[g] = k
+    rows = np.concatenate(rows_all)
+    label = np.concatenate(labels)
+    centres = np.stack(centres_all).astype(np.float32)
+    sub = {key: value[rows] for key, value in masks.items()}
+    similarity = (y[rows] * centres[label]).sum(1)
+    ref, ref_names = references(out, seeds_dir)
+    sim = centres @ ref.T
+    suggestions = {}
+    for c in range(len(centres)):
+        seen, chips = set(), []
+        for j in np.argsort(-sim[c]):
+            name = ref_names[j].removeprefix("boxes: ")
+            if name not in seen:
+                seen.add(name)
+                chips.append((name, float(sim[c, j])))
+            if len(chips) >= 4:
+                break
+        suggestions[c] = chips
+    np.savez(
+        out / "clusters-5.npz",
+        rows=rows,
+        label=label,
+        similarity=similarity,
+        centres=centres,
+        parent=np.array(parents),
+    )
+    options = tuple(
+        dict.fromkeys(
+            SALMONIDS + tuple(n for n in ref_names if not n.startswith("boxes: "))
+        )
+    )
+    parts = ", ".join(f"#{g} into {k}" for g, k in split_into.items())
+    note = (
+        f"Round 5: the {len(rows)} things of round 4's mixed groups split again ({parts}). "
+        "Each name starts as its round 4 group's name: keep one kind, a click on a "
+        'suggestion fills the name, "junk" drops a group. Hover a picture for its source.'
+    )
+    print(f"split {parts}", flush=True)
+    return write_sheet(
+        out / "sheet-5.html",
+        store,
+        sub,
+        entry_names,
+        label,
+        similarity,
+        centres,
+        f"{out.name}-5",
+        "object-names-5.json",
+        note,
+        hints=hints,
+        options=options,
+        suggestions=suggestions,
+        hint_from="round 4",
     )
 
 
