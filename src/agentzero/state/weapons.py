@@ -17,9 +17,16 @@ score, second, second_score}``; ``class`` is the key's first part
 Brush, Stringer, Saber, ...), what the gate splits by and the encoder's
 weapon head learns.
 
+``--corpus`` reads the corpus's jobs instead, every channel's (their waves
+from ``segments.jsonl``, their game picture as the store reads it), into
+``weapons-corpus.json`` with the same entry names (``<video>/job-NN``),
+leaving out the dives and the jobs ``--known`` files have read already
+(the store's): the weapon per wave of every top player's job.
+
 Usage::
 
     uv run python -m agentzero.state.weapons [--store DIR] [--out FILE]
+    uv run python -m agentzero.state.weapons --corpus [--known runs/scores/weapons-store.json]
 """
 
 import argparse
@@ -33,6 +40,9 @@ from PIL import Image
 from torch.nn import functional as F
 from torchcodec.decoders import VideoDecoder
 
+from agentzero.corpus import hud
+from agentzero.corpus.store import read_segments
+from agentzero.policy.corpus import CORPUS
 from agentzero.state import signals
 from agentzero.state.store import STORE, entries, entry_name
 
@@ -58,6 +68,7 @@ DARK_SHARE = 0.6
 is darker than ``DARK`` (the box's grey): every banner of the player's
 sessions has 0.64 or more."""
 OUT = STORE.parent / "scores" / "weapons-store.json"
+CORPUS_OUT = STORE.parent / "scores" / "weapons-corpus.json"
 
 
 def icons() -> list[tuple[dict, np.ndarray]]:
@@ -164,6 +175,31 @@ def entry_pictures(meta: dict) -> list[list[np.ndarray]]:
     return out
 
 
+def corpus_meta(corpus: Path, job: dict) -> dict:
+    """A corpus job as :func:`entry_pictures` reads it: its source video,
+    its waves and its game picture (None: the whole frame), as the store
+    builds its entries."""
+    region = hud.picture(corpus, job)
+    if region == {"x": 0, "y": 0, "w": job.get("width"), "h": job.get("height")}:
+        region = None
+    return {
+        "video": str(corpus / job["video"]),
+        "waves": job["waves"],
+        "region": region,
+    }
+
+
+def corpus_todo(corpus: Path, done: set[str]) -> list[tuple[str, dict]]:
+    """The corpus's jobs not read yet, as (entry name, meta), the dives left
+    out, a video's jobs together."""
+    out = []
+    for job in read_segments(corpus / "segments.jsonl"):
+        name = f"{job['id']}/job-{job['job']:02d}"
+        if not job.get("dive") and job.get("waves") and name not in done:
+            out.append((name, corpus_meta(corpus, job)))
+    return sorted(out, key=lambda x: (x[1]["video"], x[0]))
+
+
 def frame_weapons(read: dict, waves: list[dict], t_s: np.ndarray) -> np.ndarray:
     """int ``[K]``: the weapon class in hand at each store frame (an index
     of :data:`~agentzero.state.model.WEAPON_CLASSES`), -1 outside the
@@ -189,16 +225,36 @@ def main() -> None:
     """Command line entry point."""
     parser = argparse.ArgumentParser(description="The weapon per wave from the banner.")
     parser.add_argument("--store", type=Path, default=STORE)
-    parser.add_argument("--out", type=Path, default=OUT)
+    parser.add_argument("--out", type=Path)
+    parser.add_argument(
+        "--corpus", action="store_true", help="the corpus's jobs, not the store's"
+    )
+    parser.add_argument("--corpus-dir", type=Path, default=CORPUS)
+    parser.add_argument(
+        "--known",
+        type=Path,
+        nargs="*",
+        default=[],
+        help="reads of entries already made elsewhere (--corpus: not read again)",
+    )
     args = parser.parse_args()
+    args.out = args.out or (CORPUS_OUT if args.corpus else OUT)
     torch.set_num_threads(2)
     icon_set = icons()
     cache: dict = {}
     result = json.loads(args.out.read_text()) if args.out.is_file() else {}
-    todo = [e for e in entries(args.store) if entry_name(args.store, e) not in result]
-    for i, entry in enumerate(todo):
-        name = entry_name(args.store, entry)
-        meta = json.loads((entry / "meta.json").read_text())
+    if args.corpus:
+        done = set(result)
+        for path in args.known:
+            done |= set(json.loads(path.read_text()))
+        todo = corpus_todo(args.corpus_dir, done)
+    else:
+        todo = [
+            (entry_name(args.store, e), json.loads((e / "meta.json").read_text()))
+            for e in entries(args.store)
+            if entry_name(args.store, e) not in result
+        ]
+    for i, (name, meta) in enumerate(todo):
         started = time.time()
         try:
             waves = read_waves(entry_pictures(meta), icon_set, cache)
