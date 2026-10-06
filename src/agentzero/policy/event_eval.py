@@ -1268,6 +1268,12 @@ def main() -> None:
         help="the spatial pack the sets and replays carry (for policies that read it)",
     )
     parser.add_argument(
+        "--skip-done",
+        action="store_true",
+        help="leave out the event policies out.json scored on every set already "
+        "(a run that stopped goes on)",
+    )
+    parser.add_argument(
         "--ablate",
         nargs="*",
         choices=ABLATIONS[1:],
@@ -1288,6 +1294,21 @@ def main() -> None:
     result = json.loads(result_path.read_text()) if result_path.is_file() else {}
     groups = json.loads((args.features / "groups.json").read_text())["groups"]
     kinds = [group_kind(g["name"]) for g in groups]
+    if args.skip_done:  # those scored on every set (and replay) already
+
+        def scored(path: Path) -> bool:
+            name = run_name(path)
+            sets = all(name in result.get(s, {}) for s in args.sets)
+            replays = result.get("replays", {})
+            return sets and all(name in replays.get(v.name, {}) for v in args.videos)
+
+        skipped = [p for p in args.events if scored(p)]
+        args.events = [p for p in args.events if not scored(p)]
+        if skipped:
+            print(f"scored already: {', '.join(map(run_name, skipped))}", flush=True)
+        if not args.events and not args.baselines:
+            print(f"done; {result_path}", flush=True)
+            return
     if args.save:  # the draws fitted on validation, into the checkpoints
         data = load_sets(args, [args.calibrate], device)[args.calibrate]
         for path in args.events:
@@ -1298,7 +1319,8 @@ def main() -> None:
             print(f"{path}: its fitted draws kept in the checkpoint", flush=True)
         del data
     if args.videos:  # first: quick, and their inputs are cached for other runs
-        result["replays"] = replay(args, device)
+        for session, rows in replay(args, device).items():
+            result.setdefault("replays", {}).setdefault(session, {}).update(rows)
         result_path.write_text(json.dumps(result, indent=1) + "\n")
     sets = load_sets(args, args.sets, device)
 

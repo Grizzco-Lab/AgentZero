@@ -33,7 +33,8 @@ loss part and each hazard's AUC), ``args.json``, ``last.pt`` and
 ``best.pt`` go to ``--out``, as the Pipeline reads them, and with
 ``--save-every N`` the weights every ``N`` steps (``stepN.pt``, the
 buttons' thresholds tuned on ``val`` as ``best.pt``'s are), for scoring
-a longer run by its free play rather than its validation loss.
+a longer run by its free play rather than its validation loss. ``--init``
+starts from another run's weights (fine-tuning).
 
 Usage::
 
@@ -692,6 +693,12 @@ def main() -> None:
         default=0,
         help="keep the weights every N steps (stepN.pt; 0: none)",
     )
+    parser.add_argument(
+        "--init",
+        type=Path,
+        help="start from this event checkpoint's weights (the same inputs): "
+        "fine-tuning, e.g. on Azu alone after all the players",
+    )
     parser.add_argument("--limit-jobs", type=int, default=0, help="a smoke test")
     parser.add_argument(
         "--all-jobs",
@@ -740,6 +747,9 @@ def main() -> None:
         **{k: v for k, v in idm["config"].items() if k in sizes},
     )
     model = build_event_policy(config, idm)
+    if args.init:  # every weight, the frozen parts' too, from that run
+        start = torch.load(args.init, map_location="cpu", weights_only=False)
+        model.load_state_dict(start["model"])
     model.gyro_bias.copy_(torch.from_numpy(bias))
     model.turn_coef.copy_(torch.from_numpy(coef))
     if pack is not None:  # the grid's PCA, which live play applies
