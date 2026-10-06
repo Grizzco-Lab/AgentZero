@@ -189,7 +189,7 @@ def test_paint_unreviewed(tmp_path):
     image, _, _ = plain.load(0)
     assert image.max() == 0
     _, _, meta = plain[0]
-    assert [k for k, _ in meta["ignore"]] == [0, 0]
+    assert [(k, rule) for k, _, rule in meta["ignore"]] == [(0, "iou"), (0, "iou")]
     painted = data.DetectionDataset([frame], ["chum"], tmp_path, 8, paint=True)
     image, _, _ = painted.load(0)
     # The free model box is painted over; the one on the person's box is not
@@ -371,7 +371,8 @@ def test_pseudo_frames(tmp_path):
     assert target["class_labels"].tolist() == [1]
     assert target["ignore"].shape == (2, 4)
     assert target["ignore"][0].tolist() == pytest.approx([0.625, 0.625, 0.25, 0.25])
-    assert [k for k, _ in meta["ignore"]] == [data.IGNORE, data.IGNORE]
+    assert [k for k, _, _ in meta["ignore"]] == [data.IGNORE, data.IGNORE]
+    assert target["ignore_spare"].all()
     # Ignore regions follow the augmentation (a flip moves them too)
     flipped = data.DetectionDataset(
         val, ["chum", "scrapper"], tmp_path, 32, augment.v2.RandomHorizontalFlip(1.0)
@@ -464,3 +465,53 @@ def test_weak_point_helpers():
     x0, y0, x1, y1 = W.proposed([0.2, 0.2, 0.4, 0.6], weak["box"])
     assert y0 < y1
     assert 0.2 < x0 < x1 < 0.4 and y1 > 0.5
+
+
+def test_spared_classes(tmp_path):
+    from agentzero.detect.loss import spared
+    from agentzero.detect.metrics import evaluate
+
+    picture = tmp_path / "f.png"
+    write_png(torch.zeros((3, 36, 64), dtype=torch.uint8), str(picture))
+    classes = ["chum", "steelhead", "golden_egg"]
+    frame = data.LabeledFrame(
+        "video:x",
+        "x/job-00",
+        0,
+        [],
+        picture=picture,
+        ignore=[[0.1, 0.1, 0.2, 0.2], [0.6, 0.6, 0.2, 0.2], [0.4, 0.1, 0.1, 0.1]],
+        spare=[["chum"], "small", None],
+        unlabeled=["golden_egg"],
+    )
+    _, target, meta = data.DetectionDataset([frame], classes, tmp_path, 32)[0]
+    # The Chum region spares chum only; "small" spares chum and golden_egg;
+    # the third spares every class
+    assert target["ignore_spare"].tolist() == [
+        [True, False, False],
+        [True, False, True],
+        [True, True, True],
+    ]
+    assert (2, None, "frame") in meta["ignore"]
+    # A query covering the Chum region: no background term for chum, still
+    # one for steelhead
+    boxes = torch.tensor([[0.2, 0.2, 0.3, 0.3], [0.9, 0.1, 0.05, 0.05]])
+    assert spared(boxes, target, 3).tolist() == [[True, False, False], [False] * 3]
+    # In the evaluation: a steelhead on the Chum region counts as false, a
+    # chum there does not, nor a golden egg anywhere (one was missed)
+    dets = [
+        [
+            (1, 0.9, [0.1, 0.1, 0.3, 0.3]),
+            (0, 0.8, [0.1, 0.1, 0.3, 0.3]),
+            (2, 0.7, [0.9, 0.9, 1.0, 1.0]),
+        ]
+    ]
+    gts = [
+        [(1, [0.5, 0.5, 0.6, 0.6]), (0, [0.0, 0.0, 0.05, 0.05]), (2, [0, 0.9, 0.1, 1])]
+    ]
+    results = evaluate(dets, gts, classes, [meta["ignore"]])
+    chum, steelhead, egg = results
+    assert steelhead.ap50 == 0.0
+    assert chum.ap50 == 0.0 and egg.ap50 == 0.0
+    # (their only detections are spared: nothing is counted for them)
+    assert chum.detections == 1 and egg.detections == 1

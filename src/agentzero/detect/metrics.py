@@ -41,7 +41,8 @@ class ClassResult:
 
 def covers(boxes: torch.Tensor, regions: torch.Tensor) -> torch.Tensor:
     """Bool ``[N]``: which ``boxes`` (xyxy) cover at least
-    :data:`agentzero.detect.loss.COVER` of the area of one of ``regions``."""
+    :data:`agentzero.detect.loss.COVER` of the area of one of ``regions``
+    (xyxy)."""
     from agentzero.detect.loss import COVER
 
     if not len(regions) or not len(boxes):
@@ -94,7 +95,7 @@ def evaluate(
     detections: list[list[tuple[int, float, list[float]]]],
     truths: list[list[tuple[int, list[float]]]],
     classes: list[str],
-    ignores: list[list[tuple[int, list[float]]]] | None = None,
+    ignores: list[list[tuple]] | None = None,
 ) -> list[ClassResult]:
     """AP per class over pictures.
 
@@ -102,18 +103,41 @@ def evaluate(
         detections: per picture, ``(class index, score, xyxy)``.
         truths: per picture, ``(class index, xyxy)``.
         classes: names by index.
-        ignores: per picture, ``(class index, xyxy)`` of regions where an
-            unmatched detection is not counted: of that class at the IoU
-            threshold, or of any class (index ``-1``) by :func:`covers`.
+        ignores: per picture, ``(class index, xyxy, rule)`` of where an
+            unmatched detection of that class (any class for index ``-1``)
+            is not counted: ``"iou"``, matching the region at the IoU
+            threshold (an unreviewed model box); ``"cover"``, covering it
+            (:func:`covers`, a thing nobody boxed); ``"frame"`` (no box),
+            anywhere on the picture (a person said one was missed). A pair
+            ``(class index, xyxy)`` is ``"cover"`` for -1, else ``"iou"``.
     """
     if ignores is None:
         ignores = [[] for _ in truths]
-    # Per picture and class: the detections by score, whether each covers an
-    # any-class region, its IoU with the truths and the class's regions
+    # Per picture and class: the detections by score, whether each is
+    # spared (it covers a region of its class or any class, or its class is
+    # unlabeled on the picture), its IoU with the truths and the class's
+    # unreviewed boxes
     pictures = []
     for dets, gts, igs in zip(detections, truths, ignores, strict=True):
-        any_boxes = torch.tensor([b for k, b in igs if k == -1]).reshape(-1, 4)
-        spared = covers(torch.tensor([d[2] for d in dets]).reshape(-1, 4), any_boxes)
+        igs = [
+            ig if len(ig) == 3 else (*ig, "cover" if ig[0] == -1 else "iou")
+            for ig in igs
+        ]
+        det_boxes = torch.tensor([d[2] for d in dets]).reshape(-1, 4)
+        spared = covers(
+            det_boxes,
+            torch.tensor([b for k, b, r in igs if k == -1 and r == "cover"]).reshape(
+                -1, 4
+            ),
+        )
+        for c in {k for k, _, r in igs if k >= 0 and r == "cover"}:
+            mine = torch.tensor([d[0] == c for d in dets], dtype=torch.bool)
+            regions = torch.tensor(
+                [b for k, b, r in igs if k == c and r == "cover"]
+            ).reshape(-1, 4)
+            spared |= mine & covers(det_boxes, regions)
+        for c in {k for k, _, r in igs if r == "frame"}:
+            spared |= torch.tensor([d[0] == c for d in dets], dtype=torch.bool)
         per_class = {}
         for c in {d[0] for d in dets} | {k for k, _ in gts}:
             mine = sorted(
@@ -121,7 +145,9 @@ def evaluate(
             )
             boxes = torch.tensor([dets[i][2] for i in mine]).reshape(-1, 4)
             gt_boxes = torch.tensor([b for k, b in gts if k == c]).reshape(-1, 4)
-            ig_boxes = torch.tensor([b for k, b in igs if k == c]).reshape(-1, 4)
+            ig_boxes = torch.tensor(
+                [b for k, b, r in igs if k == c and r == "iou"]
+            ).reshape(-1, 4)
             per_class[c] = (
                 [dets[i][1] for i in mine],
                 box_iou(boxes, gt_boxes).tolist(),

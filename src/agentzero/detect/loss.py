@@ -37,6 +37,11 @@ is not pushed towards background (the classification term's negative weight
 is zero there); everywhere else background stays background. It is
 installed by :func:`install` on a model, which then computes it whenever it
 is called with ``labels``.
+
+An ignore region spares only the classes it may be (``ignore_spare``): a
+Chum nobody boxed spares the class chum, so calling it a Steelhead is still
+a false detection (sparing every class there let the bosses' classes spread
+over the lesser Salmonids and the stage's crates).
 """
 
 import torch
@@ -50,19 +55,42 @@ COVER = 0.5
 spared the background term."""
 
 
-def covered(boxes: torch.Tensor, regions: torch.Tensor) -> torch.Tensor:
-    """Bool ``[Q]``: which of ``boxes`` (``[Q, 4]``) cover at least
-    :data:`COVER` of the area of one of ``regions`` (``[K, 4]``), both centre
-    and size."""
-    if not len(regions):
-        return torch.zeros(len(boxes), dtype=torch.bool, device=boxes.device)
+def coverage(boxes: torch.Tensor, regions: torch.Tensor) -> torch.Tensor:
+    """Bool ``[Q, K]``: whether each of ``boxes`` (``[Q, 4]``) covers at
+    least :data:`COVER` of the area of each of ``regions`` (``[K, 4]``),
+    both centre and size."""
     a = box_convert(boxes, "cxcywh", "xyxy")
     b = box_convert(regions, "cxcywh", "xyxy")
     low = torch.maximum(a[:, None, :2], b[None, :, :2])
     high = torch.minimum(a[:, None, 2:], b[None, :, 2:])
     inter = (high - low).clamp(min=0).prod(-1)
     area = (b[:, 2:] - b[:, :2]).prod(-1).clamp(min=1e-9)
-    return (inter / area >= COVER).any(1)
+    return inter / area >= COVER
+
+
+def covered(boxes: torch.Tensor, regions: torch.Tensor) -> torch.Tensor:
+    """Bool ``[Q]``: which of ``boxes`` cover one of ``regions``
+    (:func:`coverage`)."""
+    if not len(regions):
+        return torch.zeros(len(boxes), dtype=torch.bool, device=boxes.device)
+    return coverage(boxes, regions).any(1)
+
+
+def spared(boxes: torch.Tensor, target: dict, classes: int) -> torch.Tensor:
+    """Bool ``[Q, classes]``: the classes whose background term each of
+    ``boxes`` is spared, those of the ignore regions it covers (a
+    target's ``ignore`` and ``ignore_spare``; every class where a region
+    has no ``ignore_spare``)."""
+    regions = target.get("ignore")
+    if regions is None or not len(regions):
+        return torch.zeros((len(boxes), classes), dtype=torch.bool, device=boxes.device)
+    which = target.get("ignore_spare")
+    if which is None:
+        which = torch.ones(
+            (len(regions), classes), dtype=torch.bool, device=boxes.device
+        )
+    cover = coverage(boxes, regions).float()
+    return (cover @ which.float()) > 0
 
 
 class PartialLoss(DFineLoss):
@@ -70,8 +98,8 @@ class PartialLoss(DFineLoss):
 
     def loss_labels_vfl(self, outputs, targets, indices, num_boxes, log=True):
         """Transformers' varifocal term (``RTDetrLoss.loss_labels_vfl``,
-        checked on 5.17) with the negative weight of the unmatched queries
-        that cover an ignore region set to zero."""
+        checked on 5.17) with the negative weight of an unmatched query set
+        to zero for the classes of the ignore regions it covers."""
         if not any(len(t.get("ignore", ())) for t in targets):
             return super().loss_labels_vfl(outputs, targets, indices, num_boxes, log)
         idx = self._get_source_permutation_idx(indices)
@@ -101,14 +129,14 @@ class PartialLoss(DFineLoss):
         target_score = target_score.unsqueeze(-1) * target
         pred_score = F.sigmoid(src_logits.detach())
         negative = self.alpha * pred_score.pow(self.gamma) * (1 - target)
-        spared = torch.stack(
+        spare = torch.stack(
             [
-                covered(boxes.detach(), t.get("ignore", boxes[:0]))
+                spared(boxes.detach(), t, self.num_classes)
                 for boxes, t in zip(outputs["pred_boxes"], targets, strict=True)
             ]
         )
-        spared[idx] = False
-        negative = negative * (~spared).unsqueeze(-1)
+        spare[idx] = False
+        negative = negative * ~spare
         weight = (negative + target_score).to(dtype)
         loss = F.binary_cross_entropy_with_logits(
             src_logits, target_score, weight=weight, reduction="none"

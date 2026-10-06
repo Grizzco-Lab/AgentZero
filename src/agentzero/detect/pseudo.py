@@ -19,14 +19,15 @@ A mask's box is a free label, but looking at real crops (AgentOne's
   apart: wrong masks lie lower.
 
 So the labels are round 5b's masks of :data:`PSEUDO_CLASSES` at round 5b
-similarity :data:`MIN_FINE_SIMILARITY` or more. Every other mask that is a
-thing (not in :data:`NOT_OBJECTS`: the terrain, ink and HUD groups the
-player named as such) is an **ignore region**: the Chums, eggs, players,
-mixed groups and masks nobody named that a frame holds without a label.
-Training does not push a prediction that covers one towards background
-(:mod:`agentzero.detect.loss`), and evaluation does not count it as a false
-detection (:func:`agentzero.detect.metrics.evaluate`); the background around
-them (and the frames' objects SAM 2 never found) stays background.
+similarity :data:`MIN_FINE_SIMILARITY` or more. Every other mask that may
+be one of the detector's things (:data:`SPARE`: a Chum, an egg, a player,
+a boss under the similarity, a mask nobody named) is an **ignore region**,
+a thing the frame holds without a label.
+Training does not push a prediction that covers one towards background for
+the classes it may be (:data:`SPARE`, :mod:`agentzero.detect.loss`), and
+evaluation does not count it as a false detection
+(:func:`agentzero.detect.metrics.evaluate`); the background around them
+(and the frames' objects SAM 2 never found) stays background.
 
 **Frames.** Every pass frame with a label (one of :data:`ALONGSIDE` only
 beside another), decoded once from the source
@@ -77,7 +78,6 @@ PSEUDO_CLASSES = {
     "Big Shot cannon": "big_shot_cannon",
     "Drizzler": "drizzler",
     "Stinger": "stinger",
-    "Maws": "maws",
     "Flipper-Flopper": "flipper_flopper",
     "Slammin' Lid": "slammin_lid",
     "Griller": "griller",
@@ -89,41 +89,40 @@ PSEUDO_CLASSES = {
     "character with hydra": "player",
 }
 """Round 5b's groups that label a detector class (``classes.json``'s
-names). What their boxes hold, from the crops: a Scrapper's front plate, a
+names). Not the Maws: you found the detector's Maws were none (the
+weak-point aim sheet, 2 October), and of the nine labels only five were a
+rising mouth; its labels are rebuilt from the frames around bomb throws
+(:mod:`agentzero.detect.weakpoints`). What their boxes hold, from the crops: a Scrapper's front plate, a
 Steelhead's body, a Steel Eel's head and driver, a Flyfish's launchers, a
 Stinger's stack of pots, the Fish Stick's pillar, a Slammin' Lid's lid, a
 basket from any side, the player's own character (or a teammate)."""
 
-NOT_OBJECTS = {
-    "Salmonid ink",
-    "background",
-    "terrain",
-    "terrain edge",
-    "ink splatted effect",
-    "HUD",
-    "HUD （受到的伤害 indicator）",
-    "tide indicator",
-    "ink indicator",
-    "crosshair",
-    "countdown",
-    "fan (drivers the moving platform)",
-    "平台边缘",
-    "own ink",
-    "Wall",
-    "stick like obstacle",
-    "unpaintable wall",
-    "paintable wall",
-    "some special terrain where geyser and mudmouth can spawn",
-    "动画特效",
-    "obstacles",
-    "terrain over fish stick",
-    "decav",
-    "pipe",
-    "geyser",
-    "platform far away",
+SPARE = {
+    "Chum": ["chum"],
+    "Cohock": ["cohock"],
+    "cohock's pan (enemies weapon)": ["cohock"],
+    "hair of cohock": ["cohock"],
+    "Snatcher": ["snatcher"],
+    "golden egg": ["golden_egg"],
+    "basket": ["basket"],
+    "own character": ["player", "dead_player"],
+    "own character carrying an egg": ["player", "dead_player"],
+    "own character with a roller": ["player", "dead_player"],
+    "character with hydra": ["player", "dead_player"],
+    "Maws": "small",
 }
-"""Groups the player named as no thing a decision turns on (the stage, ink,
-the HUD, effects): their masks are background, never ignore regions."""
+"""The classes an unlabeled mask of a named group may be (an ignore region
+spares only those, :mod:`agentzero.detect.loss`): its own class for the
+lesser Salmonids, eggs, the basket and the players (their masks are mostly
+parts, so no labels), the boss's for a boss's mask under
+:data:`MIN_FINE_SIMILARITY`. A mask nobody named (mixed, junk, or alike to
+no group) may be anything small (``"small"``,
+:data:`agentzero.detect.data.SMALL`), or any class (None) when it is in
+round 5b's pool, among the bosses. Every other named group, the stage's
+things, power eggs, names and shadows included, is background: when every
+thing was an ignore region of every class, the detector called stage
+crates Scrappers and Chums Steelheads (the check page: 16 of 21 Scrapper
+boxes and 6 of 8 Steelhead boxes wrong)."""
 
 ALONGSIDE = {"player"}
 """Classes that bring a frame in only beside another class: the own
@@ -226,7 +225,6 @@ def build(
     )
     names = [g["name"] for g in groups]
     label = np.array([PSEUDO_CLASSES.get(n, "") for n in names] + [""], dtype=object)
-    thing = np.array([n not in NOT_OBJECTS for n in names] + [True])
     similarity = five_b_similarity(relaxed, out)
     held = held_out_sources()
     height, width = FRAME
@@ -242,10 +240,17 @@ def build(
         score[np.asarray(rows, np.int64)] = sims
         cls = label[group]  # group -1 indexes the "" at the end
         positive = (cls != "") & (score >= min_similarity)
-        ignore = thing[group] & ~positive
+        in_pool = ~np.isnan(score)
+        spare = [
+            spare_of(names[g] if g >= 0 else None, cls[i], bool(in_pool[i]))
+            for i, g in enumerate(group)
+        ]
         alone = np.isin(cls, list(ALONGSIDE))
         for k in np.unique(data["frame"][positive & ~alone]):
             at = data["frame"] == k
+            regions = [
+                i for i in np.flatnonzero(at & ~positive) if spare[i] is not False
+            ]
             boxes = [
                 {
                     "class": cls[i],
@@ -267,12 +272,26 @@ def build(
                     "split": "val" if source in held else "train",
                     "boxes": boxes,
                     "ignore": [
-                        fraction(data["box"][i], width, height)
-                        for i in np.flatnonzero(at & ignore)
+                        fraction(data["box"][i], width, height) for i in regions
                     ],
+                    "spare": [spare[i] for i in regions],
                 }
             )
     return frames
+
+
+def spare_of(
+    group: str | None, cls: str, in_pool: bool
+) -> list[str] | str | None | bool:
+    """What an unlabeled mask may be (:data:`SPARE`): a list of classes,
+    ``"small"``, None for any class, or False when it is background."""
+    if group is None:
+        return None if in_pool else "small"
+    if group in SPARE:
+        return SPARE[group]
+    if cls and in_pool:
+        return [cls]
+    return False
 
 
 def picture_path(cache: Path, entry: str, frame: int) -> Path:
@@ -338,16 +357,116 @@ def counts(frames: list[dict]) -> dict[str, Counter]:
     return found
 
 
+SELF_CLASSES = (
+    "smallfry",
+    "chum",
+    "cohock",
+    "snatcher",
+    "golden_egg",
+    "goldie",
+    "player",
+)
+"""The classes the detector labels itself on the pseudo-boxes' training
+frames (:func:`add_detections`): your boxes of them come from 15 seconds of
+one Smokeyard job, the masks hold only their parts."""
+
+SELF_SCORE = 0.6
+"""Least score of a detection that becomes a label; one from
+:data:`SELF_LOW` up stays an ignore region of its class."""
+
+SELF_LOW = 0.2
+
+
+def detect_frames(frames: list[dict], cache: Path, checkpoint: Path) -> list[dict]:
+    """A detector's boxes (score :data:`SELF_LOW` or more, one a place) on
+    the manifest's training frames: ``{"entry", "frame", "boxes"}`` each."""
+    import torch
+    from PIL import Image
+
+    from agentzero.detect.check import one_a_place
+    from agentzero.detect.model import Detector
+
+    detector = Detector(checkpoint)
+    detector.load("cuda" if torch.cuda.is_available() else "cpu")
+    found = []
+    for frame in frames:
+        if frame["split"] != "train":
+            continue
+        with Image.open(cache / frame["picture"]) as image:
+            picture = torch.from_numpy(np.asarray(image.convert("RGB")).copy())
+        boxes = detector.detect(picture.permute(2, 0, 1)[None], SELF_LOW)[0]
+        found.append(
+            {
+                "entry": frame["entry"],
+                "frame": frame["frame"],
+                "boxes": one_a_place(boxes),
+            }
+        )
+    return found
+
+
+def add_detections(frames: list[dict], detections: list[dict]) -> int:
+    """Merge a detector's boxes of :data:`SELF_CLASSES` into the training
+    frames: from :data:`SELF_SCORE` a label (``by: detector``, its score),
+    below it an ignore region of its class; none where a label already
+    lies (IoU 0.5). Returns the labels added."""
+    import torch
+    from torchvision.ops import box_iou
+
+    by_key = {(d["entry"], d["frame"]): d["boxes"] for d in detections}
+    added = 0
+    for frame in frames:
+        found = by_key.get((frame["entry"], frame["frame"]))
+        if not found:
+            continue
+
+        def xyxy(b):
+            return [b["x"], b["y"], b["x"] + b["w"], b["y"] + b["h"]]
+
+        have = torch.tensor([xyxy(b) for b in frame["boxes"]]).reshape(-1, 4)
+        for box in found:
+            if box["class"] not in SELF_CLASSES:
+                continue
+            here = torch.tensor([xyxy(box)])
+            if len(have) and box_iou(here, have).max() >= 0.5:
+                continue
+            if box["score"] >= SELF_SCORE:
+                frame["boxes"].append({**box, "by": "detector"})
+                have = torch.cat([have, here])
+                added += 1
+            else:
+                frame["ignore"].append([box["x"], box["y"], box["w"], box["h"]])
+                frame.setdefault("spare", []).append([box["class"]])
+    return added
+
+
 def main() -> None:
     """Command line entry point."""
     parser = argparse.ArgumentParser(description="Pseudo-boxes from the named masks.")
-    parser.add_argument("command", choices=["manifest", "decode"])
+    parser.add_argument("command", choices=["manifest", "decode", "detect"])
     parser.add_argument("--out", type=Path, default=OUT)
     parser.add_argument("--min-similarity", type=float, default=MIN_FINE_SIMILARITY)
+    parser.add_argument(
+        "--checkpoint",
+        type=Path,
+        help="detect: the detector whose confident boxes of the lesser Salmonids, eggs "
+        "and players join the training frames",
+    )
     args = parser.parse_args()
     manifest = args.out / "pseudo.jsonl"
+    if args.command == "detect":
+        frames = read_manifest(manifest)
+        found = detect_frames(frames, args.out, args.checkpoint)
+        path = args.out / "detections.jsonl"
+        write_manifest(found, path)
+        print(f"done; {len(found)} training frames detected: {path}")
+        return
     if args.command == "manifest":
         frames = build(min_similarity=args.min_similarity)
+        detections = args.out / "detections.jsonl"
+        if detections.is_file():
+            added = add_detections(frames, read_manifest(detections))
+            print(f"{added} labels from the detector's boxes ({detections})")
         write_manifest(frames, manifest)
         found = counts(frames)
         print(f"{len(frames)} frames: {manifest}")

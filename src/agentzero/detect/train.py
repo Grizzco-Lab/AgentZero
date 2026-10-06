@@ -73,6 +73,11 @@ def add_data_arguments(parser: argparse.ArgumentParser) -> None:
         type=Path,
         help="a folder of pseudo-boxes (pseudo.jsonl and its pictures) to add",
     )
+    parser.add_argument(
+        "--verified",
+        type=Path,
+        help="a folder of boxes a person checked (verified.jsonl), held out",
+    )
 
 
 def be_nice() -> None:
@@ -116,15 +121,20 @@ def prepare_frames(
         train = train + pseudo_train
         val = val + ([] if getattr(args, "all", False) else pseudo_val)
         mode += "+pseudo"
+    if getattr(args, "verified", None):
+        val = val + data.verified_frames(args.verified)
+        mode += "+verified"
     return classes, train, val, mode
 
 
 def subset_of(frame: data.LabeledFrame) -> str:
     """The held-out set a frame scores in: ``user`` (a person's boxes),
+    ``verified`` (boxes a person checked, :mod:`agentzero.detect.verified`),
     ``sessions`` or ``videos`` (pseudo-boxes on the player's held-out
-    sessions or Azu's held-out videos)."""
-    if frame.picture is None:
-        return "user"
+    sessions or Azu's held-out videos: nobody checked them, so they guide,
+    never score, the gate)."""
+    if frame.origin in ("user", "verified"):
+        return frame.origin
     return "sessions" if frame.session.startswith("session:") else "videos"
 
 

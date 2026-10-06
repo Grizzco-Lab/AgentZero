@@ -82,8 +82,22 @@ PRIORITY = [
 decide a wave, the lessers, eggs, the basket and teammates to rescue."""
 
 IGNORE = -1
-"""Class index of an ignore region where boxes and classes travel together
-(augmentation, ``meta["ignore"]``): any class."""
+"""Class index of an ignore region of any class in ``meta["ignore"]``; in
+augmentation an ignore region travels as a box of class ``-1 - k``, ``k``
+its spare set (:attr:`DetectionDataset.spare_sets`)."""
+
+SMALL = (
+    "smallfry",
+    "chum",
+    "cohock",
+    "snatcher",
+    "golden_egg",
+    "goldie",
+    "player",
+    "dead_player",
+)
+"""The things a frame most often holds without a box: an ignore region
+spared as ``"small"`` may be any of them."""
 
 VAL_FRACTION = 0.2
 """Share of the labeled frames held out for evaluation."""
@@ -150,10 +164,16 @@ class Box:
 class LabeledFrame:
     """A frame a person has labeled: its user boxes, and the model boxes
     still waiting on it for review; or a frame of pseudo-boxes
-    (:func:`pseudo_frames`), whose ``session`` is its source
-    (``session:<id>`` or ``video:<id>``), ``stem`` its store entry and
-    ``frame`` the store frame, with its own ``picture`` and ``ignore``
-    regions (``x, y, w, h`` fractions, any class)."""
+    (:func:`pseudo_frames`) or of boxes a person checked
+    (:func:`verified_frames`), whose ``session`` is its source
+    (``session:<id>`` or ``video:<id>``), ``stem`` its store entry (or what
+    else names the frame) and ``frame`` the store frame, with its own
+    ``picture``, ``ignore`` regions (``x, y, w, h`` fractions) and the
+    classes each region may be (``spare``, parallel to ``ignore``: a list
+    of class names, ``"small"`` for :data:`SMALL`, or None for any class),
+    and ``unlabeled``: the classes the frame may hold anywhere without a
+    box (a person said one was missed), whose detections the evaluation
+    does not count against the detector."""
 
     session: str
     stem: str
@@ -162,6 +182,16 @@ class LabeledFrame:
     unreviewed: list[Box] = field(default_factory=list)
     picture: Path | None = None
     ignore: list[list[float]] = field(default_factory=list)
+    spare: list[list[str] | str | None] = field(default_factory=list)
+    unlabeled: list[str] = field(default_factory=list)
+    origin: str = "user"
+    """Where its boxes come from: ``user`` (the annotations), ``pseudo``
+    or ``verified``."""
+
+    def spare_of(self, k: int) -> list[str] | str | None:
+        """Region ``k``'s classes (None: any; regions without an entry are
+        of any class)."""
+        return self.spare[k] if k < len(self.spare) else None
 
     @property
     def key(self) -> tuple[str, str, int]:
@@ -275,9 +305,31 @@ def pseudo_frames(folder: Path) -> tuple[list[LabeledFrame], list[LabeledFrame]]
                 [Box.from_json(b) for b in line["boxes"]],
                 picture=folder / line["picture"],
                 ignore=line["ignore"],
+                spare=line.get("spare", []),
+                unlabeled=line.get("unlabeled", []),
+                origin="pseudo",
             )
         )
     return split["train"], split["val"]
+
+
+def verified_frames(folder: Path) -> list[LabeledFrame]:
+    """The frames of ``folder/verified.jsonl``: boxes a person checked
+    (:mod:`agentzero.detect.verified`), all of them held out."""
+    from agentzero.detect.pseudo import read_manifest
+
+    return [
+        LabeledFrame(
+            line["source"],
+            line["entry"],
+            int(line["frame"]),
+            [Box.from_json(b) for b in line["boxes"]],
+            picture=folder / line["picture"],
+            unlabeled=line.get("unlabeled", []),
+            origin="verified",
+        )
+        for line in read_manifest(folder / "verified.jsonl")
+    ]
 
 
 def count_boxes(frames: list[LabeledFrame]) -> tuple[Counter, Counter]:
@@ -388,13 +440,16 @@ class DetectionDataset(torch.utils.data.Dataset):
     ``pixel_values`` is a float ``[3, size, size]`` in ``[0, 1]`` (D-FINE
     takes no mean/std normalization), ``target`` has ``class_labels``
     (``[N]``), ``boxes`` (``[N, 4]``, center and size as fractions of the
-    picture) and ``ignore`` (``[K, 4]`` the same way: a frame's ignore
-    regions, which follow every augmentation as boxes of class -1 do, for
-    :mod:`agentzero.detect.loss`), and ``meta`` the frame's key, its
-    original size and ``ignore``, its unreviewed model boxes as ``(class
-    index, xyxy fractions)`` and its ignore regions as ``(-1, xyxy
-    fractions)`` for the evaluation (right for pictures that are not
-    augmented). With ``paint``, the training's, unreviewed boxes are painted
+    picture), ``ignore`` (``[K, 4]`` the same way: a frame's ignore
+    regions, which follow every augmentation as boxes of a class under 0
+    do) and ``ignore_spare`` (bool ``[K, classes]``: the classes each may
+    be), for :mod:`agentzero.detect.loss`; and ``meta`` the frame's key,
+    its original size and ``ignore`` for the evaluation
+    (:func:`agentzero.detect.metrics.evaluate`, right for pictures that are
+    not augmented): its unreviewed model boxes as ``(class index, xyxy
+    fractions, "iou")``, its ignore regions as ``(class index or -1, xyxy
+    fractions, "cover")`` and its unlabeled classes as ``(class index,
+    None, "frame")``. With ``paint``, the training's, unreviewed boxes are painted
     over in the zoom-out's gray (:data:`agentzero.detect.augment.FILL`),
     unless one overlaps a person's box (IoU above 0.3, as the studio's
     Follow counts a box covered); with ``degrade``, a frame is read at a
@@ -416,6 +471,9 @@ class DetectionDataset(torch.utils.data.Dataset):
         self.frames = frames
         self.classes = classes
         self.index = {name: i for i, name in enumerate(classes)}
+        self.spare_sets: list[str | None] = [None, "small", *classes]
+        """What an ignore region of class ``-1 - k`` may be: any class
+        (``k`` 0), :data:`SMALL` (1) or one class."""
         self.cache = cache
         self.size = size
         self.transform = transform
@@ -462,9 +520,16 @@ class DetectionDataset(torch.utils.data.Dataset):
                 image[:, y0 : math.ceil(y1), x0 : math.ceil(x1)] = augment.FILL
         if self.degrade and random.random() < self.degrade:
             image = augment.degrade(image)
+        codes, regions = [], []
+        for k, region in enumerate(ignore):
+            spare = frame.spare_of(k)
+            for name in [spare] if spare is None or spare == "small" else spare:
+                if name is None or name == "small" or name in self.index:
+                    codes.append(-1 - self.spare_sets.index(name))
+                    regions.append(region)
+        ignore = torch.stack(regions) if regions else ignore[:0]
         labels = torch.tensor(
-            [self.index[box.cls] for box in boxes] + [IGNORE] * len(ignore),
-            dtype=torch.long,
+            [self.index[box.cls] for box in boxes] + codes, dtype=torch.long
         )
         return (
             tv_tensors.Image(image),
@@ -482,11 +547,20 @@ class DetectionDataset(torch.utils.data.Dataset):
             "height": image.shape[1],
             "width": image.shape[2],
             "ignore": [
-                (self.index[box.cls], box.xyxy())
+                (self.index[box.cls], box.xyxy(), "iou")
                 for box in frame.unreviewed
                 if box.cls in self.index
             ]
-            + [(IGNORE, [x, y, x + w, y + h]) for x, y, w, h in frame.ignore],
+            + [
+                (c, [x, y, x + w, y + h], "cover")
+                for k, (x, y, w, h) in enumerate(frame.ignore)
+                for c in self.spare_indices(frame.spare_of(k))
+            ]
+            + [
+                (self.index[name], None, "frame")
+                for name in frame.unlabeled
+                if name in self.index
+            ],
         }
         if self.mosaic and random.random() < self.mosaic:
             others = [self.load(random.randrange(len(self))) for _ in range(3)]
@@ -509,13 +583,31 @@ class DetectionDataset(torch.utils.data.Dataset):
             ],
             dim=1,
         ).reshape(-1, 4)
-        kept = labels != IGNORE
+        kept = labels >= 0
+        spare = torch.zeros((int((~kept).sum()), len(self.classes)), dtype=torch.bool)
+        for row, code in enumerate(labels[~kept].tolist()):
+            which = self.spare_sets[-1 - code]
+            if which is None:
+                spare[row] = True
+            else:
+                spare[row, self.spare_indices(which)] = True
         target = {
             "class_labels": labels[kept],
             "boxes": cxcywh[kept],
             "ignore": cxcywh[~kept],
+            "ignore_spare": spare,
         }
         return image.as_subclass(torch.Tensor), target, meta
+
+    def spare_indices(self, spare: list[str] | str | None) -> list[int]:
+        """The class indices an ignore region's ``spare`` stands for
+        (``[-1]``, any class, for None)."""
+        if spare is None:
+            return [IGNORE]
+        names = (
+            SMALL if spare == "small" else [spare] if isinstance(spare, str) else spare
+        )
+        return [self.index[n] for n in names if n in self.index]
 
 
 def collate(batch: list[tuple]) -> tuple[torch.Tensor, list[dict], list[dict]]:
