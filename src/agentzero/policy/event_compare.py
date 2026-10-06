@@ -109,10 +109,12 @@ class Run:
 
 def load_runs(folders: list[Path], set_name: str, names: list[str]) -> dict:
     """Each named run's :class:`Run` on a set, from the first folder that
-    scored it."""
+    scored it (a folder without scores yet is passed over)."""
     out = {}
     for name in names:
         for folder in folders:
+            if not (folder / "out.json").is_file():
+                continue
             rows = json.loads((folder / "out.json").read_text()).get(set_name, {})
             path = folder / f"{set_name}-{name}.npz"
             if name in rows:
