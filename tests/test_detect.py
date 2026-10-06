@@ -515,3 +515,46 @@ def test_spared_classes(tmp_path):
     assert chum.ap50 == 0.0 and egg.ap50 == 0.0
     # (their only detections are spared: nothing is counted for them)
     assert chum.detections == 1 and egg.detections == 1
+
+
+def test_targeted_check_choice():
+    from agentzero.detect.check import choose, wanted
+
+    rows = [
+        {"class": "golden_egg", "boxes": 12, "sources": 5},
+        {"class": "goldie", "boxes": 0, "sources": 0},
+        {"class": "chum", "boxes": 32, "sources": 4},
+        {"class": "steelhead_bomb", "boxes": 0, "sources": 0},
+    ]
+    need = wanted(rows)
+    # measured classes and classes no click can mark are not wanted
+    assert need == {"golden_egg": (8, 5), "goldie": (20, 0)}
+
+    def item(source, *classes):
+        return {"source": source, "boxes": [{"class": c} for c in classes]}
+
+    items = [
+        item("a", "chum", "chum"),
+        item("a", "goldie"),
+        item("b", "golden_egg", "golden_egg", "golden_egg"),
+        item("c", "goldie", "golden_egg"),
+    ]
+    picked = choose(items, need, 3)
+    # The frame with both first; then a Goldie from a source new to Goldies
+    # (a box and 3 for the source) before three eggs (egg sources are enough)
+    assert picked[0] is items[3] and picked[1] is items[1] and picked[2] is items[2]
+
+
+def test_dense_window_and_examples():
+    import numpy as np
+
+    from agentzero.detect.dense import window_of
+    from agentzero.detect.selfcheck import examples
+
+    # A Steelhead's window reaches a box above it (its bomb)
+    box = np.array([100.0, 100.0, 140.0, 180.0])
+    x0, y0, x1, y1 = window_of("steelhead", box)
+    assert y0 == 20.0 and y1 < 180.0 and x0 < 100.0 and x1 > 140.0
+    boxes = [{"entry": e} for e in ["a", "a", "a", "b", "c"]]
+    # One a job first, then a second
+    assert examples({"members": [0, 1, 2, 3, 4]}, boxes)[:3] == [0, 3, 4]

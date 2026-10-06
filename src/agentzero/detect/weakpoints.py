@@ -539,10 +539,15 @@ def in_wave_frames(entry: Path) -> np.ndarray:
 
 
 def detect_store(
-    checkpoint: Path, out: Path, entries: list[Path], min_score: float = 0.3
+    checkpoint: Path,
+    out: Path,
+    entries: list[Path],
+    min_score: float = 0.3,
+    step: int = 1,
+    name: str = "aim-detections.jsonl",
 ) -> Path:
-    """The detector on the store frames (448 x 252, 10 Hz) of ``entries``
-    inside their waves: ``<out>/aim-detections.jsonl``, a line a frame
+    """The detector on the store frames (448 x 252, 10 Hz; every ``step``-th)
+    of ``entries`` inside their waves: ``<out>/<name>``, a line a frame
     (``entry``, ``frame``, ``boxes`` at ``min_score`` or more, one a place).
     Entries already there are skipped, so a stopped run goes on."""
     from torchcodec.decoders import VideoDecoder
@@ -550,7 +555,7 @@ def detect_store(
     from agentzero.detect.check import one_a_place
     from agentzero.detect.model import Detector
 
-    path = out / "aim-detections.jsonl"
+    path = out / name
     out.mkdir(parents=True, exist_ok=True)
     done = set()
     if path.is_file():
@@ -563,7 +568,7 @@ def detect_store(
             name = entry.relative_to(STORE).as_posix()
             if name in done:
                 continue
-            frames = in_wave_frames(entry)
+            frames = in_wave_frames(entry)[::step]
             decoder = VideoDecoder(str(entry / "frames.mp4"), seek_mode="exact")
             lines = []
             for start in range(0, len(frames), 64):
@@ -672,6 +677,28 @@ def tracks(lines: list[dict]) -> list[dict]:
     return found
 
 
+def job_firing(entry: str) -> np.ndarray:
+    """bool per store frame of a corpus job: the IDM's ZR or R probability
+    0.5 or more in one of its three video frames (the corpus cache's
+    ``button_probs``, frame ``3 k`` at store frame ``k``)."""
+    from agentzero.data.controller import BUTTON_NAMES
+    from agentzero.policy.corpus import CACHE
+
+    probs = np.load(CACHE / "v4" / f"{entry}.npz")["button_probs"].astype(np.float32)
+    pressed = (
+        probs[:, [BUTTON_NAMES.index("zr"), BUTTON_NAMES.index("r")]].max(1) >= 0.5
+    )
+    frames = len(pressed) // 3
+    return pressed[: frames * 3].reshape(frames, 3).any(1)
+
+
+def fire_of(entry: str) -> np.ndarray:
+    """Firing per store frame: a session's true input, a job's IDM labels."""
+    if entry.startswith("sessions/"):
+        return firing(entry.split("/")[1])
+    return job_firing(entry)
+
+
 def firing(session: str) -> np.ndarray:
     """bool per store frame: ZR or R (a bomb) pressed in one of its three
     video frames, from the session's true input."""
@@ -708,24 +735,24 @@ def kills(detections: Path, min_length: int = 10) -> list[dict]:
     place in its box at every firing frame of its last second (``aim``:
     ``[u, v]`` in the box's units, 0 to 1 across it) and whether golden
     eggs were detected near its place in the 3 s after (``eggs``). A kill:
-    a track of 1 s or more whose class does not come back near its last
+    a track lasting 1 s or more (detections every frame or every few)
+    whose class does not come back near its last
     place for :data:`GONE` frames (1.5 s), ended away from the screen's edge and
     from a wave's end, with the crosshair on or near it in two firing
-    frames of its last second and firing in half of them."""
+    frames of its last second and firing in half of its frames there."""
     by_entry: dict[str, list[dict]] = {}
     for line in detections.open():
         row = json.loads(line)
         by_entry.setdefault(row["entry"], []).append(row)
     found = []
     for entry, lines in sorted(by_entry.items()):
-        session = entry.split("/")[1]
-        fire = firing(session)
+        fire = fire_of(entry)
         at = {line["frame"]: line["boxes"] for line in lines}
         meta = json.loads((STORE / entry / "meta.json").read_text())
         t = np.load(STORE / entry / "signals.npz")["t_s"]
         ends = [w["end_s"] for w in meta.get("waves") or []]
         for track in tracks(lines):
-            if len(track["frames"]) < min_length:
+            if track["frames"][-1] - track["frames"][0] < min_length:
                 continue
             last = np.array(track["boxes"][-1])
             cx, cy = (last[0] + last[2]) / 2, (last[1] + last[3]) / 2
@@ -743,7 +770,8 @@ def kills(detections: Path, min_length: int = 10) -> list[dict]:
                 v = (CROSSHAIR[1] - y0) / max(y1 - y0, 1e-6)
                 aim.append([round(u, 3), round(v, 3)])
             close = [a for a in aim if -0.25 <= a[0] <= 1.25 and -1.0 <= a[1] <= 1.25]
-            if len(aim) < LAST // 2 or len(close) < 2:
+            seen = sum(1 for k in track["frames"] if k > end - LAST)
+            if len(aim) < max(2, seen // 2) or len(close) < 2:
                 continue
             size = max(last[2] - last[0], last[3] - last[1])
             after = range(end + 1, end + 1 + GONE)
@@ -768,6 +796,15 @@ def kills(detections: Path, min_length: int = 10) -> list[dict]:
                     "box": [round(v, 4) for v in last],
                     "aim": close,
                     "eggs": eggs,
+                    "window": [
+                        [k, [round(v, 4) for v in box]]
+                        for k, box in zip(track["frames"], track["boxes"], strict=True)
+                        if k > end - LAST
+                    ],
+                    "track": [
+                        [k, [round(v, 4) for v in box]]
+                        for k, box in zip(track["frames"], track["boxes"], strict=True)
+                    ],
                 }
             )
     return found
@@ -977,13 +1014,38 @@ def main() -> None:
     parser.add_argument("--out", type=Path, default=OUT)
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--azu", action="store_true", help="detect: Azu's store jobs")
+    parser.add_argument("--step", type=int, default=1, help="detect: every n-th frame")
+    parser.add_argument(
+        "--every",
+        type=int,
+        default=1,
+        help="detect --azu: every n-th job (and every job of the held-out videos)",
+    )
     args = parser.parse_args()
     if args.command == "near":
         naming_sheet(args.out, args.seed)
     elif args.command == "detect":
-        entries = sorted(p.parent for p in (STORE / "sessions").glob("*/*/meta.json"))
-        detect_store(args.checkpoint, args.out, entries)
-        print("done; detections in", args.out / "aim-detections.jsonl")
+        if args.azu:
+            jobs = sorted(
+                p.parent
+                for p in STORE.glob("*/*/meta.json")
+                if p.parent.parent.name != "sessions"
+            )
+            held = pseudo.held_out_sources()
+            entries = [
+                job
+                for i, job in enumerate(jobs)
+                if i % args.every == 0 or f"video:{job.parent.name}" in held
+            ]
+            name = "aim-detections-azu.jsonl"
+        else:
+            entries = sorted(
+                p.parent for p in (STORE / "sessions").glob("*/*/meta.json")
+            )
+            name = "aim-detections.jsonl"
+        detect_store(args.checkpoint, args.out, entries, step=args.step, name=name)
+        print("done; detections in", args.out / name)
     else:
         found = kills(args.out / "aim-detections.jsonl")
         weak = offsets(found)

@@ -679,8 +679,22 @@ masks on and just above the bosses' pseudo-boxes, clustered into a naming
 sheet of at most 30 cards (`object-names-6w.json`), and where your
 crosshair sat on a boss while you fired just before it went (the detector's
 tracks on your sessions' store frames, your true ZR and R), its median per
-boss proposing a box checked on a yes/no sheet (`weak-aim-check.json`). The
-gate, the labels' check by eye and the numbers: `src/agentone/perception.md`.
+boss proposing a box checked on a yes/no sheet (`weak-aim-check.json`).
+`agentzero.detect.dense` samples the weak points where they show, the
+second before a kill (your sessions' kills with your true ZR and R, Azu's
+with the IDM's, at the store's 10 Hz): SAM 2 prompted on each boss and at
+the reticle (found on each frame: it moves with the aim), the masks that lie
+in that second more than seconds before, clustered into a naming sheet of
+at most 30 cards (`object-names-7d.json`). `agentzero.detect.selfcheck`
+groups the detector's own boxes of the lesser Salmonids, eggs, Goldies and
+players on training sessions and jobs for a yes/no sheet (`selfcheck.json`).
+Gate 1 is scored on boxes people made or checked only
+(`agentzero.detect.gate`): your boxes and the check pages' verdicts
+(`agentzero.detect.verified`; `check --need` picks the frames for the
+classes that cannot be measured yet, and a click on a thing with no box
+becomes a box through SAM 2). Ignore regions spare only the classes their
+thing may be. The gate, the labels' check by eye and the numbers:
+`src/agentone/perception.md`.
 
 ```bash
 uv run python -m agentzero.detect.pseudo manifest && uv run python -m agentzero.detect.pseudo decode
@@ -690,6 +704,13 @@ uv run python -m agentzero.detect.check --checkpoint runs/agentone/perception/de
 uv run python -m agentzero.detect.weakpoints near                 # runs/agentone/perception/weak/sheet-6w.html
 uv run python -m agentzero.detect.weakpoints detect --checkpoint runs/agentone/perception/det-a/last
 uv run python -m agentzero.detect.weakpoints aim                  # weak-aim.html, aim-kills.json
+uv run python -m agentzero.detect.weakpoints detect --checkpoint runs/agentone/perception/det-a/last --azu --every 6 --step 2
+uv run python -m agentzero.detect.dense                           # dense/sheet-7d.html
+uv run python -m agentzero.detect.selfcheck                       # selfcheck/selfcheck.html
+uv run python -m agentzero.detect.verified --check ~/Downloads/perception-check.json
+uv run python -m agentzero.detect.gate --checkpoint runs/agentone/perception/det-b/last --json gate.json
+uv run python -m agentzero.detect.check --checkpoint runs/agentone/perception/det-b/last --need gate.json \
+    --detections runs/agentone/perception/weak/aim-detections*.jsonl --out check-2.html
 ```
 
 ## Top-player video corpus

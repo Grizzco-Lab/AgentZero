@@ -31,6 +31,7 @@ import io
 import json
 import random
 import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -73,6 +74,37 @@ COLORS = {
     "goldie": "#e6a500",
 }
 """Box colours; the bosses red, the lesser Salmonids blue, else gray."""
+
+
+CLICK_CLASSES = (
+    "golden_egg",
+    "chum",
+    "cohock",
+    "snatcher",
+    "smallfry",
+    "goldie",
+    "player",
+    "dead_player",
+    "basket",
+    "steelhead",
+    "scrapper",
+    "steel_eel",
+    "stinger",
+    "flyfish",
+    "drizzler",
+    "drizzler_torpedo",
+    "maws",
+    "big_shot",
+    "big_shot_cannon",
+    "fish_stick",
+    "flipper_flopper",
+    "slammin_lid",
+    "griller",
+    "mudmouth",
+    "gold_mudmouth",
+)
+"""The classes a click on a picture may mark as missed (SAM 2 turns each
+click into a box, :mod:`agentzero.detect.verified`)."""
 
 
 def color(cls: str) -> str:
@@ -209,6 +241,10 @@ def card(k: int, item: dict) -> str:
         "test": "Azu's test video",
     }[item["set"]]
     listing = "".join(rows) or '<p class="none">No box at this score.</p>'
+    options = "".join(
+        f'<option value="{c}">{html.escape(c.replace("_", " "))}</option>'
+        for c in CLICK_CLASSES
+    )
     return f"""
 <section class="card" data-id="{k}">
   <div class="head"><span class="id">#{k + 1}</span><span class="tag {tag}">{label}</span>
@@ -219,6 +255,8 @@ def card(k: int, item: dict) -> str:
     <div class="side">
       <div class="boxes">{listing}</div>
       <label class="wrong"><input type="checkbox" name="missed"> Missed something</label>
+      <label class="click">Click what was missed, as <select name="as">{options}</select></label>
+      <div class="added"></div>
       <input type="text" name="note" placeholder="What is wrong or missed (optional)">
     </div>
   </div>
@@ -266,6 +304,12 @@ main { padding: 12px 16px 40px; display: grid; gap: 12px; }
 .box input:checked ~ * { text-decoration: line-through; color: var(--bad); }
 .none { margin: 0; color: var(--muted); }
 .wrong { display: flex; gap: 6px; align-items: center; font-weight: 600; }
+.click { display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: 13px; }
+.click select { font: inherit; }
+.added { display: flex; flex-wrap: wrap; gap: 4px; font-size: 12.5px; }
+.added span { padding: 1px 6px; border-radius: 10px; border: 1px solid var(--bad); color: var(--bad); }
+.pic { cursor: crosshair; }
+.pic circle { fill: none; stroke: #00ff7f; stroke-width: 3; vector-effect: non-scaling-stroke; }
 input[type=checkbox] { width: 17px; height: 17px; }
 input[type=text] { font: inherit; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--line);
   background: var(--bg); color: var(--fg); width: 100%; }
@@ -286,15 +330,46 @@ function collect() {
       return { ...b, wrong: w };
     });
     const isMissed = card.querySelector("[name=missed]").checked;
-    missed += isMissed;
     const note = card.querySelector("[name=note]").value.trim();
-    card.classList.toggle("is-wrong", isMissed || marks.some((b) => b.wrong));
-    return { ...f, boxes: marks, missed: isMissed, note };
+    const added = clicks[k] || [];
+    missed += isMissed || added.length > 0;
+    card.classList.toggle("is-wrong", isMissed || added.length > 0 || marks.some((b) => b.wrong));
+    return { ...f, boxes: marks, missed: isMissed || added.length > 0, note, added };
   });
   document.querySelector("#count").textContent =
     `${wrong} of ${boxes} boxes wrong, ${missed} of ${frames.length} frames missing something`;
   return { run: document.body.dataset.run, checkpoint: document.body.dataset.checkpoint,
            min_score: Number(document.body.dataset.minScore), frames };
+}
+const clicks = {};
+function drawClicks(card) {
+  const k = Number(card.dataset.id);
+  const svg = card.querySelector(".pic svg");
+  svg.querySelectorAll("circle, .clicked").forEach((n) => n.remove());
+  const [w, h] = FRAMES[k].size;
+  const list = card.querySelector(".added");
+  list.innerHTML = "";
+  (clicks[k] || []).forEach((c, i) => {
+    const dot = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    dot.setAttribute("cx", c.x * w); dot.setAttribute("cy", c.y * h); dot.setAttribute("r", 14);
+    svg.appendChild(dot);
+    const chip = document.createElement("span");
+    chip.textContent = `${c.class.replace(/_/g, " ")} ✕`;
+    chip.title = "remove";
+    chip.addEventListener("click", () => { clicks[k].splice(i, 1); drawClicks(card); save(); });
+    list.appendChild(chip);
+  });
+}
+for (const card of cards) {
+  card.querySelector(".pic").addEventListener("click", (event) => {
+    const k = Number(card.dataset.id);
+    const rect = card.querySelector(".pic img").getBoundingClientRect();
+    const x = (event.clientX - rect.left) / rect.width, y = (event.clientY - rect.top) / rect.height;
+    if (x < 0 || x > 1 || y < 0 || y > 1) return;
+    (clicks[k] = clicks[k] || []).push({ class: card.querySelector("[name=as]").value,
+      x: Math.round(x * 1e4) / 1e4, y: Math.round(y * 1e4) / 1e4 });
+    drawClicks(card); save();
+  });
 }
 function save() { try { localStorage.setItem(KEY, JSON.stringify(collect())); } catch (e) {} }
 try {
@@ -308,6 +383,7 @@ try {
     });
     card.querySelector("[name=missed]").checked = !!got.missed;
     card.querySelector("[name=note]").value = got.note || "";
+    if (got.added && got.added.length) { clicks[got.id] = got.added; drawClicks(card); }
   }
 } catch (e) {}
 collect();
@@ -322,7 +398,13 @@ document.querySelector("#save").addEventListener("click", () => {
 """
 
 
-def page(items: list[dict], checkpoint: str, min_score: float, run: str) -> str:
+def page(
+    items: list[dict],
+    checkpoint: str,
+    min_score: float,
+    run: str,
+    file: str = "perception-check.json",
+) -> str:
     frames = [
         {k: v for k, v in item.items() if k not in ("jpeg", "path")} | {"id": i}
         for i, item in enumerate(items)
@@ -331,9 +413,11 @@ def page(items: list[dict], checkpoint: str, min_score: float, run: str) -> str:
         f"{len(items)} frames the detector never trained on: your held-out sessions, Azu's held-out "
         f"videos and Azu's test video. Its boxes at score {min_score:.2f} or more are drawn "
         "(red: bosses, blue: lesser Salmonids, yellow: eggs, pink: players, white: the basket). "
-        "Tick a box that is wrong (wrong class, or nothing there); tick Missed where a thing a "
+        "Tick a box that is wrong (wrong class, or nothing there); click on a thing that has no box "
+        "(pick its class first: each click marks one, a click on its chip removes it), or tick Missed "
+        "where a thing a "
         "decision needs has no box (a boss, its weak point, an egg, the basket, a teammate), and "
-        "say what in the note. Your ticks stay in this browser; Save writes perception-check.json."
+        f"say what in the note. Your ticks stay in this browser; Save writes {file}."
     )
     cards = "".join(card(i, item) for i, item in enumerate(items))
     script = SCRIPT.replace("%FRAMES%", json.dumps(frames, ensure_ascii=False))
@@ -341,10 +425,10 @@ def page(items: list[dict], checkpoint: str, min_score: float, run: str) -> str:
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Perception check</title><style>{STYLE}</style></head>
-<body data-file="perception-check.json" data-run="{html.escape(run)}" data-checkpoint="{html.escape(checkpoint)}" data-min-score="{min_score}">
+<body data-file="{file}" data-run="{html.escape(run)}" data-checkpoint="{html.escape(checkpoint)}" data-min-score="{min_score}">
 <header><h1>Perception check</h1><span class="note">{html.escape(note)}</span>
 <span class="count" id="count"></span>
-<button class="primary" id="save">Save perception-check.json</button></header>
+<button class="primary" id="save">Save {file}</button></header>
 <main>{cards}
 </main>
 <script>{script}</script></body></html>
@@ -398,6 +482,199 @@ def build(
     return items
 
 
+def wanted(
+    gate_rows: list[dict], boxes: int = 20, sources: int = 3
+) -> dict[str, tuple[int, int]]:
+    """Per detector class gate 1 cannot measure yet (a gate's rows,
+    :mod:`agentzero.detect.gate`): the boxes it lacks and its sources."""
+    need = {}
+    for row in gate_rows:
+        if row["class"] not in CLICK_CLASSES:
+            continue
+        if row["boxes"] < boxes or row["sources"] < sources:
+            need[row["class"]] = (max(0, boxes - row["boxes"]), row["sources"])
+    return need
+
+
+def pool(
+    detections: list[Path],
+    need: dict[str, tuple[int, int]],
+    per_source: int = 10,
+    gap: int = 30,
+) -> list[dict]:
+    """Held-out store frames worth checking: where a detector's boxes
+    (score 0.4 or more, :func:`agentzero.detect.weakpoints.detect_store`)
+    hold the classes ``need`` names, the most such boxes first, at most
+    ``per_source`` a session or video, :data:`gap` store frames apart."""
+    held = pseudo.held_out_sources()
+    by_source: dict[str, list[tuple[float, dict]]] = {}
+    for path in detections:
+        if not path.is_file():
+            continue
+        for line in path.open():
+            row = json.loads(line)
+            entry = row["entry"]
+            source = (
+                f"session:{entry.split('/')[1]}"
+                if entry.startswith("sessions/")
+                else f"video:{entry.split('/')[0]}"
+            )
+            if source not in held:
+                continue
+            value = sum(
+                1 for b in row["boxes"] if b["class"] in need and b["score"] >= 0.4
+            )
+            if value:
+                by_source.setdefault(source, []).append(
+                    (value, row | {"source": source})
+                )
+    chosen = []
+    for source, rows in by_source.items():
+        rows.sort(key=lambda r: -r[0])
+        taken: list[dict] = []
+        for _, row in rows:
+            if len(taken) >= per_source:
+                break
+            if any(
+                t["entry"] == row["entry"] and abs(t["frame"] - row["frame"]) < gap
+                for t in taken
+            ):
+                continue
+            taken.append(row)
+        chosen += taken
+    return chosen
+
+
+def choose(
+    items: list[dict], need: dict[str, tuple[int, int]], count: int, per_source: int = 4
+) -> list[dict]:
+    """Greedily the ``count`` frames whose boxes cover most of what ``need``
+    lacks: a box of a class counts while the class still lacks boxes, a
+    source new to a class with fewer than 3 counts 3 more."""
+    left = {c: n for c, (n, _) in need.items()}
+    sources = {c: set() for c in need}
+    have = {c: s for c, (_, s) in need.items()}
+    picked: list[dict] = []
+    used: dict[str, int] = {}
+    while len(picked) < count:
+        best, best_gain = None, 0.0
+        for item in items:
+            if item in picked or used.get(item["source"], 0) >= per_source:
+                continue
+            gain = 0.0
+            for c in need:
+                n = sum(1 for b in item["boxes"] if b["class"] == c)
+                if not n:
+                    continue
+                gain += min(n, left[c])
+                if have[c] + len(sources[c]) < 3 and item["source"] not in sources[c]:
+                    gain += 3
+            if gain > best_gain:
+                best, best_gain = item, gain
+        if best is None:
+            break
+        picked.append(best)
+        used[best["source"]] = used.get(best["source"], 0) + 1
+        for c in need:
+            n = sum(1 for b in best["boxes"] if b["class"] == c)
+            if n:
+                left[c] = max(0, left[c] - n)
+                sources[c].add(best["source"])
+    return picked
+
+
+def build_targeted(
+    checkpoint: Path,
+    out: Path,
+    min_score: float,
+    seed: int,
+    gate_json: Path,
+    detections: list[Path],
+    count: int = 30,
+) -> list[dict]:
+    """A check page of ``count`` held-out frames chosen for the classes gate
+    1 cannot measure yet (:func:`wanted`, :func:`pool`, :func:`choose`):
+    candidates from the detections of the held-out sessions and Azu's
+    held-out videos, the pseudo-boxes' held-out frames and 40 frames of the
+    test video; their pictures kept under ``<perception>/verified/pool``,
+    each frame's ``picture`` relative to ``<perception>``."""
+    from agentzero.state.discover import source_frames
+    from agentzero.state.store import STORE
+
+    rng = random.Random(seed)
+    need = wanted(json.loads(gate_json.read_text())["rows"])
+    root = pseudo.OUT.parent
+    pool_dir = root / "verified" / "pool"
+    candidates = []
+    rows = pool(detections, need)
+    by_entry: dict[str, list[dict]] = {}
+    for row in rows:
+        by_entry.setdefault(row["entry"], []).append(row)
+    for entry, mine in sorted(by_entry.items()):
+        frames = sorted({r["frame"] for r in mine})
+        missing = [
+            k for k in frames if not (pool_dir / entry / f"{k:05d}.jpg").is_file()
+        ]
+        if missing:
+            for k, picture in zip(
+                missing, source_frames(STORE, entry, missing), strict=True
+            ):
+                path = pool_dir / entry / f"{k:05d}.jpg"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                Image.fromarray(picture).save(path, "JPEG", quality=93)
+        for r in mine:
+            candidates.append(
+                {
+                    "set": "sessions" if entry.startswith("sessions/") else "videos",
+                    "source": r["source"],
+                    "entry": entry,
+                    "frame": r["frame"],
+                    "path": str(pool_dir / entry / f"{r['frame']:05d}.jpg"),
+                }
+            )
+    for frames in held_out_frames(pseudo.OUT).values():
+        candidates += frames
+    video, region, times = test_video_times(rng, 40)
+    for t in times:
+        path = pool_dir / TEST_VIDEO / f"{t:09.2f}.jpg"
+        if not path.is_file():
+            image = grab(video, t, region)
+            if image is None:
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            image.save(path, "JPEG", quality=93)
+        candidates.append(
+            {"set": "test", "source": f"video:{TEST_VIDEO}", "t": t, "path": str(path)}
+        )
+    detector = Detector(checkpoint)
+    detector.load("cuda" if torch.cuda.is_available() else "cpu")
+    for item in candidates:
+        with Image.open(item["path"]) as image:
+            item["boxes"] = detect(detector, image.convert("RGB"), min_score)
+    items = choose(candidates, need, count)
+    items.sort(
+        key=lambda f: (
+            f["set"] != "sessions",
+            f["set"] != "videos",
+            f["source"],
+            f.get("frame", 0),
+            f.get("t", 0),
+        )
+    )
+    for item in items:
+        image = Image.open(item["path"]).convert("RGB")
+        item["size"] = list(image.size)
+        item["jpeg"] = jpeg(image)
+        item["picture"] = str(Path(item.pop("path")).relative_to(root))
+    run = f"{checkpoint.parent.name}-need-seed{seed}"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(
+        page(items, str(checkpoint), min_score, run, "perception-check-2.json")
+    )
+    print("classes wanted:", {c: n for c, (n, _) in need.items()}, file=sys.stderr)
+    return items
+
+
 def main() -> None:
     """Command line entry point."""
     parser = argparse.ArgumentParser(description="The perception check page.")
@@ -407,10 +684,31 @@ def main() -> None:
     parser.add_argument("--min-score", type=float, default=0.4)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--per-set", type=int, default=PER_SET)
-    args = parser.parse_args()
-    items = build(
-        args.checkpoint, args.pseudo, args.out, args.min_score, args.seed, args.per_set
+    parser.add_argument(
+        "--need",
+        type=Path,
+        help="a gate's rows (gate.py --json): pick frames for the classes it cannot measure",
     )
+    parser.add_argument("--detections", type=Path, nargs="*", default=[])
+    args = parser.parse_args()
+    if args.need:
+        items = build_targeted(
+            args.checkpoint,
+            args.out,
+            args.min_score,
+            args.seed,
+            args.need,
+            args.detections,
+        )
+    else:
+        items = build(
+            args.checkpoint,
+            args.pseudo,
+            args.out,
+            args.min_score,
+            args.seed,
+            args.per_set,
+        )
     boxes = sum(len(i["boxes"]) for i in items)
     print(f"done; {len(items)} frames, {boxes} boxes: {args.out}")
 

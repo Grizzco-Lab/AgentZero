@@ -10,7 +10,9 @@ is nothing (or another class, where the note says so: :data:`NOTES`); a
 class the note says was missed is ``unlabeled`` on that frame (its
 detections there are not counted against a detector, its misses not
 either). The frames are the pseudo-boxes' held-out pictures, and frames of
-the test video grabbed again at their times.
+the test video grabbed again at their times. A click on a picture (a
+thing with no box, its class picked) becomes a box: SAM 2 prompted there
+(:func:`clicked`).
 
 ``<out>/verified.jsonl``: per frame ``{"entry", "frame", "source", "set",
 "split": "val", "picture", "size", "boxes", "unlabeled"}`` (boxes ``by:
@@ -75,6 +77,53 @@ def test_picture(out: Path, t: float) -> Path:
     return path
 
 
+CLICK_MAX_AREA = 0.25
+"""Largest box a click may become, as a share of the picture."""
+
+
+def clicked(image: Image.Image, added: list[dict]) -> list[dict]:
+    """Boxes from the clicks on a picture (``{"class", "x", "y"}``,
+    fractions): SAM 2.1 tiny prompted at each click, its best scored mask
+    of the three no larger than :data:`CLICK_MAX_AREA`, the mask's box."""
+    import numpy as np
+    import torch
+
+    from agentzero.detect.dense import Prompter
+    from agentzero.state.discover import boxes_of
+
+    global _PROMPTER
+    if _PROMPTER is None:
+        _PROMPTER = Prompter(torch.device("cpu"))
+    picture = torch.from_numpy(np.asarray(image).copy())[None]
+    width, height = image.size
+    points = np.array([[c["x"] * width, c["y"] * height] for c in added], np.float32)
+    masks, scores = _PROMPTER.masks(picture, [points])[0]
+    found = []
+    for n, click in enumerate(added):
+        mine = masks[3 * n : 3 * n + 3]
+        area = mine.flatten(1).float().mean(1)
+        score = scores[3 * n : 3 * n + 3].clone()
+        score[(area > CLICK_MAX_AREA) | (area == 0)] = -1
+        best = int(score.argmax())
+        if score[best] < 0:
+            continue
+        x0, y0, x1, y1 = boxes_of(mine[best : best + 1])[0].tolist()
+        found.append(
+            {
+                "class": click["class"],
+                "x": round(x0 / width, 5),
+                "y": round(y0 / height, 5),
+                "w": round((x1 - x0) / width, 5),
+                "h": round((y1 - y0) / height, 5),
+                "by": "user-click",
+            }
+        )
+    return found
+
+
+_PROMPTER = None
+
+
 def from_check(check: Path, out: Path, pseudo_dir: Path = pseudo.OUT) -> list[dict]:
     """The verified frames of a check page's saved file (see the module)."""
     saved = json.loads(check.read_text())
@@ -82,7 +131,21 @@ def from_check(check: Path, out: Path, pseudo_dir: Path = pseudo.OUT) -> list[di
     frames = []
     for frame in saved["frames"]:
         note = notes.get(frame["id"] + 1, {})
-        if frame["set"] == "test":
+        if frame.get("picture"):
+            source_path = pseudo.OUT.parent / frame["picture"]
+            if frame["set"] == "test":
+                entry, number = (
+                    f"{TEST_VIDEO}/t{frame['t']:.2f}",
+                    round(frame["t"] * 30),
+                )
+            else:
+                entry, number = frame["entry"], frame["frame"]
+            target = out / "frames" / entry / source_path.name
+            if not target.is_file():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source_path, target)
+            source_path = target
+        elif frame["set"] == "test":
             source_path = test_picture(out, frame["t"])
             entry, number = f"{TEST_VIDEO}/t{frame['t']:.2f}", round(frame["t"] * 30)
         else:
@@ -112,6 +175,8 @@ def from_check(check: Path, out: Path, pseudo_dir: Path = pseudo.OUT) -> list[di
             )
         with Image.open(source_path) as image:
             size = list(image.size)
+            if frame.get("added"):
+                boxes += clicked(image.convert("RGB"), frame["added"])
         frames.append(
             {
                 "entry": entry,

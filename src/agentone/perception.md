@@ -21,22 +21,25 @@ decisions. ev1 would have failed G1b's probe at once.
 Held out the way the policies are held out, so that G1b can be read on the
 same frames:
 
-| Set | What | Truth |
-|---|---|---|
-| Your held-out sessions | `splits.json`'s 9 `val` sessions (27 and 30 September) and the two sessions whose boxes the detector holds out (2026-09-25_13-06-16 at 360p, 11-26-22) | your boxes on the last two (45 frames); elsewhere the pseudo-boxes |
-| Azu's held-out videos | a7UaqbyTfiI, wq-8vgDmcig (the encoder's and the event policy's validation videos) | the pseudo-boxes |
-| Azu's test video | KD6OO2oZyxA, which nothing has trained on | your eyes: the check page |
+| Set | What |
+|---|---|
+| Your held-out sessions | `splits.json`'s 9 `val` sessions (27 and 30 September) and the two sessions whose boxes the detector holds out (2026-09-25_13-06-16 at 360p, 11-26-22) |
+| Azu's held-out videos | a7UaqbyTfiI, wq-8vgDmcig (the encoder's and the event policy's validation videos) |
+| Azu's test video | KD6OO2oZyxA, which nothing has trained on |
 
 Nothing of these trains the detector: not their boxes, not their pseudo-boxes
 (`agentzero.detect.pseudo.held_out_sources`).
 
-**Truth, and what it cannot see.** Your boxes are complete on their frames.
-The pseudo-boxes are the named masks of the store-wide pass (below): every
-2 s of your sessions and every 4 s of Azu's store jobs, only masks of 0.03%
-to 12% of the frame, so a far Steelhead (under about 17 pixels across at
-720p) or a Maws filling the screen is never truth there. On those
-frames everything else that is a thing (Chums, eggs, mixed groups) is an
-ignore region: a detection on it counts neither way.
+**Truth: only boxes people made or checked** (`agentzero.detect.gate`):
+your boxes of the two held-out sessions (45 frames), and the check pages'
+frames (`agentzero.detect.verified`): every box you did not tick wrong, a
+box your note gives another class, every click on a thing that had no box
+(SAM 2 turns it into a box). A class your note says was missed and you did
+not click is *unlabeled* on that frame: its detections there count neither
+way. The pseudo-boxes of the held-out frames are no truth: on the first
+check page the detector's Scrappers were 5 of 21 right and its Steelheads 2
+of 8 where the pseudo-boxes, with every other thing an ignore region, had
+put them at 0.78 and 0.89 AP50.
 
 **A verdict needs truth.** A class is scored only with at least 20 held-out
 boxes from at least 3 held-out sessions or videos; below that it is
@@ -211,7 +214,66 @@ verdicts per crop in `runs/agentone/perception/pseudo-check.json`. No
 pseudo-boxes: golden_egg, goldie, smallfry, chum, cohock, snatcher,
 dead_player, big_shot, drizzler_torpedo, gold_mudmouth, the Kings.
 
-## Status (2 October)
+## Status (6 October): checked boxes only
+
+| Class | Target R@P80 / AP50 | det-a | det-b | Checked boxes (sources) | Verdict (det-b) |
+|---|---|---|---|---|---|
+| steel_eel | 0.7 / 0.6 | 0.25 / 0.57 | 0.43 / 0.51 | 28 (5) | fail |
+| player | 0.7 / 0.6 | 0.04 / 0.29 | 0.17 / 0.27 | 23 (7) | fail |
+| stinger | 0.7 / 0.6 | 0.18 / 0.34 | 0.14 / 0.21 | 22 (3) | fail |
+| chum | 0.5 / 0.4 | 0.06 / 0.08 | 0.03 / 0.09 | 32 (4) | fail |
+| basket | 0.9 / 0.8 | 0.59 / 0.79 | 0.23 / 0.61 | 17 (5) | unmeasured |
+| flyfish | 0.7 / 0.6 | 0.92 / 0.92 | 0.25 / 0.73 | 12 (4) | unmeasured |
+| golden_egg | 0.7 / 0.6 | 0.42 / 0.43 | 0.17 / 0.33 | 12 (5) | unmeasured |
+| cohock | 0.5 / 0.4 | 0.12 / 0.13 | 0.12 / 0.15 | 8 (3) | unmeasured |
+| griller, slammin_lid | 0.6 / 0.5 | 0.14 / 0.50, 0.14 / 0.15 | 0.14 / 0.43, 0.14 / 0.17 | 7 (2), 7 (3) | unmeasured |
+| scrapper, big_shot_cannon | | 0.33 / 0.53, 0.33 / 0.61 | 0.33 / 0.50, 0.17 / 0.53 | 6 (4), 6 (3) | unmeasured |
+| smallfry | 0.5 / 0.4 | 0 / 0 | 0 / 0 | 30 (2) | unmeasured |
+| the rest (steelhead 2, drizzler 3, fish_stick 2, snatcher 2, flipper_flopper 1; none of maws, mudmouth, goldie, dead_player, big_shot, drizzler_torpedo, the weak points) | | | | | unmeasured |
+
+0 of 32 classes pass, 4 fail, 28 cannot be measured yet. The checked
+frames are 30 of the first check page (picked from det-a's boxes, so a
+detector that finds what det-a missed is counted wrong there: det-b's
+drops are partly that) and 45 of your boxes; the second check page
+(below) is for the classes without enough.
+
+**What the check page said** (det-a, boxes at 0.4 or more, 152 boxes on
+30 frames): 98 right. By class: golden eggs 5 of 5, players 10 of 11,
+baskets 17 of 19, Flyfish 12 of 14, Grillers 7 of 7, Steel Eels 27 of 40,
+Big Shot cannons 6 of 12, Steelheads 2 of 8, Scrappers 5 of 21 (on stage
+crates and Chums). Missed: golden eggs on 6 frames ("a whole bunch" on
+one), a Drizzler, a Mudmouth, a Scrapper, a teammate.
+
+**det-b** (`ag1-perc-det-b`, 60 epochs on win11): det-a's recipe with
+(1) ignore regions that spare only the classes their thing may be (a Chum
+nobody boxed spares chum, not steelhead: sparing every class let the
+bosses' classes spread over the lesser Salmonids and the crates); (2) the
+Maws' pseudo-boxes out (you found the detector's Maws were none); (3) the
+detector's own boxes at 0.6 or more of lesser Salmonids, eggs and players
+on the pseudo frames as labels (56 eggs, 176 players, 28 Cohocks, 6
+Chums). On the checked boxes it is no better: the eggs, players and lesser
+Salmonids still come from one 15-second clip, and the checked frames are
+too few to tell two models apart (one to five boxes a class for most). The
+ignore-region ablation (`ag1-perc-det-noign`, every pseudo frame's thing
+learned as background): on the pseudo-boxes 0.64 / 0.70 / 0.04 mAP50 (your
+sessions, Azu's videos, your boxes) against det-a's 0.69 / 0.77 / 0.11.
+
+**Three sheets for you** (each at most 30 cards):
+
+1. `runs/agentone/perception/check-2.html`: 30 held-out frames picked for
+   the classes that cannot be measured (Goldies, Drizzlers, Steelheads,
+   Snatchers, Mudmouths, Maws, Big Shots, Slammin' Lids, Grillers,
+   Flipper-Floppers, Fish Sticks), det-b's boxes at 0.35 or more (215).
+   Tick what is wrong, and now click on a thing with no box (its class
+   picked beside the picture): a click becomes a checked box. Save writes
+   `perception-check-2.json`.
+2. `runs/agentone/perception/selfcheck/selfcheck.html`: 28 groups of det-a's
+   boxes of Chums, Cohocks, Snatchers, golden eggs, Goldies and players on
+   your training sessions and Azu's training jobs (on many stages), yes or
+   no a group; a yes makes its boxes labels. Save writes `selfcheck.json`.
+3. `runs/agentone/perception/dense/sheet-7d.html`: the weak points (below).
+
+## Earlier: the pseudo-boxes as truth (2 October, superseded)
 
 `ag1-perc-det` (win11, 45 min): D-FINE-S from Objects365/COCO on your 437
 training frames and the 805 pseudo-boxes' training frames, ignore regions
@@ -289,7 +351,61 @@ comes 3 to 4 s after the last. So the 1.1 s the bomb's green region shows
 (your number) cannot be checked against the data yet; once the class has
 labels, the runs of its boxes in the 30 fps recordings measure it.
 
-**Candidates now, from two cheap sources** (`agentzero.detect.weakpoints`):
+**Your verdicts so far.** On the aim sheet (`weak-aim-check.json`, the
+median aim proposed as the weak point): yes for the Stinger (4 of 4, its
+bottom pot), the Slammin' Lid (3 of 4, just over the lid) and the Griller
+(3 of 4; "the red meat is the weak point"); no for the Steel Eel, the
+Steelhead ("the green half-circle, usually at the corner of the bounding
+box") and the Scrapper (0 of 4 each: a median over kills cannot hold a
+weak point that moves on its boss); the Maws' cards were no Maws at all,
+and a Mudmouth "only sub-weapon can cause damage". You confirmed what the
+first sheet (sheet-6w) showed: a weak point is hit almost as soon as it
+shows, and in all your labelling you never saw a frame with the Steel
+Eel's or the Scrapper's weak point.
+
+**Dense sampling around kills: the core** (`agentzero.detect.dense`,
+`ag1-weak-dense`, sheet `runs/agentone/perception/dense/sheet-7d.html`, 30
+cards, saves `object-names-7d.json`). The exposure lasts about a second and
+the kill follows within it, so the frames are the store's (10 Hz) in each
+kill's last 1.2 s and, for contrast, 3 to 1.9 s before it:
+
+- **Kills:** 569, a boss's track that ends while the player fires at it
+  (169 in your 27 sessions with your true ZR and R; 400 in 135 of Azu's
+  jobs, every 6th and every job of his two held-out videos, with the IDM's
+  ZR and R, det-a run on his store frames at 5 Hz, `ag1-weak-azu`). Most are
+  Steel Eels (180), Scrappers (100), Slammin' Lids (91), Steelheads (64);
+  few Drizzlers (9) and Flyfish (27).
+- **The reticle moves:** the masks you named "crosshair" lie from 0.31 to
+  0.63 of the height (5th to 95th percentile), so it is found on each frame
+  (a ring with a dot matched along the screen's middle strip) before
+  anything is prompted at it; where it matches at 0.5 or more it lands
+  within 6 pixels of a named crosshair 78% of the time.
+- **Candidates:** SAM 2 prompted on a 4 x 4 grid over the boss's window and
+  at the reticle: masks at most half the boss, at most 4 a frame, the ones
+  holding the reticle first; the reticle's own masks left out (24 pixels
+  across or less, centred within 7 of it). 39,573 candidates; 1,612 bomb
+  throws add the masks under the reticle as the bomb leaves.
+- **The sheet:** per boss, the groups that lie most in the last second
+  (against 2 to 3 s before), most under the reticle and are tightest, from
+  3 kills and 3 jobs or more; the hit effect where the shots land (a spiky
+  burst: median solidity under 0.8, small) is left out. By eye: the
+  Steelhead's green dome on its head (#113, 10 masks in 5 jobs) is there;
+  the Stinger's pots, the Flyfish's open launcher glowing green, the
+  Griller's inside are likely; the Scrapper's and the Steel Eel's cards
+  show their plates and heads more than a driver. Name what each shows.
+
+**The Maws, rebuilt: not yet.** Its pseudo-boxes are out of training (none
+were Maws). The 569 kills hold one Maws track, and the frames 0.6 to 1.4 s
+after 1,612 bomb throws (`ag1-weak-after`: big things low in the picture,
+where a Maws bursts up on the bomb thrown at its mark) gave the bomb's own
+burst and the player's back, no Maws; nor did the candidates nearest the
+five Maws crops you could tell from round 5b. A close Maws is larger than
+the pass's masks ever were (12% of the frame), so the next source is the
+frames where one surfaces under the player: a death or a jump right after a
+ground mark, or the sound of it surfacing (the store keeps each job's
+audio).
+
+**Two earlier sources** (`agentzero.detect.weakpoints`):
 
 1. **Masks near bosses** (`ag1-weak-near2`, sheet
    `runs/agentone/perception/weak/sheet-6w.html`, 29 cards, saves
