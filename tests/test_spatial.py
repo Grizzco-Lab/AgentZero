@@ -349,3 +349,79 @@ def test_the_live_encoder_makes_the_packs_grid(tmp_path):
     stored = quantize(project(cells, net.mean, net.components, net.std))
     assert live.shape == (1, 9, 16, 4) and live.dtype == torch.int8
     assert (live[0].int() - stored[0].int()).abs().max() <= 1  # bfloat16 rounding
+
+
+def test_combinations_round_trip_and_hold():
+    from agentzero.policy.event_eval import bits_of, change_share, fit_joint_hold
+    from agentzero.policy.events import ComboSampler, combo_of
+
+    held = np.zeros((4, len(BUTTON_NAMES)), bool)
+    buttons = [BUTTON_NAMES.index(n) for n in ("zl", "b", "a", "r")]
+    held[1, buttons[0]] = True
+    held[2, buttons[1]] = held[2, buttons[3]] = True
+    combo = combo_of(held, buttons)
+    assert combo.tolist() == [0, 1, 10, 0]
+    assert (bits_of(combo, 4) == held[:, buttons]).all()
+    rng = np.random.default_rng(0)
+    probs = np.tile(np.eye(4)[[2]], (3, 1))  # always combination 2
+    drawing = ComboSampler(3, 0.0, min_hold=2, rng=rng)
+    first = [drawing.step(probs) for _ in range(5)]
+    assert [f.tolist() for f in first[:2]] == [[0, 0, 0]] * 2  # held from rest
+    assert all((f == 2).all() for f in first[2:])  # past the min hold, drawn
+    drawing.hold = 1.0
+    other = np.tile(np.eye(4)[[3]], (3, 1))
+    assert all((drawing.step(other) == 2).all() for _ in range(5))  # kept
+    # A hold fitted to a truth that changes every tenth frame
+    b, t = 6, 2000
+    truth = np.repeat(np.arange(t // 10) % 4, 10)[None].repeat(b, 0)
+    mask = np.ones((b, t), bool)
+    flat = np.full((b, t, 4), 0.25)
+    hold = fit_joint_hold(flat, truth, mask)
+    from agentzero.policy.event_eval import draw_joint
+
+    got = change_share(draw_joint(flat, hold, seed=1), mask)
+    assert abs(got - change_share(truth, mask)) < 0.02
+
+
+def test_the_joint_head_learns_combinations():
+    torch.manual_seed(0)
+    config = replace(TINY, spatial=0, joint=("zl", "b", "a", "r"))
+    model = build_event_policy(config)
+    assert model.joint_head.out_features == 16
+    tokens, inputs = tiny_inputs(2, 5)
+    del inputs["spatial"]
+    t = 5
+    batch = inputs | {
+        "mask": torch.ones(2, t, dtype=torch.bool),
+        "count": torch.ones(2, t + 1, dtype=torch.bool),
+        "zr": torch.zeros(2, t + 1, dtype=torch.bool),
+        "move": torch.zeros(2, t + 1, dtype=torch.bool),
+        "push": torch.full((2, t), -1),
+        "start": torch.zeros(2, t, dtype=torch.bool),
+        "buttons": torch.zeros(2, t, len(BUTTON_NAMES)),
+        "sticks": torch.full((2, t, 4), 2100.0),
+        "gyro": torch.zeros(2, t, 3),
+        "turn_coef": torch.tensor([[7.7, -0.01, -4.9]] * 2),
+        "combo": torch.randint(0, 16, (2, t)),
+    }
+    outputs = model.forward_events(tokens, inputs)
+    losses = event_loss(outputs, targets(batch), batch, None, torch.full((4,), 0.1))
+    assert torch.isfinite(losses["joint"]) and losses["joint"] > 2.0  # about ln 16
+    losses["total"].backward()
+    assert model.joint_head.weight.grad.abs().sum() > 0
+    assert build_event_policy(replace(config, joint=())).joint_head is None
+
+
+def test_combo_scores_read_the_null_share():
+    from agentzero.policy.event_eval import combo_scores, main_combo
+
+    held = np.zeros((1, 10, len(BUTTON_NAMES)), bool)
+    held[0, :4, BUTTON_NAMES.index("zl")] = True
+    held[0, 4:6, ZR] = True
+    truth = main_combo(held)
+    assert truth[0].tolist() == [2] * 4 + [1] * 2 + [0] * 4
+    mask = np.ones((1, 10), bool)
+    same = combo_scores(truth, truth, mask)
+    assert same["tv"] == 0 and same["none"]["truth"] == 0.4
+    nothing = combo_scores(truth, np.zeros_like(truth), mask)
+    assert nothing["none"]["policy"] == 1.0 and abs(nothing["tv"] - 0.6) < 1e-9

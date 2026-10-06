@@ -314,6 +314,59 @@ def null_runs(null: np.ndarray, length: int = NULL_RUN) -> np.ndarray:
     return out
 
 
+JOINT_WEIGHT = 1.0
+"""Weight of the joint buttons' cross-entropy (``EventConfig.joint``)."""
+
+
+def combo_of(held: np.ndarray, buttons: list[int]) -> np.ndarray:
+    """int64 ``[F]``: each frame's combination of the ``buttons`` (indices
+    into the 22) as held (bool ``[F, 22]``), button ``k`` of the list the
+    bit ``2 ** k``."""
+    bits = 1 << np.arange(len(buttons))
+    return (held[:, buttons].astype(np.int64) * bits).sum(1)
+
+
+class ComboSampler:
+    """The joint buttons' combinations drawn from the joint head's
+    probabilities as held states, for ``streams`` streams: past
+    :data:`~agentzero.policy.actions.SAMPLE_MIN_HOLD` frames a combination
+    is kept with probability ``hold``, else drawn anew from the frame's
+    probabilities (which may draw it again); ``hold`` is fitted on
+    validation so that the draws change combination as often as the truth
+    (VPT's joint action head, drawn as the event policy draws its states)."""
+
+    def __init__(
+        self,
+        streams: int,
+        hold: float,
+        min_hold: int = SAMPLE_MIN_HOLD,
+        rng: np.random.Generator | None = None,
+    ):
+        self.hold, self.min_hold = float(hold), int(min_hold)
+        self.rng = np.random.default_rng() if rng is None else rng
+        self.combo = np.zeros(streams, np.int64)
+        self.held = np.zeros(streams, np.int64)
+
+    def step(self, probs: np.ndarray) -> np.ndarray:
+        """int64 ``[streams]``: each stream's combination at this frame,
+        given the probabilities ``[streams, combos]``."""
+        redraw = (self.held >= self.min_hold) & (
+            self.rng.random(len(self.combo)) >= self.hold
+        )
+        if redraw.any():
+            p = np.asarray(probs[redraw], np.float64)
+            cdf = np.cumsum(p / p.sum(1, keepdims=True), 1)
+            u = self.rng.random(len(cdf))[:, None]
+            drawn = np.minimum((cdf < u).sum(1), cdf.shape[1] - 1)
+            changed = np.zeros(len(self.combo), bool)
+            changed[redraw] = drawn != self.combo[redraw]
+            self.combo[redraw] = drawn
+        else:
+            changed = np.zeros(len(self.combo), bool)
+        self.held = np.where(changed, 1, self.held + 1)
+        return self.combo.copy()
+
+
 @dataclass
 class EventTrack:
     """A video's events beside its tokens (see
@@ -369,6 +422,10 @@ class EventConfig(PolicyConfig):
     (:data:`~agentzero.policy.objects.SIGNALS`; 0: none)."""
     signal_names: list = field(default_factory=list)
     """Their names, in the order read."""
+    joint: tuple = ()
+    """Buttons modelled jointly besides their own heads (names; VPT's joint
+    action head): one categorical over their ``2 ** len(joint)``
+    combinations (:func:`combo_of`), the ``joint`` head."""
     spatial: int = 0
     """Channels of the spatial grid read beside the tokens (0: none;
     :mod:`agentzero.policy.spatial`)."""
@@ -432,12 +489,15 @@ class EventPolicy(Policy):
         )
         self.hazard_head = nn.Linear(width, len(HAZARDS))
         self.direction_head = nn.Linear(width, PUSH_CLASSES)
+        self.joint_head = nn.Linear(width, 2 ** len(c.joint)) if c.joint else None
         self.hazard_scales: dict[str, float] | None = None
         """Each hazard's odds multiplier in the draws (None:
         :data:`HAZARD_SCALES`), a checkpoint's own when fitted."""
         self.button_odds: tuple[np.ndarray, np.ndarray] | None = None
         """The other buttons' press and release odds when fitted (None: the
         frame policies' own, :data:`~agentzero.policy.actions.SAMPLE_ODDS`)."""
+        self.joint_hold: float | None = None
+        """The joint head's :class:`ComboSampler` hold when fitted."""
 
     def objects(self, slot_group: torch.Tensor, slot_box: torch.Tensor) -> torch.Tensor:
         """``[..., d_model]`` from the slots (``slot_group`` long ``[...,
@@ -484,6 +544,8 @@ class EventPolicy(Policy):
         if heads is None:
             outputs["hazards"] = self.hazard_head(x)
             outputs["direction"] = self.direction_head(x)
+            if self.joint_head is not None:
+                outputs["joint"] = self.joint_head(x)
         return outputs
 
     def forward_events(self, tokens: torch.Tensor, inputs: dict) -> dict:
@@ -514,9 +576,11 @@ def load_event_policy(path, device: str | torch.device = "cpu") -> EventPolicy:
     config = dict(saved["config"])
     config["horizons"] = tuple(config.get("horizons", ()))
     config["spatial_grid"] = tuple(config.get("spatial_grid", GRID))
+    config["joint"] = tuple(config.get("joint", ()))
     model = EventPolicy(EventConfig(**config))
     model.load_state_dict(saved["model"])
     model.hazard_scales = saved.get("hazard_scales", dict(HAZARD_SCALES))
+    model.joint_hold = saved.get("joint_hold")
     odds = saved.get("button_odds")
     model.button_odds = None
     if odds is not None:
@@ -532,6 +596,7 @@ def save_calibration(
     hazard_scales: dict[str, float],
     button_odds: tuple[np.ndarray, np.ndarray],
     fitted_on: str,
+    joint_hold: float | None = None,
 ) -> None:
     """Keep an event policy's fitted draws in its checkpoint, which
     :func:`load_event_policy` (and so ``agentzero-play``) reads:
@@ -548,6 +613,8 @@ def save_calibration(
         "release": [float(x) for x in release],
     }
     saved["calibration"] = {"set": fitted_on}
+    if joint_hold is not None:  # the joint head's draws (ComboSampler)
+        saved["joint_hold"] = float(joint_hold)
     part = path.with_name(path.name + ".part")
     torch.save(saved, part)
     part.replace(path)
@@ -602,7 +669,9 @@ def event_loss(
             states and ``count`` for :func:`hazard_targets`, ``push`` long
             ``[B, T]`` (-1 none) and ``start`` bool ``[B, T]``; optionally
             ``weight`` ``[B, T]``, each target's weight in every part (the
-            null-action filter's, ``event_train --null-filter``).
+            null-action filter's, ``event_train --null-filter``), and
+            ``combo`` long ``[B, T]``, the joint buttons' combination (the
+            ``joint`` head's target).
         pos_weight: the buttons' pressed frames' weights.
         hazard_entropy: float ``[4]``, each hazard's cross-entropy at its
             training rate.
@@ -675,6 +744,14 @@ def event_loss(
         + HAZARD_WEIGHT * losses["hazards"]
         + DIRECTION_WEIGHT * losses["direction"]
     )
+    if "joint" in outputs and "combo" in batch:
+        ce = F.cross_entropy(
+            outputs["joint"].float().flatten(0, -2),
+            batch["combo"].long().flatten(),
+            reduction="none",
+        ).view(mask.shape)
+        losses["joint"] = (ce * mask).sum() / frames
+        losses["total"] = losses["total"] + JOINT_WEIGHT * losses["joint"]
     return losses
 
 

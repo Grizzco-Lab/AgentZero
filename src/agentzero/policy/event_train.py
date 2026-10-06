@@ -74,6 +74,7 @@ from agentzero.policy.events import (
     EventPolicy,
     adversary_loss,
     build_event_policy,
+    combo_of,
     entropy,
     event_arrays,
     event_loss,
@@ -119,6 +120,9 @@ class Track:
     weight: np.ndarray | None = None
     """float32 ``[F]``: each target frame's weight in the loss (None: 1;
     the null-action filter's)."""
+    combo: np.ndarray | None = None
+    """int8 ``[F]``: the joint buttons' combination at each frame (the
+    labels latched as the evaluation reads them; None: no joint head)."""
     spatial_rows: np.ndarray | None = None
     """int64 ``[ceil(F / 3)]``: each store frame's row in the spatial pack
     (None: no grid)."""
@@ -152,13 +156,15 @@ def corpus_track(
     coef: np.ndarray,
     pos_weight: np.ndarray,
     null: tuple | None = None,
+    joint: tuple | None = None,
 ) -> Track | None:
     """A labelled corpus job (``<video>/job-NN``) with its events and
     features; None when the feature cache lacks it (the policy learns only
     from the jobs it has features of, whichever inputs it reads), no
     features with ``features`` None. ``null`` (the IDM's thresholds, the
     weight and the run length) weights its null-action runs
-    (:func:`null_weight`)."""
+    (:func:`null_weight`); ``joint`` (the IDM's thresholds and the joint
+    buttons' indices) gives its combinations (:attr:`Track.combo`)."""
     if features is not None and not (features / f"{name}.npz").is_file():
         return None
     data = np.load(cache / f"{name}.npz")
@@ -167,6 +173,10 @@ def corpus_track(
     probs = data["button_probs"].astype(np.float32)
     first = int(np.argmax(data["valid"]))
     weight = None if null is None else null_weight(data, *null)
+    combo = None
+    if joint is not None:
+        thresholds, buttons = joint
+        combo = combo_of(latched_buttons(probs, thresholds), buttons).astype(np.int8)
     return Track(
         name=name,
         tokens=data["tokens"],
@@ -180,6 +190,7 @@ def corpus_track(
         features=found,
         raw_zr=probs[:, ZR] > ZR_LATCH[0],
         weight=weight,
+        combo=combo,
     )
 
 
@@ -205,10 +216,11 @@ def attach_spatial(
 
 
 def session_event_tracks(
-    sessions, ranges, cache: Path, features: Path | None
+    sessions, ranges, cache: Path, features: Path | None, joint: list[int] | None = None
 ) -> list[Track]:
     """The player's job sessions' segments (``ranges`` of a split part) with
-    their true input, events and features (none with ``features`` None)."""
+    their true input, events and features (none with ``features`` None),
+    and with ``joint`` (button indices) their combinations."""
     out = []
     for track in session_tracks(sessions, ranges):
         session, video = track.name.split("/")
@@ -239,6 +251,9 @@ def session_event_tracks(
                 events=event_arrays(track.buttons[:frames], track.sticks[:frames]),
                 features=found,
                 raw_zr=track.buttons[:frames, ZR].copy(),
+                combo=None
+                if joint is None
+                else combo_of(track.buttons[:frames], joint).astype(np.int8),
             )
         )
     return out
@@ -297,6 +312,9 @@ class EventData:
         self.signals = None
         if self.features and "signals" in tracks[0].features:
             self.signals = cat(lambda t: t.features["signals"], torch.float16)
+        self.combo = None
+        if tracks and tracks[0].combo is not None:
+            self.combo = cat(lambda t: t.combo, torch.int8)
         self.weight = None
         if any(t.weight is not None for t in tracks):
             self.weight = cat(
@@ -385,6 +403,8 @@ class EventData:
                 batch["signals"] = self.signals[store]
         if self.weight is not None:
             batch["weight"] = self.weight[target]
+        if self.combo is not None:
+            batch["combo"] = self.combo[target]
         if self.device != self.storage:
             batch = {k: v.to(self.device, non_blocking=True) for k, v in batch.items()}
         if self.spatial_rows is not None:
@@ -533,11 +553,15 @@ def load_data(args, device):
     coefs = [t.turn_coef for t in own_train if not np.isnan(t.turn_coef).any()]
     coef = np.mean(coefs, 0).astype(np.float32)
     pos_weight = idm_pos_weight(args.idm.parent)
-    null = None
-    if args.null_filter:  # the training jobs' null-action runs, weighted
-        saved = load_checkpoint(args.idm)  # its thresholds, as the evaluation's
+    null = joint = joint_buttons = None
+    if args.null_filter or args.joint:  # the IDM's thresholds, as the evaluation's
+        saved = load_checkpoint(args.idm)
         thresholds = saved["model"]["button_thresholds"].float().numpy()
-        null = (thresholds, args.null_weight, args.null_run)
+        if args.null_filter:  # the training jobs' null-action runs, weighted
+            null = (thresholds, args.null_weight, args.null_run)
+        if args.joint:
+            joint_buttons = [BUTTON_NAMES.index(n) for n in args.joint]
+            joint = (thresholds, joint_buttons)
     jobs = [
         f"{j['id']}/job-{j['job']:02d}"
         for j in read_segments(args.corpus_dir / "segments.jsonl")
@@ -564,7 +588,7 @@ def load_data(args, device):
         if is_held and args.all_jobs and not (args.features / f"{name}.npz").is_file():
             continue  # the same held-out jobs as the runs with features
         weigh = None if is_held else null  # validation reads every frame
-        track = corpus_track(args.cache, name, features, coef, pos_weight, weigh)
+        track = corpus_track(args.cache, name, features, coef, pos_weight, weigh, joint)
         if track is None:
             continue
         (val_azu if is_held else train).append(track)
@@ -576,6 +600,7 @@ def load_data(args, device):
         splits["val"],
         args.cache,
         features,
+        joint_buttons,
     )
     pack = Pack(args.spatial) if args.spatial else None
     if pack is not None:
@@ -694,6 +719,12 @@ def main() -> None:
         help="keep the weights every N steps (stepN.pt; 0: none)",
     )
     parser.add_argument(
+        "--joint",
+        type=lambda text: tuple(n for n in text.split(",") if n),
+        default=(),
+        help="buttons modelled jointly too (VPT's joint head), e.g. zl,b,a,r",
+    )
+    parser.add_argument(
         "--init",
         type=Path,
         help="start from this event checkpoint's weights (the same inputs): "
@@ -741,6 +772,7 @@ def main() -> None:
         encoder=table["checkpoint"],
         signals=signals,
         signal_names=table.get("signals", []) if signals else [],
+        joint=tuple(args.joint),
         spatial=0 if pack is None else pack.channels,
         spatial_grid=GRID if pack is None else tuple(pack.grid),
         state_adversary=args.adversary_weight > 0,
@@ -775,6 +807,7 @@ def main() -> None:
         )
         + ("" if pack is None else f" + a {pack.grid} grid of {pack.channels}")
         + ("" if args.no_actions else " + own actions")
+        + (f"; a joint head over {'+'.join(args.joint)}" if args.joint else "")
         + (
             f"; state adversary at {args.adversary_weight}"
             if args.adversary_weight > 0

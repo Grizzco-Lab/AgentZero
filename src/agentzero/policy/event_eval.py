@@ -116,6 +116,7 @@ from agentzero.policy.events import (
     HAZARDS,
     ZR,
     ZR_LATCH,
+    ComboSampler,
     EventDecoder,
     EventStream,
     event_arrays,
@@ -159,6 +160,10 @@ ABLATIONS = (
 shares emptied; the slots and shares of another moment of the same video
 (half the video later, around its end); the state likewise; the spatial
 grid emptied (every cell at the PCA's mean) or moved likewise."""
+
+COMBO_BUTTONS = ("zr", "zl", "b", "a", "r")
+"""The main buttons whose combinations the draws are read by
+(:func:`combo_scores`): ZR (from the hazards) and the joint head's."""
 
 AIM = (0.1, 0.8)
 """How far from the crosshair (half screens) the nearest Salmonid's slot
@@ -324,6 +329,9 @@ def run_event_policy(
         out["buttons"] = np.zeros((b, steps, len(BUTTON_NAMES)), np.float16)
     if turns:
         out["turn"] = np.zeros((b, steps, 2), np.float32)
+    joint = buttons and model.joint_head is not None
+    if joint:
+        out["joint"] = np.zeros((b, steps, model.joint_head.out_features), np.float16)
     if free:
         out |= {
             "zr": np.zeros((b, steps), bool),
@@ -365,6 +373,9 @@ def run_event_policy(
         if turns:
             expected = torch.softmax(logits["turn"].float(), -1) @ centers
             out["turn"][:, i] = expected.cpu().numpy()
+        if joint:
+            probs = torch.softmax(logits["joint"].float(), -1)
+            out["joint"][:, i] = probs.half().cpu().numpy()
         if decoder is not None:
             direction = torch.softmax(logits["direction"].float(), -1).cpu().numpy()
             zr, stick = decoder.step(hazards[:, i].cpu().numpy(), direction)
@@ -1101,6 +1112,109 @@ def button_scores(
     return out
 
 
+def bits_of(combo: np.ndarray, count: int) -> np.ndarray:
+    """bool ``[..., count]``: the buttons a combination holds (bit ``k``
+    the ``k``-th)."""
+    return (combo[..., None] >> np.arange(count) & 1).astype(bool)
+
+
+def draw_joint(probs: np.ndarray, hold: float, seed: int = 0) -> np.ndarray:
+    """int64 ``[B, steps]``: the combinations drawn from the joint head's
+    probabilities ``[B, steps, combos]`` as play would draw them
+    (:class:`~agentzero.policy.events.ComboSampler`)."""
+    b, steps, _ = probs.shape
+    sampler = ComboSampler(b, hold, rng=np.random.default_rng(seed))
+    out = np.zeros((b, steps), np.int64)
+    for i in range(steps):
+        out[:, i] = sampler.step(probs[:, i])
+    return out
+
+
+def change_share(combo: np.ndarray, mask: np.ndarray) -> float:
+    """Changes of combination per pair of counted frames (``[B, steps]``)."""
+    ok = mask[:, 1:] & mask[:, :-1]
+    return float(((combo[:, 1:] != combo[:, :-1]) & ok).sum() / max(ok.sum(), 1))
+
+
+def fit_joint_hold(
+    probs: np.ndarray, truth: np.ndarray, mask: np.ndarray, rounds: int = 12
+) -> float:
+    """The :class:`~agentzero.policy.events.ComboSampler` hold whose draws
+    from ``probs`` change combination as often per frame as ``truth``
+    (``[B, steps]`` combinations) over ``mask``: bisection (the changes
+    fall as the hold grows)."""
+    want = change_share(truth, mask)
+    lo, hi = 0.0, 0.995
+    if change_share(draw_joint(probs, hi), mask) >= want:
+        return hi
+    if change_share(draw_joint(probs, lo), mask) <= want:
+        return lo
+    for _ in range(rounds):
+        mid = (lo + hi) / 2
+        if change_share(draw_joint(probs, mid), mask) > want:
+            lo = mid
+        else:
+            hi = mid
+    return (lo + hi) / 2
+
+
+def combo_scores(truth: np.ndarray, guess: np.ndarray, mask: np.ndarray) -> dict:
+    """The main buttons' combinations (:data:`COMBO_BUTTONS`), truth and
+    draws ``[B, steps]`` over ``mask``: each one's share, the share with
+    none held (VPT's null action, the sticks aside), the total variation
+    between the two distributions and how often the combination changes."""
+    n = 1 << len(COMBO_BUTTONS)
+    t = np.bincount(truth[mask], minlength=n) / max(mask.sum(), 1)
+    g = np.bincount(guess[mask], minlength=n) / max(mask.sum(), 1)
+    names = [
+        "+".join(b for k, b in enumerate(COMBO_BUTTONS) if c >> k & 1) or "none"
+        for c in range(n)
+    ]
+    return {
+        "none": {"truth": float(t[0]), "policy": float(g[0])},
+        "tv": float(np.abs(t - g).sum() / 2),
+        "changes": {
+            "truth": change_share(truth, mask),
+            "policy": change_share(guess, mask),
+        },
+        "shares": {
+            name: {"truth": float(a), "policy": float(b)}
+            for name, a, b in zip(names, t, g)
+            if a >= 0.001 or b >= 0.001
+        },
+    }
+
+
+def main_combo(held: np.ndarray) -> np.ndarray:
+    """int64 ``[B, steps]``: the :data:`COMBO_BUTTONS` combination of held
+    buttons ``[B, steps, 22]``."""
+    index = [BUTTON_NAMES.index(n) for n in COMBO_BUTTONS]
+    return (held[..., index].astype(np.int64) << np.arange(len(index))).sum(-1)
+
+
+def calibrated_joint(args, path: Path, model, data: EventData) -> float:
+    """The joint head's hold fitted on ``--calibrate``'s set
+    (:func:`fit_joint_hold`), once per checkpoint (``<out>/scales.json``)."""
+    store = args.out / "scales.json"
+    known = json.loads(store.read_text()) if store.is_file() else {}
+    key = f"{path}@{args.calibrate}:joint"
+    if key not in known:
+        lead = model.config.lead
+        streams = set_streams(data, lead)
+        probs = run_event_policy(model, data, streams, True, buttons=True)["joint"]
+        index = [BUTTON_NAMES.index(n) for n in model.config.joint]
+        held = held_buttons(args, data, streams, lead)[..., index]
+        truth = (held.astype(np.int64) << np.arange(len(index))).sum(-1)
+        mask = truths(data, streams, lead)["mask"]
+        known[key] = fit_joint_hold(probs.astype(np.float32), truth, mask)
+        store.write_text(json.dumps(known, indent=1) + "\n")
+        print(
+            f"{path}: joint hold fitted on {args.calibrate}: {known[key]:.3f}",
+            flush=True,
+        )
+    return float(known[key])
+
+
 def calibrated_buttons(
     args, path: Path, model, data: EventData
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -1315,7 +1429,10 @@ def main() -> None:
             model = load_event_policy(path, device)
             model.hazard_scales = calibrated_scales(args, path, model, device, data)
             odds = calibrated_buttons(args, path, model, data)
-            save_calibration(path, model.hazard_scales, odds, args.calibrate)
+            hold = None
+            if model.joint_head is not None:
+                hold = calibrated_joint(args, path, model, data)
+            save_calibration(path, model.hazard_scales, odds, args.calibrate, hold)
             print(f"{path}: its fitted draws kept in the checkpoint", flush=True)
         del data
     if args.videos:  # first: quick, and their inputs are cached for other runs
@@ -1428,13 +1545,49 @@ def main() -> None:
                 if full:  # the other buttons, drawn with the checkpoint's odds
                     if at.pressed is None:
                         at.pressed = held_buttons(args, data, seeded, lead)
+                    thresholds = model.button_thresholds.cpu().numpy()
                     row["buttons"] = button_scores(
                         free["buttons"],
                         at.pressed,
                         truth_seeded["mask"],
-                        model.button_thresholds.cpu().numpy(),
+                        thresholds,
                         model.button_odds,
                     )
+                    # the main buttons' combinations, drawn each button alone
+                    press, release = model.button_odds or sample_odds()
+                    drawn = draw_buttons(free["buttons"], thresholds, press, release)
+                    drawn[..., ZR] = free["zr"]
+                    mask = truth_seeded["mask"]
+                    truth_combo = main_combo(at.pressed)
+                    row["combos"] = {
+                        "factored": combo_scores(truth_combo, main_combo(drawn), mask)
+                    }
+                    if model.joint_head is not None:  # and drawn together
+                        hold = model.joint_hold
+                        if hold is None:
+                            hold = calibrated_joint(args, path, model, data)
+                        combos = draw_joint(free["joint"].astype(np.float32), hold)
+                        held = drawn.copy()
+                        index = [BUTTON_NAMES.index(n) for n in model.config.joint]
+                        held[..., index] = bits_of(combos, len(index))
+                        row["combos"]["joint"] = combo_scores(
+                            truth_combo, main_combo(held), mask
+                        )
+                        rates = button_rates(held, mask)
+                        true = button_rates(at.pressed, mask)
+                        row["buttons_joint"] = {
+                            name: {
+                                "truth": {
+                                    "per_min": float(true["per_min"][i]),
+                                    "hold": float(true["hold"][i]),
+                                },
+                                "policy": {
+                                    "per_min": float(rates["per_min"][i]),
+                                    "hold": float(rates["hold"][i]),
+                                },
+                            }
+                            for name, i in zip(model.config.joint, index)
+                        }
                 key = run_name(path) + ("" if ablation == "full" else f":{ablation}")
                 keep(set_name, key, row, began)
     print(f"done; {result_path}", flush=True)
