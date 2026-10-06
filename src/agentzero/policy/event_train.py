@@ -22,9 +22,18 @@ newest store frame at or before it (frame ``t`` reads store frame ``t //
 3``), its own actions those of the frame before its target.
 
 ``--no-state``, ``--no-objects`` and ``--no-actions`` leave an input out
-(ablations). ``metrics.jsonl`` (``train`` rows; ``val`` and ``val_azu``
-rows with each loss part and each hazard's AUC), ``args.json``,
-``last.pt`` and ``best.pt`` go to ``--out``, as the Pipeline reads them.
+(ablations); ``--spatial`` adds the encoder's patch features as a grid
+(:mod:`agentzero.policy.spatial`). ``--null-filter`` gives the training
+frames inside runs of :data:`~agentzero.policy.events.NULL_RUN` or more
+null actions (no button, the sticks at rest, no camera turn:
+:func:`~agentzero.policy.events.null_frames`) the weight
+``--null-weight`` (0: left out), as VPT took them out of its data.
+``metrics.jsonl`` (``train`` rows; ``val`` and ``val_azu`` rows with each
+loss part and each hazard's AUC), ``args.json``, ``last.pt`` and
+``best.pt`` go to ``--out``, as the Pipeline reads them, and with
+``--save-every N`` the weights every ``N`` steps (``stepN.pt``, the
+buttons' thresholds tuned on ``val`` as ``best.pt``'s are), for scoring
+a longer run by its free play rather than its validation loss.
 
 Usage::
 
@@ -57,6 +66,7 @@ from agentzero.policy.events import (
     ACTION_FEATURES,
     ADVERSARY_TARGETS,
     HAZARDS,
+    NULL_RUN,
     ZR,
     ZR_LATCH,
     EventConfig,
@@ -67,8 +77,12 @@ from agentzero.policy.events import (
     event_arrays,
     event_loss,
     hazard_targets,
+    latched_buttons,
+    null_frames,
+    null_runs,
 )
 from agentzero.policy.objects import EVERY, SLOT_FEATURES, load_features
+from agentzero.policy.spatial import GRID, Pack
 from agentzero.policy.tokens import calibrated, idm_pos_weight
 from agentzero.policy.train import MIN_CONTEXT, WEIGHT_DECAY, make_optimizer, save
 from agentzero.refresh import ROOT, is_recording
@@ -101,6 +115,12 @@ class Track:
     raw_zr: np.ndarray | None = None
     """bool ``[F]``: ZR as the labels read it frame by frame (the IDM's
     threshold, 0.7; the player's button), for the burst reading's truth."""
+    weight: np.ndarray | None = None
+    """float32 ``[F]``: each target frame's weight in the loss (None: 1;
+    the null-action filter's)."""
+    spatial_rows: np.ndarray | None = None
+    """int64 ``[ceil(F / 3)]``: each store frame's row in the spatial pack
+    (None: no grid)."""
 
 
 def encoder_held_out(store: Path = STORE, every: int = ENCODER_HOLD_OUT) -> set[str]:
@@ -112,17 +132,32 @@ def encoder_held_out(store: Path = STORE, every: int = ENCODER_HOLD_OUT) -> set[
     return set(videos[every - 1 :: every]) if every else set()
 
 
+def null_weight(
+    data, thresholds: np.ndarray, weight: float, run: int = NULL_RUN
+) -> np.ndarray:
+    """float32 ``[F]``: a token cache entry's frames weighted 1, those
+    inside runs of ``run`` or more null actions ``weight``
+    (:func:`~agentzero.policy.events.null_frames`, the buttons latched at
+    the IDM's ``thresholds``)."""
+    held = latched_buttons(data["button_probs"].astype(np.float32), thresholds)
+    null = null_runs(null_frames(held, data["sticks"], data["turn"]), run)
+    return np.where(null, weight, 1.0).astype(np.float32)
+
+
 def corpus_track(
     cache: Path,
     name: str,
     features: Path | None,
     coef: np.ndarray,
     pos_weight: np.ndarray,
+    null: tuple | None = None,
 ) -> Track | None:
     """A labelled corpus job (``<video>/job-NN``) with its events and
     features; None when the feature cache lacks it (the policy learns only
     from the jobs it has features of, whichever inputs it reads), no
-    features with ``features`` None."""
+    features with ``features`` None. ``null`` (the IDM's thresholds, the
+    weight and the run length) weights its null-action runs
+    (:func:`null_weight`)."""
     if features is not None and not (features / f"{name}.npz").is_file():
         return None
     data = np.load(cache / f"{name}.npz")
@@ -130,6 +165,7 @@ def corpus_track(
     found = None if features is None else load_features(features, name, frames)
     probs = data["button_probs"].astype(np.float32)
     first = int(np.argmax(data["valid"]))
+    weight = None if null is None else null_weight(data, *null)
     return Track(
         name=name,
         tokens=data["tokens"],
@@ -142,7 +178,29 @@ def corpus_track(
         events=event_arrays(probs, data["sticks"]),
         features=found,
         raw_zr=probs[:, ZR] > ZR_LATCH[0],
+        weight=weight,
     )
+
+
+def attach_spatial(
+    tracks: list[Track], pack: Pack, sessions: bool = False
+) -> list[Track]:
+    """The tracks the spatial pack holds, each with its rows
+    (:attr:`Track.spatial_rows`); those it lacks are left out, named.
+    ``sessions``: the tracks are session segments (``<session>/<video>``,
+    entries ``sessions/<session>/<stem>``)."""
+    kept = []
+    for t in tracks:
+        name = t.name
+        if sessions:
+            session, video = name.split("/")
+            name = f"sessions/{session}/{Path(video).stem}"
+        if name not in pack:
+            print(f"no spatial grid for {t.name}; left out", flush=True)
+            continue
+        t.spatial_rows = pack.rows(name, (len(t.count) + EVERY - 1) // EVERY)
+        kept.append(t)
+    return kept
 
 
 def session_event_tracks(
@@ -188,13 +246,17 @@ def session_event_tracks(
 class EventData:
     """Tracks concatenated, read by windows (see the module docs): kept on
     ``storage`` (default ``device``; training keeps them in host memory, so
-    that runs beside each other fit the GPU), each batch put on ``device``."""
+    that runs beside each other fit the GPU), each batch put on ``device``.
+    With ``spatial`` (the tracks' rows in it attached, :func:`attach_spatial`)
+    each batch has the spatial grid too: read from the pack's memory map
+    with host storage, else kept whole on the device."""
 
     def __init__(
         self,
         tracks: list[Track],
         device: torch.device,
         storage: torch.device | None = None,
+        spatial: Pack | None = None,
     ):
         self.names = [t.name for t in tracks]
         self.device = device
@@ -234,6 +296,34 @@ class EventData:
         self.signals = None
         if self.features and "signals" in tracks[0].features:
             self.signals = cat(lambda t: t.features["signals"], torch.float16)
+        self.weight = None
+        if any(t.weight is not None for t in tracks):
+            self.weight = cat(
+                lambda t: (
+                    np.ones(len(t.count), np.float32) if t.weight is None else t.weight
+                ),
+                torch.float16,
+            )
+        self.spatial = self.spatial_pack = self.spatial_rows = None
+        if spatial is not None:  # the grid: read from the pack's rows
+            self.spatial_rows = np.concatenate([t.spatial_rows for t in tracks])
+            self.spatial_pack = spatial.data
+            if self.storage.type != "cpu":  # a set to score: on the device whole
+                rows = self.spatial_pack[self.spatial_rows]
+                self.spatial = torch.from_numpy(rows).to(self.storage)
+
+    def spatial_at(self, store: torch.Tensor) -> torch.Tensor:
+        """int8 ``[..., rows, cols, channels]``: the spatial grid of the
+        store frames ``store`` (global indices, any shape), on
+        ``device``: from the device's copy, or read from the pack's memory
+        map (each row once)."""
+        if self.spatial is not None:
+            return self.spatial[store.to(self.storage)].to(self.device)
+        index = store.cpu().numpy()
+        rows, inverse = np.unique(self.spatial_rows[index], return_inverse=True)
+        found = torch.from_numpy(np.ascontiguousarray(self.spatial_pack[rows]))
+        inverse = torch.from_numpy(inverse.reshape(index.shape))
+        return found.to(self.device)[inverse.to(self.device)]
 
     def windows(self, length: int, lead: int, stride: int) -> np.ndarray:
         """int64 ``[n, 2]``: (track, first frame) of every window whose
@@ -292,8 +382,12 @@ class EventData:
             }
             if self.signals is not None:
                 batch["signals"] = self.signals[store]
+        if self.weight is not None:
+            batch["weight"] = self.weight[target]
         if self.device != self.storage:
             batch = {k: v.to(self.device, non_blocking=True) for k, v in batch.items()}
+        if self.spatial_rows is not None:
+            batch["spatial"] = self.spatial_at(stores[:, None] + local // EVERY)
         return batch
 
     def rates(self) -> dict[str, float]:
@@ -313,7 +407,15 @@ class EventData:
         return out
 
 
-INPUT_KEYS = ("state", "signals", "slot_group", "slot_box", "shares", "actions")
+INPUT_KEYS = (
+    "state",
+    "signals",
+    "slot_group",
+    "slot_box",
+    "shares",
+    "spatial",
+    "actions",
+)
 
 
 def model_inputs(batch: dict) -> dict:
@@ -418,7 +520,7 @@ def validate(
 def load_data(args, device):
     """Training, ``val_azu`` and ``val`` data, the camera's turn fit and the
     gyro bias the corpus is read with (the player's training sessions'),
-    and the IDM's button weights."""
+    and the spatial pack (None without ``--spatial``)."""
     splits = read_splits(args.splits)
     root = Path(splits["root"])
     left_out = skipped_sessions()
@@ -430,6 +532,11 @@ def load_data(args, device):
     coefs = [t.turn_coef for t in own_train if not np.isnan(t.turn_coef).any()]
     coef = np.mean(coefs, 0).astype(np.float32)
     pos_weight = idm_pos_weight(args.idm.parent)
+    null = None
+    if args.null_filter:  # the training jobs' null-action runs, weighted
+        saved = load_checkpoint(args.idm)  # its thresholds, as the evaluation's
+        thresholds = saved["model"]["button_thresholds"].float().numpy()
+        null = (thresholds, args.null_weight, args.null_run)
     jobs = [
         f"{j['id']}/job-{j['job']:02d}"
         for j in read_segments(args.corpus_dir / "segments.jsonl")
@@ -455,7 +562,8 @@ def load_data(args, device):
         is_held = name in held or name.split("/")[0] in held
         if is_held and args.all_jobs and not (args.features / f"{name}.npz").is_file():
             continue  # the same held-out jobs as the runs with features
-        track = corpus_track(args.cache, name, features, coef, pos_weight)
+        weigh = None if is_held else null  # validation reads every frame
+        track = corpus_track(args.cache, name, features, coef, pos_weight, weigh)
         if track is None:
             continue
         (val_azu if is_held else train).append(track)
@@ -468,18 +576,48 @@ def load_data(args, device):
         args.cache,
         features,
     )
+    pack = Pack(args.spatial) if args.spatial else None
+    if pack is not None:
+        train, val_azu = attach_spatial(train, pack), attach_spatial(val_azu, pack)
+        val = attach_spatial(val, pack, sessions=True)
     print(
         f"{len(train)} training jobs, {len(val_azu)} held-out jobs (val_azu), "
         f"{len(val)} held-out session segments (val)",
         flush=True,
     )
+    if null is not None:
+        weights = np.concatenate([t.weight[t.count] for t in train])
+        print(
+            f"null-action filter: {np.mean(weights < 1):.2%} of the counted training "
+            f"frames in runs of {args.null_run} or more, weighted {args.null_weight}",
+            flush=True,
+        )
     host = torch.device("cpu")
     return (
-        EventData(train, device, host),
-        EventData(val_azu, device, host) if val_azu else None,
-        EventData(val, device, host) if val else None,
+        EventData(train, device, host, pack),
+        EventData(val_azu, device, host, pack) if val_azu else None,
+        EventData(val, device, host, pack) if val else None,
         coef,
         bias,
+        pack,
+    )
+
+
+def save_weights(path: Path, model: EventPolicy, step: int, best: float, args, **extra):
+    """A checkpoint of the weights alone (no optimizer's state), as
+    :func:`~agentzero.policy.events.load_event_policy` reads it."""
+    torch.save(
+        {
+            "model": model.state_dict(),
+            "config": model.config.to_dict(),
+            "step": step,
+            "best_val": best,
+            "args": {
+                k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()
+            },
+        }
+        | extra,
+        path,
     )
 
 
@@ -535,6 +673,25 @@ def main() -> None:
         "long it has lasted) off the transformer through a gradient reversed "
         "at this weight, so the states carry less of it (Wen et al. 2020)",
     )
+    parser.add_argument(
+        "--spatial",
+        type=Path,
+        help="a spatial pack (agentzero.policy.spatial): the grid read beside the tokens",
+    )
+    parser.add_argument(
+        "--null-filter",
+        action="store_true",
+        help="weight the training frames inside null-action runs --null-weight "
+        "(VPT's filter)",
+    )
+    parser.add_argument("--null-weight", type=float, default=0.0)
+    parser.add_argument("--null-run", type=int, default=NULL_RUN)
+    parser.add_argument(
+        "--save-every",
+        type=int,
+        default=0,
+        help="keep the weights every N steps (stepN.pt; 0: none)",
+    )
     parser.add_argument("--limit-jobs", type=int, default=0, help="a smoke test")
     parser.add_argument(
         "--all-jobs",
@@ -553,7 +710,7 @@ def main() -> None:
     if any(is_recording(p) for p in find_sessions(Path(splits["root"]))):
         raise SystemExit("the studio is recording; no GPU work")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    train, val_azu, val, coef, bias = load_data(args, device)
+    train, val_azu, val, coef, bias, pack = load_data(args, device)
     idm = load_checkpoint(args.idm)
     sizes = ("d_model", "layers", "heads", "mlp_ratio", "height", "width")
     sizes += ("motion", "pool", "flow", "turn")
@@ -577,12 +734,16 @@ def main() -> None:
         encoder=table["checkpoint"],
         signals=signals,
         signal_names=table.get("signals", []) if signals else [],
+        spatial=0 if pack is None else pack.channels,
+        spatial_grid=GRID if pack is None else tuple(pack.grid),
         state_adversary=args.adversary_weight > 0,
         **{k: v for k, v in idm["config"].items() if k in sizes},
     )
     model = build_event_policy(config, idm)
     model.gyro_bias.copy_(torch.from_numpy(bias))
     model.turn_coef.copy_(torch.from_numpy(coef))
+    if pack is not None:  # the grid's PCA, which live play applies
+        model.spatial_net.set_basis(pack.basis)
     model.to(device)
     trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
     rates = train.rates()
@@ -602,6 +763,7 @@ def main() -> None:
             if args.no_objects
             else f" + {config.slots} slots of {config.groups} groups"
         )
+        + ("" if pack is None else f" + a {pack.grid} grid of {pack.channels}")
         + ("" if args.no_actions else " + own actions")
         + (
             f"; state adversary at {args.adversary_weight}"
@@ -663,6 +825,20 @@ def main() -> None:
                     flush=True,
                 )
             started, sums, timed = time.time(), {}, 0
+        if args.save_every and step % args.save_every == 0:
+            if val is not None:  # the other buttons' thresholds, as best.pt's
+                _, frames = validate(model, val, args, pos_weight, hazard_entropy, True)
+                model.button_thresholds.copy_(
+                    torch.from_numpy(
+                        tune_thresholds(
+                            frames["button_probs"], frames["buttons"], frames["mask"]
+                        )
+                    )
+                )
+            save_weights(
+                args.out / f"step{step}.pt", model, step, best, args, rates=rates
+            )
+            started = time.time()
         if step % args.val_every == 0 or step == args.steps:
             parts = {}
             for split, data in (("val_azu", val_azu), ("val", val)):

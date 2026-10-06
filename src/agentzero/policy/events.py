@@ -75,6 +75,7 @@ from agentzero.idm.actions import (
     STICK_CLASSES,
     STICK_REST_BINS,
     TRAINED_GYRO,
+    TURN,
     stick_class,
     stick_class_grid,
     stick_rest,
@@ -89,6 +90,7 @@ from agentzero.policy.actions import (
 )
 from agentzero.policy.model import HISTORY, KeyValues, Policy, PolicyConfig
 from agentzero.policy.objects import SLOT_FEATURES
+from agentzero.policy.spatial import GRID, SpatialNet
 
 ZR = BUTTON_NAMES.index("zr")
 
@@ -273,6 +275,45 @@ def push_starts(move: np.ndarray, frames: int = START_FRAMES) -> np.ndarray:
     return out
 
 
+NULL_RUN = 3
+"""Null frames in a run at least this long are what VPT's filter takes out
+of training (Baker et al. 2022, appendix E.2: runs of 3 or more null
+actions, which its policy otherwise took over 95% of the time)."""
+
+
+def latched_buttons(probs: np.ndarray, thresholds: np.ndarray) -> np.ndarray:
+    """bool ``[F, 22]``: each button held as the IDM's probabilities
+    ``[F, 22]`` read through :data:`ZR_LATCH` scaled to each button's own
+    threshold (pressed above it, let go below 3/7 of it), as the evaluation
+    reads Azu's presses."""
+    off = thresholds * ZR_LATCH[1] / ZR_LATCH[0]
+    return np.stack(
+        [latch(probs[:, i], thresholds[i], off[i]) for i in range(probs.shape[1])], 1
+    )
+
+
+def null_frames(held: np.ndarray, sticks: np.ndarray, turn: np.ndarray) -> np.ndarray:
+    """bool ``[F]``: the frames whose action is null, as VPT counts it: no
+    button held (``held`` bool ``[F, 22]``), the left stick not moving
+    (:func:`move_state`), the right stick in its axes' centre bins and the
+    camera's turn (``turn`` ``[F, 2]``, pixels a frame) in
+    :data:`~agentzero.idm.actions.TURN`'s centre bin on both axes (under
+    0.25 pixels)."""
+    rest = STICK.encode(np.asarray(sticks[:, 2:4], np.float64)) == STICK.n // 2
+    still = TURN.encode(np.asarray(turn, np.float64)) == TURN.n // 2
+    return ~held.any(1) & ~move_state(sticks) & rest.all(1) & still.all(1)
+
+
+def null_runs(null: np.ndarray, length: int = NULL_RUN) -> np.ndarray:
+    """bool ``[F]``: the frames inside runs of at least ``length`` null
+    frames (``null`` bool ``[F]``)."""
+    out = np.zeros(len(null), bool)
+    for a, b in zip(*runs_of(null)):
+        if b - a >= length:
+            out[a:b] = True
+    return out
+
+
 @dataclass
 class EventTrack:
     """A video's events beside its tokens (see
@@ -328,6 +369,11 @@ class EventConfig(PolicyConfig):
     (:data:`~agentzero.policy.objects.SIGNALS`; 0: none)."""
     signal_names: list = field(default_factory=list)
     """Their names, in the order read."""
+    spatial: int = 0
+    """Channels of the spatial grid read beside the tokens (0: none;
+    :mod:`agentzero.policy.spatial`)."""
+    spatial_grid: tuple = GRID
+    """The grid's cells (rows, columns)."""
     state_adversary: bool = False
     """An adversary head (``state_adversary_head``) that reads the agent's
     own state at the frame before the target and how long it has lasted
@@ -378,6 +424,9 @@ class EventPolicy(Policy):
             self.share_proj = zero_linear(c.groups, d)
         self.action_proj = zero_linear(len(ACTION_FEATURES), d) if c.actions else None
         self.signal_proj = zero_linear(c.signals, d) if c.signals else None
+        self.spatial_net = (
+            SpatialNet(c.spatial, tuple(c.spatial_grid), d) if c.spatial else None
+        )
         self.state_adversary_head = (
             nn.Linear(width, len(ADVERSARY_TARGETS)) if c.state_adversary else None
         )
@@ -404,13 +453,15 @@ class EventPolicy(Policy):
 
     def fuse(self, tokens: torch.Tensor, inputs: dict) -> torch.Tensor:
         """``[B, T, d_model]`` tokens with the inputs added (``state``,
-        ``signals``, ``slot_group``, ``slot_box``, ``shares`` and
-        ``actions``, each ``[B, T, ...]``, as the config reads them)."""
+        ``signals``, ``slot_group``, ``slot_box``, ``shares``, ``spatial``
+        and ``actions``, each ``[B, T, ...]``, as the config reads them)."""
         x = tokens.float()
         if self.state_proj is not None:
             x = x + self.state_proj(inputs["state"].float())
         if self.signal_proj is not None:
             x = x + self.signal_proj(inputs["signals"].float())
+        if self.spatial_net is not None:
+            x = x + self.spatial_net(inputs["spatial"])
         if self.slot_out is not None:
             x = x + self.objects(
                 inputs["slot_group"].long(), inputs["slot_box"].float()
@@ -462,6 +513,7 @@ def load_event_policy(path, device: str | torch.device = "cpu") -> EventPolicy:
     saved = torch.load(path, map_location="cpu", weights_only=False)
     config = dict(saved["config"])
     config["horizons"] = tuple(config.get("horizons", ()))
+    config["spatial_grid"] = tuple(config.get("spatial_grid", GRID))
     model = EventPolicy(EventConfig(**config))
     model.load_state_dict(saved["model"])
     model.hazard_scales = saved.get("hazard_scales", dict(HAZARD_SCALES))
@@ -548,7 +600,9 @@ def event_loss(
             actions.
         batch: ``mask`` bool ``[B, T]`` (the targets that count), the
             states and ``count`` for :func:`hazard_targets`, ``push`` long
-            ``[B, T]`` (-1 none) and ``start`` bool ``[B, T]``.
+            ``[B, T]`` (-1 none) and ``start`` bool ``[B, T]``; optionally
+            ``weight`` ``[B, T]``, each target's weight in every part (the
+            null-action filter's, ``event_train --null-filter``).
         pos_weight: the buttons' pressed frames' weights.
         hazard_entropy: float ``[4]``, each hazard's cross-entropy at its
             training rate.
@@ -558,6 +612,8 @@ def event_loss(
         ``total`` and each part.
     """
     mask = batch["mask"].float()
+    if "weight" in batch:
+        mask = mask * batch["weight"].float()
     frames = mask.sum().clamp(min=1.0)
     losses = {}
     bce = F.binary_cross_entropy_with_logits(
@@ -597,7 +653,7 @@ def event_loss(
     )
     losses["consistency"] = (gap.mean(-1) * known).sum() / count
     hazard, weight = hazard_targets(batch)
-    weight = weight * batch["mask"][..., None].float()
+    weight = weight * mask[..., None]
     each = F.binary_cross_entropy_with_logits(
         outputs["hazards"].float(), hazard, reduction="none"
     )
@@ -856,10 +912,13 @@ class EventLive:
         self.inputs: dict[str, torch.Tensor] = {}
         self.encoder = None
         c = model.config
-        if c.state or c.slots or c.signals:
+        if c.state or c.slots or c.signals or c.spatial:
             table = GroupTable(c.group_names, np.array(c.group_table, np.float32))
             names = tuple(c.signal_names) if c.signals else ()
             self.encoder = Encoder(Path(c.encoder), table, self.device, names)
+            if c.spatial:  # the grid from the same patches, through its PCA
+                self.encoder.spatial = model.spatial_net
+                self.encoder.spatial_grid = tuple(c.spatial_grid)
 
     @torch.no_grad()
     def step(

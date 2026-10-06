@@ -301,6 +301,10 @@ class Encoder:
         self.signals = [n for n in wanted if n in self.model.heads]
         if signals is not None and len(self.signals) < len(wanted):
             raise ValueError(f"{checkpoint} has no {set(wanted) - set(self.signals)}")
+        self.spatial = None
+        """A :class:`~agentzero.policy.spatial.SpatialNet` whose PCA makes
+        :meth:`live`'s ``spatial`` grid from the patches (None: none)."""
+        self.spatial_grid: tuple[int, int] | None = None
 
     @torch.no_grad()
     def signal_values(self, state: torch.Tensor) -> torch.Tensor:
@@ -311,24 +315,24 @@ class Encoder:
         return torch.sigmoid(torch.cat(logits, -1))
 
     @torch.no_grad()
-    def tokens(
-        self, frames: torch.Tensor
-    ) -> tuple[torch.Tensor, np.ndarray, np.ndarray]:
+    def tokens(self, frames: torch.Tensor, keep_patches: bool = False) -> tuple:
         """uint8 ``[n, 3, 252, 448]`` -> the frame tokens ``[n, per_frame,
         WIDTH]`` (float16, on the device; the "no sound" token for an
         encoder that hears), the group map and its confidence (uint8 ``[n,
-        ROWS, COLS]`` each)."""
+        ROWS, COLS]`` each), and with ``keep_patches`` the patch tokens
+        ``[n, ROWS, COLS, WIDTH]`` too."""
         x = frames.to(self.device, non_blocking=True)[None]
         with torch.autocast(self.device.type, torch.bfloat16):
             tokens, patches = self.model.encode_frames(x)
             logits = self.model.class_head(patches[0])
         probs = torch.softmax(logits.float(), -1) @ self.matrix
         conf, group = probs.max(-1)
-        return (
+        out = (
             tokens[0].half(),
             group.byte().cpu().numpy(),
             (conf * 255).round().byte().cpu().numpy(),
         )
+        return (*out, patches[0]) if keep_patches else out
 
     @torch.no_grad()
     def states(self, tokens: torch.Tensor, batch: int = 256) -> np.ndarray:
@@ -354,9 +358,12 @@ class Encoder:
         the frames before it (at most the context) as :meth:`states` reads
         a stored entry's: ``state`` ``[1, WIDTH]``, ``slot_group`` ``[1,
         slots]``, ``slot_box`` ``[1, slots, 5]``, ``shares`` ``[1, groups]``
-        and with :attr:`signals` ``signals`` ``[1, len(signals)]``, on the
+        with :attr:`signals` ``signals`` ``[1, len(signals)]`` and with
+        :attr:`spatial` ``spatial`` (int8 ``[1, *grid, channels]``), on the
         device."""
-        tokens, group_map, conf = self.tokens(frame[None])
+        tokens, group_map, conf, *patches = self.tokens(
+            frame[None], self.spatial is not None
+        )
         self.recent = [*self.recent[1 - self.context :], tokens[0]]
         window = torch.stack(self.recent)[None]
         with torch.autocast(self.device.type, torch.bfloat16):
@@ -376,6 +383,8 @@ class Encoder:
         }
         if self.signals:
             out["signals"] = self.signal_values(state)
+        if self.spatial is not None:
+            out["spatial"] = self.spatial.grid_of(patches[0], self.spatial_grid)
         return out
 
     def entry(self, chunks) -> dict[str, np.ndarray]:
@@ -509,6 +518,11 @@ def main() -> None:
     )
     parser.add_argument("--entries", nargs="*", help="store entries (default all)")
     parser.add_argument(
+        "--no-index",
+        action="store_true",
+        help="none of the index's entries: only --entry-list's and --jobs'",
+    )
+    parser.add_argument(
         "--entry-list",
         type=Path,
         help="a file of more store entries (built ones, whether index.json lists "
@@ -566,12 +580,14 @@ def main() -> None:
     rows = store_entries(args.store)
     chosen = set(args.entries) if args.entries else None
     for row in rows:
+        if args.no_index:
+            break
         if chosen is None or row["name"] in chosen:
             work.append(
                 (row["name"], lambda r=row: store_chunks(args.store / r["name"]))
             )
     if args.entry_list:
-        listed = {row["name"] for row in rows}
+        listed = set() if args.no_index else {row["name"] for row in rows}
         for name in args.entry_list.read_text().split():
             if name not in listed and (args.store / name / "meta.json").is_file():
                 listed.add(name)

@@ -19,7 +19,9 @@ scene features as it reads them), each counted range from its first frame:
 - **Teacher forced**: an event policy fed the true actions, each hazard's
   AUC and cross-entropy at the frames of its state; a frame policy's own
   probability for the same frames (ZR's, the push mass; one less them for
-  the stops) as its score.
+  the stops) as its score; and the camera's turn (:func:`turn_scores`):
+  the turn head's expected turn against the truth's, and toward a
+  Salmonid off the crosshair, the truth's and the policy's.
 
 Scores (:func:`event_scores`), for ZR and the movement: the share of
 frames held, starts a minute, mean hold, starts and stops F1 within
@@ -30,8 +32,10 @@ frames agreeing, each on the event states
 frame by frame with releases of at most :data:`ZR_BURST` frames merged
 (bursts), the stick pushed when its bins are not the rest bins
 (``move_score``'s). ``--ablations`` also runs the event policies with the
-objects emptied or taken from another moment of the same video, and the
-state likewise; :func:`conditional` reads the starts and stops by what the
+objects emptied or taken from another moment of the same video, the
+state likewise, and the spatial grid (``--spatial``, a pack of
+:mod:`agentzero.policy.spatial`, which the sets and replays then carry)
+emptied or moved (``--ablate`` names a few of them instead); :func:`conditional` reads the starts and stops by what the
 slots show (a Salmonid near the crosshair, one elsewhere, none; a threat
 on screen or not), the truth's and the policy's on the same frames
 (kept with an event policy's frames as ``cond_*``). Every event policy is
@@ -78,7 +82,14 @@ import torch
 from agentzero.corpus.store import read_segments
 from agentzero.data.controller import BUTTON_NAMES
 from agentzero.data.session import load_session, skipped_sessions
-from agentzero.idm.actions import STICK, STICK_REST_BINS, stick_class_grid, stick_rest
+from agentzero.idm.actions import (
+    STICK,
+    STICK_REST_BINS,
+    TURN,
+    stick_class_grid,
+    stick_rest,
+    turn,
+)
 from agentzero.idm.model import load_checkpoint
 from agentzero.idm.split import read_splits
 from agentzero.policy.actions import (
@@ -94,6 +105,7 @@ from agentzero.policy.event_train import (
     IDM,
     EventData,
     Track,
+    attach_spatial,
     auc,
     corpus_track,
     encoder_held_out,
@@ -122,6 +134,7 @@ from agentzero.policy.objects import (
     group_kind,
 )
 from agentzero.policy.scene import SCENE_DIM, load_scene, scene_index
+from agentzero.policy.spatial import Pack
 from agentzero.policy.tokens import idm_pos_weight
 from agentzero.state.signals import small
 
@@ -134,10 +147,23 @@ ZR_BURST = 2
 NEAR = 0.35
 """A slot's distance to the crosshair (half screens) that counts as near."""
 
-ABLATIONS = ("full", "objects_empty", "objects_moved", "state_moved")
+ABLATIONS = (
+    "full",
+    "objects_empty",
+    "objects_moved",
+    "state_moved",
+    "spatial_empty",
+    "spatial_moved",
+)
 """The inputs an event policy is scored with: as they are; the slots and
 shares emptied; the slots and shares of another moment of the same video
-(half the video later, around its end); the state likewise."""
+(half the video later, around its end); the state likewise; the spatial
+grid emptied (every cell at the PCA's mean) or moved likewise."""
+
+AIM = (0.1, 0.8)
+"""How far from the crosshair (half screens) the nearest Salmonid's slot
+lies for a frame to count in the turn toward it (:func:`turn_scores`):
+off the crosshair, on screen."""
 
 
 @dataclass
@@ -186,6 +212,7 @@ def load_sets(args, names: list[str], device) -> dict[str, EventData]:
         f"{j['id']}/job-{j['job']:02d}"
         for j in read_segments(args.corpus_dir / "segments.jsonl")
     ]
+    pack = Pack(args.spatial) if getattr(args, "spatial", None) else None
     out = {}
     for name in names:
         if name == "val":
@@ -196,6 +223,8 @@ def load_sets(args, names: list[str], device) -> dict[str, EventData]:
                 args.cache,
                 args.features,
             )
+            if pack is not None:
+                tracks = attach_spatial(tracks, pack, sessions=True)
         else:
             if name == "azu_test":
                 videos = set(args.test_videos)
@@ -209,7 +238,9 @@ def load_sets(args, names: list[str], device) -> dict[str, EventData]:
                 if j.split("/")[0] in videos
             ]
             tracks = [t for t in tracks if t is not None]
-        out[name] = EventData(tracks, device)
+            if pack is not None:
+                tracks = attach_spatial(tracks, pack)
+        out[name] = EventData(tracks, device, spatial=pack)
         hours = out[name].counted() / 30 / 3600
         print(f"{name}: {len(tracks)} tracks, {hours:.2f} h counted", flush=True)
     return out
@@ -253,12 +284,15 @@ def run_event_policy(
     ablation: str = "full",
     seed: int = 0,
     buttons: bool = False,
+    turns: bool = False,
 ) -> dict[str, np.ndarray]:
     """One pass of an event policy over the streams, its own decoded
     actions fed back (``free``) or the true ones. Returns per stream and
     step ``hazards`` ``[B, steps, 4]``, free the decoded ``zr``, ``moving``
-    ``[B, steps]`` and ``stick`` ``[B, steps, 2]``, and with ``buttons``
-    every button's probability (float16 ``[B, steps, 22]``)."""
+    ``[B, steps]`` and ``stick`` ``[B, steps, 2]``, with ``buttons`` every
+    button's probability (float16 ``[B, steps, 22]``) and with ``turns``
+    the turn head's expected turn (float32 ``[B, steps, 2]``, pixels a
+    frame)."""
     device = data.device
     lead = model.config.lead
     b, steps = len(streams.track), int(streams.steps.max())
@@ -273,6 +307,12 @@ def run_event_policy(
     objects_at = on_device(
         store_index(data, streams, local, ablation == "objects_moved")
     )
+    spatial_at = None
+    if model.spatial_net is not None:
+        spatial_at = on_device(
+            store_index(data, streams, local, ablation == "spatial_moved")
+        )
+    centers = torch.from_numpy(TURN.centers()).to(device)
     decoder = None
     if free:
         decoder = EventDecoder(b, getattr(model, "hazard_scales", None), seed=seed)
@@ -282,6 +322,8 @@ def run_event_policy(
     out = {}
     if buttons:
         out["buttons"] = np.zeros((b, steps, len(BUTTON_NAMES)), np.float16)
+    if turns:
+        out["turn"] = np.zeros((b, steps, 2), np.float32)
     if free:
         out |= {
             "zr": np.zeros((b, steps), bool),
@@ -302,17 +344,27 @@ def run_event_policy(
                 groups = torch.full_like(groups, -1)
                 boxes, shares = torch.zeros_like(boxes), torch.zeros_like(shares)
             inputs |= {"slot_group": groups, "slot_box": boxes, "shares": shares}
+        if spatial_at is not None:
+            grid = data.spatial_at(spatial_at[:, i])
+            if ablation == "spatial_empty":
+                grid = torch.zeros_like(grid)
+            inputs["spatial"] = grid
         if model.action_proj is not None:
             if decoder is None:
                 inputs["actions"] = data.actions[seen[:, i] + lead - 1]
             else:
                 inputs["actions"] = torch.from_numpy(decoder.features()).to(device)
         with torch.autocast(device.type, torch.bfloat16):
-            logits = stream.step(data.tokens[seen[:, i]], inputs, every_head=buttons)
+            logits = stream.step(
+                data.tokens[seen[:, i]], inputs, every_head=buttons or turns
+            )
         hazards[:, i] = torch.sigmoid(logits["hazards"].float())
         if buttons:
             pressed = torch.sigmoid(logits["buttons"].float())
             out["buttons"][:, i] = pressed.half().cpu().numpy()
+        if turns:
+            expected = torch.softmax(logits["turn"].float(), -1) @ centers
+            out["turn"][:, i] = expected.cpu().numpy()
         if decoder is not None:
             direction = torch.softmax(logits["direction"].float(), -1).cpu().numpy()
             zr, stick = decoder.step(hazards[:, i].cpu().numpy(), direction)
@@ -617,6 +669,82 @@ def conditional(truth: dict, guess: dict, conditions: dict) -> dict:
     return out
 
 
+def aim_targets(
+    data: EventData, streams: Streams, kinds: list[str], steps: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """The Salmonid nearest the crosshair by the slots at each stream's
+    frame seen: its slot's centre, float32 ``[B, steps, 2]`` (half screens
+    right and down of the crosshair), and bool ``[B, steps]`` where one
+    lies within :data:`AIM` of it."""
+    table = np.array([*kinds, "none"])
+    where = np.zeros((len(streams.track), steps, 2), np.float32)
+    has = np.zeros((len(streams.track), steps), bool)
+    seen_all = np.stack([streams.seen(i) for i in range(steps)], 1)
+    for b, k in enumerate(streams.track):
+        f = data.tracks[k].features
+        index = seen_all[b] // EVERY
+        group = f["slot_group"][index].astype(np.int64)
+        box = f["slot_box"][index].astype(np.float32)
+        kind = table[np.where(group >= 0, group, len(kinds))]
+        salmonid = (kind == "lesser") | (kind == "threat")
+        first = np.argmax(salmonid, -1)  # the slots come nearest first
+        pick = box[np.arange(len(index)), first]
+        has[b] = salmonid.any(-1) & (pick[:, 3] >= AIM[0]) & (pick[:, 3] <= AIM[1])
+        where[b] = pick[:, :2]
+    return where, has
+
+
+def pearson(a: np.ndarray, b: np.ndarray) -> float:
+    """Pearson's r, NaN with fewer than 3 pairs or no spread."""
+    if len(a) < 3 or a.std() == 0 or b.std() == 0:
+        return float("nan")
+    return float(np.corrcoef(a, b)[0, 1])
+
+
+def turn_scores(
+    data: EventData,
+    streams: Streams,
+    lead: int,
+    guess: np.ndarray,
+    mask: np.ndarray,
+    kinds: list[str],
+) -> dict:
+    """The camera's turn: the policy's expected turn (``guess`` ``[B, steps,
+    2]``, pixels a frame at 640 x 360) against the truth's at the targets
+    (:func:`~agentzero.idm.actions.turn` of the labels, as training's
+    targets) over the frames ``mask`` counts and the truth's turn is known
+    (``r_x``, ``r_y``: Pearson's r per axis), and toward the Salmonid
+    nearest the crosshair where one lies within :data:`AIM`
+    (:func:`aim_targets`), the truth's and the policy's: ``toward``, the
+    mean turn along the direction to it; ``aim_r_x`` and ``aim_r_y``, the
+    correlation of each axis's turn with its place; ``mean_abs``, the mean
+    size of the turn (both axes)."""
+    u = targets_of(data, streams, lead)
+    truth = np.zeros_like(guess)
+    for b, k in enumerate(streams.track):
+        t = data.tracks[k]
+        truth[b] = turn(t.gyro[u[b]], t.sticks[u[b]], t.turn_coef)
+    known = mask & np.isfinite(truth).all(-1)
+    where, has = aim_targets(data, streams, kinds, guess.shape[1])
+    aim = known & has
+    unit = where / np.maximum(np.linalg.norm(where, axis=-1, keepdims=True), 1e-6)
+    out = {
+        "r_x": pearson(guess[..., 0][known], truth[..., 0][known]),
+        "r_y": pearson(guess[..., 1][known], truth[..., 1][known]),
+        "frames": int(known.sum()),
+        "aim_frames": int(aim.sum()),
+    }
+    for who, value in (("truth", truth), ("policy", guess)):
+        along = (value * unit).sum(-1)
+        out[who] = {
+            "toward": float(along[aim].mean()) if aim.any() else float("nan"),
+            "aim_r_x": pearson(value[..., 0][aim], where[..., 0][aim]),
+            "aim_r_y": pearson(value[..., 1][aim], where[..., 1][aim]),
+            "mean_abs": float(np.abs(value[known]).mean()) if known.any() else 0.0,
+        }
+    return out
+
+
 VIDEOS = FEATURES.parent / "videos"
 """Cached inputs of the replayed sessions (:func:`video_inputs`), a folder
 per state encoder run."""
@@ -682,9 +810,12 @@ def video_inputs(
     return arrays
 
 
-def replay_data(name: str, arrays: dict, device) -> EventData:
+def replay_data(
+    name: str, arrays: dict, device, spatial: Pack | None = None
+) -> EventData:
     """A replayed session as :class:`EventData`: every frame with a token
-    counts; no truth (released, at rest)."""
+    counts; no truth (released, at rest); with the spatial grid when
+    ``spatial`` holds it (``replay/<name>``)."""
     frames = len(arrays["valid"])
     buttons = np.zeros((frames, 22), bool)
     sticks = np.tile(np.r_[stick_rest(), 2100.0, 2100.0], (frames, 1)).astype(
@@ -707,7 +838,11 @@ def replay_data(name: str, arrays: dict, device) -> EventData:
         },
         raw_zr=np.zeros(frames, bool),
     )
-    return EventData([track], device)
+    entry = f"replay/{name}"
+    if spatial is None or entry not in spatial:
+        return EventData([track], device)
+    track.spatial_rows = spatial.rows(entry, (frames + EVERY - 1) // EVERY)
+    return EventData([track], device, spatial=spatial)
 
 
 def replay_scores(decoded: dict) -> dict:
@@ -738,11 +873,12 @@ def replay(args, device) -> dict:
     groups = json.loads((args.features / "groups.json").read_text())
     encoder_path = Path(groups["checkpoint"])
     named = json.loads(args.groups.read_text())["groups"]
+    pack = Pack(args.spatial) if args.spatial else None
     out = {}
     for session in args.videos:
         out_dir = VIDEOS / encoder_path.parent.name
         arrays = video_inputs(session, encoder_path, named, device, out_dir)
-        data = replay_data(session.name, arrays, device)
+        data = replay_data(session.name, arrays, device, pack)
         streams = set_streams(data, 4, args.seeds)
         single = set_streams(data, 4)
         rows = {}
@@ -761,6 +897,9 @@ def replay(args, device) -> dict:
             }
         for path in args.events:
             model = load_event_policy(path, device)
+            if model.spatial_net is not None and data.spatial_rows is None:
+                print(f"replay {session.name}: no spatial grid; {path} left out")
+                continue
             free = run_event_policy(model, data, streams, True)
             rest = ~free["moving"][:, :-1]
             released = ~free["zr"][:, :-1]
@@ -1017,6 +1156,13 @@ def summary_line(row: dict) -> str:
         )
     auc_row = " ".join(f"{h} {row['teacher'][h]['auc']:.2f}" for h in HAZARDS)
     line = "; ".join(parts) + f"; AUC {auc_row}"
+    if "turn" in row:  # the camera's turn, and toward a Salmonid (the truth's)
+        t = row["turn"]
+        line += (
+            f"; turn r {t['r_x']:.2f}/{t['r_y']:.2f} toward "
+            f"{t['policy']['toward']:.2f} ({t['truth']['toward']:.2f}) aim r "
+            f"{t['policy']['aim_r_x']:.2f} ({t['truth']['aim_r_x']:.2f})"
+        )
     if "buttons" in row:  # presses a minute, the draws' (the truth's)
         line += "; per min " + " ".join(
             f"{n} {r['policy']['per_min']:.1f} ({r['truth']['per_min']:.1f})"
@@ -1117,6 +1263,17 @@ def main() -> None:
         "--videos", type=Path, nargs="*", default=[], help="sessions to replay"
     )
     parser.add_argument(
+        "--spatial",
+        type=Path,
+        help="the spatial pack the sets and replays carry (for policies that read it)",
+    )
+    parser.add_argument(
+        "--ablate",
+        nargs="*",
+        choices=ABLATIONS[1:],
+        help="these ablations only (instead of --ablations' every one)",
+    )
+    parser.add_argument(
         "--groups",
         type=Path,
         default=Path("runs/state-masks/groups.json"),
@@ -1196,16 +1353,24 @@ def main() -> None:
                 views[lead] = lead_view(data, lead, args.seeds, kinds)
             at = views[lead]
             single, seeded, truth, truth_seeded, conditions = at.parts()
-            for ablation in ABLATIONS if args.ablations else ("full",):
+            if args.ablate:
+                ablations = ("full", *args.ablate)
+            else:
+                ablations = ABLATIONS if args.ablations else ("full",)
+            for ablation in ablations:
                 if ablation.startswith("objects") and model.slot_out is None:
                     continue
                 if ablation == "state_moved" and model.state_proj is None:
                     continue
+                if ablation.startswith("spatial") and model.spatial_net is None:
+                    continue
                 began = time.time()
-                taught = run_event_policy(model, data, single, False, ablation)
+                full = ablation == "full"
+                taught = run_event_policy(
+                    model, data, single, False, ablation, turns=full
+                )
                 h = taught["hazards"]
                 scores = {name: h[..., k] for k, name in enumerate(HAZARDS)}
-                full = ablation == "full"
                 free = run_event_policy(
                     model, data, seeded, True, ablation, buttons=full
                 )
@@ -1234,6 +1399,10 @@ def main() -> None:
                     "conditional": conds[0]
                     | {"policy": mean_scores([c["policy"] for c in conds])},
                 }
+                if full:  # the camera's turn, teacher forced
+                    row["turn"] = turn_scores(
+                        data, single, lead, taught["turn"], truth["mask"], kinds
+                    )
                 if full:  # the other buttons, drawn with the checkpoint's odds
                     if at.pressed is None:
                         at.pressed = held_buttons(args, data, seeded, lead)
