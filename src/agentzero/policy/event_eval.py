@@ -135,7 +135,7 @@ from agentzero.policy.objects import (
     group_kind,
 )
 from agentzero.policy.scene import SCENE_DIM, load_scene, scene_index
-from agentzero.policy.spatial import Pack
+from agentzero.policy.spatial import Pack, Packs, open_packs
 from agentzero.policy.tokens import idm_pos_weight
 from agentzero.state.signals import small
 
@@ -217,7 +217,7 @@ def load_sets(args, names: list[str], device) -> dict[str, EventData]:
         f"{j['id']}/job-{j['job']:02d}"
         for j in read_segments(args.corpus_dir / "segments.jsonl")
     ]
-    pack = Pack(args.spatial) if getattr(args, "spatial", None) else None
+    pack = open_packs(args.spatial) if getattr(args, "spatial", None) else None
     out = {}
     for name in names:
         if name == "val":
@@ -822,7 +822,7 @@ def video_inputs(
 
 
 def replay_data(
-    name: str, arrays: dict, device, spatial: Pack | None = None
+    name: str, arrays: dict, device, spatial: Pack | Packs | None = None
 ) -> EventData:
     """A replayed session as :class:`EventData`: every frame with a token
     counts; no truth (released, at rest); with the spatial grid when
@@ -884,7 +884,7 @@ def replay(args, device) -> dict:
     groups = json.loads((args.features / "groups.json").read_text())
     encoder_path = Path(groups["checkpoint"])
     named = json.loads(args.groups.read_text())["groups"]
-    pack = Pack(args.spatial) if args.spatial else None
+    pack = open_packs(args.spatial) if args.spatial else None
     out = {}
     for session in args.videos:
         out_dir = VIDEOS / encoder_path.parent.name
@@ -1379,7 +1379,8 @@ def main() -> None:
     parser.add_argument(
         "--spatial",
         type=Path,
-        help="the spatial pack the sets and replays carry (for policies that read it)",
+        nargs="+",
+        help="the spatial packs the sets and replays carry (for policies that read it)",
     )
     parser.add_argument(
         "--skip-done",

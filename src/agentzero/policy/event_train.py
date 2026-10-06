@@ -84,7 +84,7 @@ from agentzero.policy.events import (
     null_runs,
 )
 from agentzero.policy.objects import EVERY, SLOT_FEATURES, load_features
-from agentzero.policy.spatial import GRID, Pack
+from agentzero.policy.spatial import GRID, Pack, Packs, open_packs
 from agentzero.policy.tokens import calibrated, idm_pos_weight
 from agentzero.policy.train import MIN_CONTEXT, WEIGHT_DECAY, make_optimizer, save
 from agentzero.refresh import ROOT, is_recording
@@ -195,7 +195,7 @@ def corpus_track(
 
 
 def attach_spatial(
-    tracks: list[Track], pack: Pack, sessions: bool = False
+    tracks: list[Track], pack: Pack | Packs, sessions: bool = False
 ) -> list[Track]:
     """The tracks the spatial pack holds, each with its rows
     (:attr:`Track.spatial_rows`); those it lacks are left out, named.
@@ -272,7 +272,7 @@ class EventData:
         tracks: list[Track],
         device: torch.device,
         storage: torch.device | None = None,
-        spatial: Pack | None = None,
+        spatial: Pack | Packs | None = None,
     ):
         self.names = [t.name for t in tracks]
         self.device = device
@@ -326,9 +326,9 @@ class EventData:
         self.spatial = self.spatial_pack = self.spatial_rows = None
         if spatial is not None:  # the grid: read from the pack's rows
             self.spatial_rows = np.concatenate([t.spatial_rows for t in tracks])
-            self.spatial_pack = spatial.data
+            self.spatial_pack = spatial
             if self.storage.type != "cpu":  # a set to score: on the device whole
-                rows = self.spatial_pack[self.spatial_rows]
+                rows = spatial.read(self.spatial_rows)
                 self.spatial = torch.from_numpy(rows).to(self.storage)
 
     def spatial_at(self, store: torch.Tensor) -> torch.Tensor:
@@ -340,7 +340,7 @@ class EventData:
             return self.spatial[store.to(self.storage)].to(self.device)
         index = store.cpu().numpy()
         rows, inverse = np.unique(self.spatial_rows[index], return_inverse=True)
-        found = torch.from_numpy(np.ascontiguousarray(self.spatial_pack[rows]))
+        found = torch.from_numpy(self.spatial_pack.read(rows))
         inverse = torch.from_numpy(inverse.reshape(index.shape))
         return found.to(self.device)[inverse.to(self.device)]
 
@@ -602,7 +602,7 @@ def load_data(args, device):
         features,
         joint_buttons,
     )
-    pack = Pack(args.spatial) if args.spatial else None
+    pack = open_packs(args.spatial) if args.spatial else None
     if pack is not None:
         train, val_azu = attach_spatial(train, pack), attach_spatial(val_azu, pack)
         val = attach_spatial(val, pack, sessions=True)
@@ -702,7 +702,9 @@ def main() -> None:
     parser.add_argument(
         "--spatial",
         type=Path,
-        help="a spatial pack (agentzero.policy.spatial): the grid read beside the tokens",
+        nargs="+",
+        help="spatial packs (agentzero.policy.spatial; several made with one basis are "
+        "read as one): the grid read beside the tokens",
     )
     parser.add_argument(
         "--null-filter",

@@ -263,8 +263,8 @@ def test_event_data_reads_the_grid_from_the_pack(tmp_path):
     assert got.shape == (2, 12, 3, 4, 4) and got.dtype == torch.int8
     expect = np.minimum((windows[:, 1:] + np.arange(12)) // EVERY, store - 3)
     assert (got[..., 0, 0, 0].numpy() == expect).all()
-    host.spatial = host.spatial_pack[host.spatial_rows]  # kept whole, as on a GPU
-    host.spatial = torch.from_numpy(host.spatial)
+    whole = host.spatial_pack.read(host.spatial_rows)  # kept whole, as on a GPU
+    host.spatial = torch.from_numpy(whole)
     torch.testing.assert_close(host.batch(windows, 12, 4)["spatial"], got)
     assert attach_spatial([replace(track(), name="w/job-00")], pack) == []
 
@@ -425,3 +425,21 @@ def test_combo_scores_read_the_null_share():
     assert same["tv"] == 0 and same["none"]["truth"] == 0.4
     nothing = combo_scores(truth, np.zeros_like(truth), mask)
     assert nothing["none"]["policy"] == 1.0 and abs(nothing["tv"] - 0.6) < 1e-9
+
+
+def test_packs_of_one_basis_read_as_one(tmp_path):
+    from agentzero.policy.spatial import Packs, open_packs
+
+    basis = Basis(np.zeros(8, np.float32), np.eye(4, 8, dtype=np.float32), np.ones(4))
+    create_pack(tmp_path / "a", {"a/job-00": 3}, basis, "enc.pt", (3, 4))
+    create_pack(tmp_path / "b", {"b/job-00": 2, "b/job-01": 2}, basis, "enc.pt", (3, 4))
+    for name, value in (("a", 1), ("b", 2)):
+        pack = Pack(tmp_path / name, "r+")
+        pack.data[:] = value
+        pack.data.flush()
+    both = open_packs([tmp_path / "a", tmp_path / "b"])
+    assert isinstance(both, Packs) and "b/job-01" in both and "c" not in both
+    rows = np.concatenate([both.rows("b/job-01", 3), both.rows("a/job-00", 1)])
+    assert rows.tolist() == [5, 6, 6, 0]
+    assert both.read(rows)[:, 0, 0, 0].tolist() == [2, 2, 2, 1]
+    assert isinstance(open_packs(tmp_path / "a"), Pack)

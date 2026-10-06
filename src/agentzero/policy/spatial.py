@@ -164,6 +164,52 @@ class Pack:
         first, count = self.entries[name]
         return first + np.minimum(np.arange(need), count - 1)
 
+    def read(self, rows: np.ndarray) -> np.ndarray:
+        """int8 ``[len(rows), *grid, channels]``: the grids of ``rows``."""
+        return np.ascontiguousarray(self.data[rows])
+
+
+class Packs:
+    """Several packs made with one basis (Azu's jobs' and the other
+    players', say) read as one, their rows numbered on from one pack to
+    the next."""
+
+    def __init__(self, folders: list[Path]):
+        self.packs = [Pack(f) for f in folders]
+        first = self.packs[0]
+        for other in self.packs[1:]:
+            same = other.grid == first.grid and other.channels == first.channels
+            if not same or not np.array_equal(
+                other.basis.components, first.basis.components
+            ):
+                raise ValueError(f"{other.folder} was made with another grid or basis")
+        self.grid, self.channels, self.basis = first.grid, first.channels, first.basis
+        self.starts = np.cumsum([0] + [len(p.data) for p in self.packs])
+
+    def __contains__(self, name: str) -> bool:
+        return any(name in p for p in self.packs)
+
+    def rows(self, name: str, need: int) -> np.ndarray:
+        for start, pack in zip(self.starts, self.packs):
+            if name in pack:
+                return start + pack.rows(name, need)
+        raise KeyError(name)
+
+    def read(self, rows: np.ndarray) -> np.ndarray:
+        out = np.empty((len(rows), *self.grid, self.channels), np.int8)
+        for k, pack in enumerate(self.packs):
+            a, b = self.starts[k], self.starts[k + 1]
+            chosen = (rows >= a) & (rows < b)
+            if chosen.any():
+                out[chosen] = pack.data[rows[chosen] - a]
+        return out
+
+
+def open_packs(folders) -> Pack | Packs:
+    """The pack of a folder, or of several (:class:`Packs`) read as one."""
+    folders = [folders] if isinstance(folders, (str, Path)) else list(folders)
+    return Pack(folders[0]) if len(folders) == 1 else Packs(folders)
+
 
 def create_pack(
     folder: Path,
