@@ -1578,6 +1578,70 @@ The teacher-forced ranking is read with Azu's own past; the draws run
 on the policy's. A better ranking with the true past did not make better
 draws.
 
+### Lessons from VPT and the Counter-Strike agent
+
+Five lessons of two papers (VPT, Baker et al. 2022; behavioural cloning
+in Counter-Strike, Pearce and Zhu 2021) as options of the event policy,
+each tested against ev3 (ev2 without own actions):
+
+- **A spatial grid** (`--spatial`, `agentzero.policy.spatial`). The
+  Counter-Strike agent keeps an 18 x 10 x 112 feature map because where
+  things are matters; ev3 reads pooled vectors. The grid is v6's patch
+  tokens averaged into 9 x 16 cells, cut to 32 numbers a cell by a PCA of
+  the training jobs' cells (they keep 83.6% of the variance) and kept as
+  int8 in one memory-mapped pack (4.6 KB a store frame, about 11 GB for
+  Azu's 627 jobs, the sessions, the test video and two replays). A small
+  convolution reads it with three coordinate channels (each cell's place
+  from the crosshair, at the screen's centre, and its distance), flattens
+  it so that the last layer's weights are the cells' own, and adds it to
+  each token through a linear map that starts at zero. The PCA rides in
+  the checkpoint, so `agentzero-play` makes the same grid from the
+  encoder's patches live. `event_eval --spatial PACK` scores such a policy,
+  with `--ablate spatial_empty spatial_moved` the grid emptied (every cell
+  at the PCA's mean) or taken from another moment.
+- **VPT's null-action filter** (`--null-filter`, `--null-weight`,
+  `--null-run`): the training frames inside runs of 3 or more null
+  actions (no button, the left stick not moving, the right stick and the
+  camera's turn in their centre bins) weighted 0 or less. VPT's humans
+  took the null action 35% of the time; Azu's labels hold it on 0.4% of
+  the frames, 0.3% in runs of 3 or more.
+- **A joint head over buttons' combinations** (`--joint zl,b,a,r`): one
+  categorical over the 16 combinations of ZL, B, A and R beside their own
+  heads (VPT's joint action head; its factored heads drew far more null
+  actions), drawn as held combinations (`ComboSampler`, its hold fitted on
+  validation as the other draws are). Azu's latched labels: ZL 29% of the
+  frames, ZR 24%, ZL+B 9%, ZL+R 9%, ZR+B 9%, none of the five 8%. Every
+  event policy's scores now read its draws by these combinations
+  (`combos`: the share with none held, the total variation from the
+  truth's), drawn one button at a time and, with a joint head, together.
+- **Longer training** (`--save-every N`, `--patience 0`): VPT trained 30
+  epochs while its held-out loss rose after 7, and play kept improving.
+  The weights every `N` steps (`stepN.pt`, without the optimizer's state)
+  are scored by free play, against the checkpoint the validation loss
+  picks.
+- **More players** (VPT's data scale): the other 11 top players' 425 jobs
+  (44 h) stored as Azu's are, v6's features of them, and both read
+  together (`features/v6-plus`, `.cache/corpus-multi/v4`); `--init`
+  fine-tunes such a run on Azu alone.
+
+`event_eval` also reads the camera's turn (`turn`): the turn head's
+expected turn against the truth's (Pearson's r per axis) and toward the
+Salmonid nearest the crosshair by the slots, 0.1 to 0.8 half screens off
+it (the mean turn along the direction to it; Azu's own is -0.24 pixels a
+frame on the test video in this sign). `--skip-done` leaves out the
+policies a stopped scoring had finished.
+
+```bash
+# The grid: the PCA of the training jobs' cells, then the pack
+uv run python -m agentzero.policy.spatial fit --checkpoint runs/state/v6/best.pt \
+    --names runs/policy/ev3/args.json --out runs/events/spatial/v6
+uv run python -m agentzero.policy.spatial build --checkpoint runs/state/v6/best.pt \
+    --like runs/events/features/v6 --out runs/events/spatial/v6 --replays $D/bot-2026-09-30_20-51-18
+uv run python -m agentzero.policy.event_train --features runs/events/features/v6 \
+    --spatial runs/events/spatial/v6 --no-actions --no-encoder-held \
+    --hold-out runs/events/val-azu-videos.txt --steps 12000 --out runs/policy/ev4-spatial
+```
+
 ## Experiment queue
 
 What runs on the GPU (and any long CPU job), what waits and why, and what came
