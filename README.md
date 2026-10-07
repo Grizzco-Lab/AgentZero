@@ -720,7 +720,11 @@ from strong players' YouTube streams for the policy: it lists channels,
 filters their videos by metadata, checks the candidates by the HUD, downloads
 the kept ones and indexes their jobs. It needs `yt-dlp` (keep it recent),
 `ffmpeg` and procon-rs's HUD reader (`gameplay-vision`, as for
-`agentzero-refresh`); no cookies or account.
+`agentzero-refresh`); no cookies or account. Every request (yt-dlp's
+`--user-agent`, ffmpeg's, the HLS segments') sends your own browser's
+User-Agent, `BROWSER_USER_AGENT` (else `DISCORD_USER_AGENT`) from the
+environment or procon-rs's env file (`$PROCON_ENV`, else
+`~/.config/procon/env`); without one nothing goes out.
 
 ```bash
 uv run agentzero-corpus list https://www.youtube.com/@AzuJETMAN   # /streams and /videos

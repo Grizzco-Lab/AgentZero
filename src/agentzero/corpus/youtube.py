@@ -18,6 +18,12 @@ raises :class:`Transient`, and the next run tries again.
 
 ``YT_DLP`` names the yt-dlp binary (default ``yt-dlp`` on the ``PATH``);
 keep it recent, YouTube changes often.
+
+Every request, yt-dlp's (``--user-agent``), ffmpeg's and :func:`http_get`'s,
+sends the user's own browser's User-Agent (:func:`browser_user_agent`:
+``BROWSER_USER_AGENT``, else ``DISCORD_USER_AGENT``, from the environment or
+procon-rs's env file), never a tool's own or a made-up one; without one
+nothing goes out.
 """
 
 import gzip
@@ -71,8 +77,12 @@ PERMANENT = (
 )
 """yt-dlp errors that are about the video itself."""
 
-USER_AGENT = "Mozilla/5.0"
-"""For plain HTTP requests without format headers."""
+BROWSER_USER_AGENT_VAR = "BROWSER_USER_AGENT"
+"""The user's own browser's User-Agent, copied from its DevTools."""
+
+DISCORD_USER_AGENT_VAR = "DISCORD_USER_AGENT"
+"""Read when ``BROWSER_USER_AGENT`` is not set: the same browser's, as
+procon-rs's Discord fetcher reads it."""
 
 RETRIES = 300
 """yt-dlp's retries per file (each continues where the last stopped)."""
@@ -84,6 +94,49 @@ class Unavailable(Exception):
 
 class Transient(Exception):
     """A failure that may pass: the network, a bot check, a rate limit."""
+
+
+def env_file() -> Path | None:
+    """The env file procon-rs's tools read: ``$PROCON_ENV``, else
+    ``~/.config/procon/env``, else ``.env`` here; None when there is none."""
+    if os.environ.get("PROCON_ENV"):
+        return Path(os.environ["PROCON_ENV"])
+    paths = [Path.home() / ".config/procon/env", Path(".env")]
+    return next((p for p in paths if p.is_file()), None)
+
+
+def parse_env(text: str) -> dict[str, str]:
+    """The ``KEY=value`` pairs of an env file, as its shell script reads
+    them (``#`` comments, an optional ``export``, one pair of quotes)."""
+    pairs = {}
+    for line in text.splitlines():
+        match = re.fullmatch(r"(?:export )?([A-Za-z_]\w*)=(.*)", line.rstrip("\r"))
+        if match:
+            value = match[2]
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            pairs[match[1]] = value
+    return pairs
+
+
+def browser_user_agent(env=None, file: Path | None = None) -> str:
+    """The user's browser's User-Agent: ``BROWSER_USER_AGENT``, else
+    ``DISCORD_USER_AGENT``, from the environment, else from the env file
+    (:func:`env_file`); a RuntimeError naming the variable when neither is
+    given, never a made-up one."""
+    env = os.environ if env is None else env
+    file = env_file() if file is None else file
+    from_file = parse_env(file.read_text()) if file and file.is_file() else {}
+    for name in (BROWSER_USER_AGENT_VAR, DISCORD_USER_AGENT_VAR):
+        value = (env.get(name) or from_file.get(name) or "").strip()
+        if value:
+            return value
+    raise RuntimeError(
+        f"no browser User-Agent: set {BROWSER_USER_AGENT_VAR} (or "
+        f"{DISCORD_USER_AGENT_VAR}) in the env file ($PROCON_ENV, else "
+        "~/.config/procon/env) to your own browser's, as its DevTools show it "
+        "(navigator.userAgent); requests never go out with a made-up one"
+    )
 
 
 def unavailable_reason(stderr: str) -> str | None:
@@ -108,7 +161,7 @@ def run(args: list[str], timeout: float) -> subprocess.CompletedProcess:
     """Run yt-dlp with these arguments, capturing its output."""
     try:
         return subprocess.run(
-            [YT_DLP, *args],
+            [YT_DLP, "--user-agent", browser_user_agent(), *args],
             check=False,
             capture_output=True,
             text=True,
@@ -228,8 +281,14 @@ def http_get(
     url: str, headers: dict | None = None, timeout: float = 30, tries: int = 3
 ) -> bytes:
     """GET a URL (gzip accepted), trying again after network errors; a
-    refusal (403, 404, 410, 429) is :class:`Transient` at once."""
-    headers = {"User-Agent": USER_AGENT, **(headers or {}), "Accept-Encoding": "gzip"}
+    refusal (403, 404, 410, 429) is :class:`Transient` at once. The
+    User-Agent is the browser's (:func:`browser_user_agent`), over any of
+    ``headers``."""
+    headers = {
+        **(headers or {}),
+        "User-Agent": browser_user_agent(),
+        "Accept-Encoding": "gzip",
+    }
     for attempt in range(tries):
         try:
             request = urllib.request.Request(url, headers=headers)
@@ -341,7 +400,7 @@ def download(
     folder.mkdir(parents=True, exist_ok=True)
     fields = "filepath,format_id,width,height,fps,vcodec,acodec,duration"
     command = [
-        YT_DLP, "-f", fmt, "--merge-output-format", "mp4", "--remux-video", "mp4",
+        YT_DLP, "--user-agent", browser_user_agent(), "-f", fmt, "--merge-output-format", "mp4", "--remux-video", "mp4",
         "--no-playlist", "--continue", "--newline", "--progress",
         "--retries", str(RETRIES), "--fragment-retries", str(RETRIES),
         "--retry-sleep", "http:3", "--retry-sleep", "fragment:3",

@@ -397,7 +397,27 @@ def fake_ytdlp(tmp_path, body: str) -> str:
     return str(script)
 
 
+def test_browser_user_agent(tmp_path):
+    env = tmp_path / "env"
+    env.write_text("# c\nexport DISCORD_USER_AGENT='Mozilla/5.0 D'\nX=1\n")
+    assert youtube.browser_user_agent({}, env) == "Mozilla/5.0 D"
+    given = {"BROWSER_USER_AGENT": " Mozilla/5.0 B "}
+    assert youtube.browser_user_agent(given, env) == "Mozilla/5.0 B"
+    env.write_text("X=1\n")
+    with pytest.raises(RuntimeError, match="BROWSER_USER_AGENT"):
+        youtube.browser_user_agent({}, env)
+
+
+def test_ytdlp_sends_the_browser_user_agent(tmp_path, monkeypatch):
+    monkeypatch.setenv("BROWSER_USER_AGENT", "Mozilla/5.0 (test)")
+    echo = 'printf "%s\\n" "$@"\n'
+    monkeypatch.setattr(youtube, "YT_DLP", fake_ytdlp(tmp_path, echo))
+    args = youtube.run(["-J", "u"], timeout=10).stdout.splitlines()
+    assert args[:2] == ["--user-agent", "Mozilla/5.0 (test)"]
+
+
 def test_download_output(tmp_path, monkeypatch):
+    monkeypatch.setenv("BROWSER_USER_AGENT", "Mozilla/5.0 (test)")
     # Progress and --print both on stdout, errors after a carriage return
     ok = r"""printf '[download]  10.0%% of 1.00GiB at 5.00MiB/s ETA 03:00\n'
 printf '[download] Got error: 19378 bytes read, 10084871 more expected. Retrying (1/300)...\n'

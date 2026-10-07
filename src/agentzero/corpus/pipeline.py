@@ -318,7 +318,10 @@ def check_video(
                     path.write_bytes(init + data)
                     got = _frames(str(path), folder, total, stop)
                 else:
-                    headers = fmt.get("http_headers") or {}
+                    headers = {
+                        **(fmt.get("http_headers") or {}),
+                        "User-Agent": youtube.browser_user_agent(),
+                    }
                     got = _frames(
                         fmt["url"], folder, total, stop, at=t, headers=headers
                     )
