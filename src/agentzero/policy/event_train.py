@@ -43,10 +43,13 @@ Usage::
 """
 
 import argparse
+import ctypes
 import json
 import math
 import random
+import struct
 import time
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -128,6 +131,42 @@ class Track:
     (None: no grid)."""
 
 
+def npz_member(path: Path, key: str) -> np.ndarray:
+    """A member of an npz file as a read-only memory map when the file
+    stores it uncompressed (as the token cache does), so that a run over
+    many jobs keeps their tokens in the page cache rather than its own
+    memory; read whole otherwise."""
+    with zipfile.ZipFile(path) as archive:
+        info = archive.getinfo(f"{key}.npy")
+    if info.compress_type != zipfile.ZIP_STORED:
+        return np.load(path)[key]
+    with open(path, "rb") as f:
+        f.seek(info.header_offset)
+        local = f.read(30)  # the member's local header, then its name and extra
+        name, extra = struct.unpack("<HH", local[26:30])
+        f.seek(info.header_offset + 30 + name + extra)
+        version = np.lib.format.read_magic(f)
+        read = (
+            np.lib.format.read_array_header_1_0
+            if version == (1, 0)
+            else np.lib.format.read_array_header_2_0
+        )
+        shape, fortran, dtype = read(f)
+        offset = f.tell()
+    order = "F" if fortran else "C"
+    return np.memmap(path, dtype, mode="r", shape=shape, offset=offset, order=order)
+
+
+def give_back() -> None:
+    """Return the memory freed so far to the system (glibc keeps freed
+    arrays of a megabyte or so in its heap once its threshold for mapping
+    them grew; Linux only, nothing elsewhere)."""
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except OSError, AttributeError:
+        pass
+
+
 def encoder_held_out(store: Path = STORE, every: int = ENCODER_HOLD_OUT) -> set[str]:
     """The corpus videos the state encoder's trainer holds out (every
     ``every``-th of the store's videos in id order, as
@@ -179,7 +218,7 @@ def corpus_track(
         combo = combo_of(latched_buttons(probs, thresholds), buttons).astype(np.int8)
     return Track(
         name=name,
-        tokens=data["tokens"],
+        tokens=npz_member(cache / f"{name}.npz", "tokens"),
         count=data["in_wave"] & data["valid"],
         buttons=calibrated(probs, pos_weight),
         sticks=data["sticks"].astype(np.float32),
@@ -265,7 +304,12 @@ class EventData:
     that runs beside each other fit the GPU), each batch put on ``device``.
     With ``spatial`` (the tracks' rows in it attached, :func:`attach_spatial`)
     each batch has the spatial grid too: read from the pack's memory map
-    with host storage, else kept whole on the device."""
+    with host storage, else kept whole on the device. ``lean`` (training's
+    sets) keeps the tokens where the tracks have them (the token cache's
+    memory maps, :func:`npz_member`), read window by window, and lets go of
+    each track's own arrays once concatenated, so that a run over a
+    thousand jobs holds about half of its data in its own memory and none
+    of it twice."""
 
     def __init__(
         self,
@@ -273,6 +317,7 @@ class EventData:
         device: torch.device,
         storage: torch.device | None = None,
         spatial: Pack | Packs | None = None,
+        lean: bool = False,
     ):
         self.names = [t.name for t in tracks]
         self.device = device
@@ -283,35 +328,62 @@ class EventData:
         self.store_offsets = np.cumsum([0, *stores])[:-1]
         self.tracks = tracks
 
-        def cat(get, dtype=None):
+        def cat(get, dtype=None, drop=None):
             arrays = [np.asarray(get(t)) for t in tracks]
             out = torch.from_numpy(np.concatenate(arrays))
+            del arrays
+            if lean and drop is not None:  # the tracks' own copies go at once
+                for t in tracks:
+                    drop(t)
+                give_back()
             return (out if dtype is None else out.to(dtype)).to(self.storage)
 
-        self.tokens = cat(lambda t: t.tokens, torch.float16)
+        def field(name):
+            return lambda t: setattr(t, name, None)
+
+        def feature(name):
+            return lambda t: t.features.pop(name, None)
+
+        self.lean = lean
+        self.tokens = self.token_maps = None
+        if lean:  # each track's tokens where it has them, read by windows
+            self.token_maps = [t.tokens for t in tracks]
+        else:
+            self.tokens = cat(lambda t: t.tokens, torch.float16)
         for t in tracks:  # the tracks' own copies are not read again
             t.tokens = None
         self.count = cat(lambda t: t.count, torch.bool)
-        self.buttons = cat(lambda t: t.buttons, torch.float32)
-        self.sticks = cat(lambda t: t.sticks, torch.float32)
-        self.gyro = cat(lambda t: t.gyro, torch.float32)
+        self.buttons = cat(lambda t: t.buttons, torch.float32, field("buttons"))
+        self.sticks = cat(lambda t: t.sticks, torch.float32, field("sticks"))
+        self.gyro = cat(lambda t: t.gyro, torch.float32, field("gyro"))
         self.zr = cat(lambda t: t.events.zr, torch.bool)
         self.move = cat(lambda t: t.events.move, torch.bool)
         self.actions = cat(lambda t: t.events.actions, torch.float16)
         self.push = cat(lambda t: t.events.push, torch.long)
-        self.start = cat(lambda t: t.events.start, torch.bool)
+        self.start = cat(lambda t: t.events.start, torch.bool, field("events"))
         self.turn_coef = torch.from_numpy(
             np.stack([t.turn_coef for t in tracks]).astype(np.float32)
         ).to(self.storage)
         self.features = tracks[0].features is not None
+        has_signals = self.features and "signals" in tracks[0].features
         if self.features:
-            self.state = cat(lambda t: t.features["state"], torch.float16)
-            self.slot_group = cat(lambda t: t.features["slot_group"], torch.int8)
-            self.slot_box = cat(lambda t: t.features["slot_box"], torch.float16)
-            self.shares = cat(lambda t: t.features["shares"], torch.float16)
+            self.state = cat(
+                lambda t: t.features["state"], torch.float16, feature("state")
+            )
+            self.slot_group = cat(
+                lambda t: t.features["slot_group"], torch.int8, feature("slot_group")
+            )
+            self.slot_box = cat(
+                lambda t: t.features["slot_box"], torch.float16, feature("slot_box")
+            )
+            self.shares = cat(
+                lambda t: t.features["shares"], torch.float16, feature("shares")
+            )
         self.signals = None
-        if self.features and "signals" in tracks[0].features:
-            self.signals = cat(lambda t: t.features["signals"], torch.float16)
+        if has_signals:
+            self.signals = cat(
+                lambda t: t.features["signals"], torch.float16, feature("signals")
+            )
         self.combo = None
         if tracks and tracks[0].combo is not None:
             self.combo = cat(lambda t: t.combo, torch.int8)
@@ -330,6 +402,11 @@ class EventData:
             if self.storage.type != "cpu":  # a set to score: on the device whole
                 rows = spatial.read(self.spatial_rows)
                 self.spatial = torch.from_numpy(rows).to(self.storage)
+        if lean:  # what training reads is concatenated: the tracks keep their ranges
+            for t in tracks:
+                t.buttons = t.sticks = t.gyro = t.events = t.features = None
+                t.raw_zr = t.weight = t.combo = None
+            give_back()
 
     def spatial_at(self, store: torch.Tensor) -> torch.Tensor:
         """int8 ``[..., rows, cols, channels]``: the spatial grid of the
@@ -377,8 +454,13 @@ class EventData:
             [target[:, :1] - 1, target], 1
         )  # the frame before, then targets
         mask = self.count[target] & (pos >= max(0, min_context - 1))
+        if self.token_maps is not None:  # window by window from the maps
+            rows = [self.token_maps[k][a : a + length] for k, a in windows]
+            tokens = torch.from_numpy(np.stack(rows)).to(device)
+        else:
+            tokens = self.tokens[seen]
         batch = {
-            "tokens": self.tokens[seen],
+            "tokens": tokens,
             "actions": self.actions[target - 1],
             "buttons": self.buttons[target],
             "sticks": self.sticks[target],
@@ -620,9 +702,9 @@ def load_data(args, device):
         )
     host = torch.device("cpu")
     return (
-        EventData(train, device, host, pack),
-        EventData(val_azu, device, host, pack) if val_azu else None,
-        EventData(val, device, host, pack) if val else None,
+        EventData(train, device, host, pack, lean=True),
+        EventData(val_azu, device, host, pack, lean=True) if val_azu else None,
+        EventData(val, device, host, pack, lean=True) if val else None,
         coef,
         bias,
         pack,
