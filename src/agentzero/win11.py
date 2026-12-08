@@ -8,7 +8,7 @@ under it, the sessions in ``C:\\Users\\cjr\\agentzero-data\\SalmonRun``.
 Directory junctions ``C:\\home\\cjr\\Developing\\AgentZero`` and
 ``C:\\home\\cjr\\DropboxRemote\\SalmonRun`` point at those, so a command
 line with Linux paths runs there unchanged (:data:`ROOTS`). It is reached
-with ``ssh`` (:data:`HOST`, the LAN address: bulk copies avoid Tailscale),
+with ``ssh`` (:func:`host`, the LAN address: bulk copies avoid Tailscale),
 whose default shell there is ``cmd.exe``; PowerShell reads its scripts
 from stdin. Token training is 1.30x faster there than on the 4070 SUPER;
 the studio's video decoding of Dropbox files, SAM2 and the studio itself
@@ -49,7 +49,15 @@ running job or, idle, takes the next entry (``next --device gpu:win11
 --take --host win11``: an entry with a ``command`` tagged ``gpu:win11`` or
 ``gpu``, in the user's order, marked running under the queue's lock so the
 Linux runners never take the same one). ``runs/win11/HOLD`` pauses the
-taking (a running job goes on), and so does the storage guard
+taking (a running job goes on); a start request beside it,
+``runs/win11/START`` (:data:`REQUEST`, written by ``agentzero-queue
+launch``: the Pipeline's Start), names one entry, which the runner takes at
+its next look while idle, held or not, and nothing else while held (the
+request is used up either way, and why it was not taken is noted on the
+entry). A STOP left in a job's ``--out`` folders on the VM is deleted
+before it starts, and an entry marked ``stopping`` (``agentzero-queue
+stop``: the Pipeline's Pause) is closed as ``paused`` when its job ends,
+not done or failed. The storage guard pauses the taking too
 (:mod:`agentzero.space`): the Proxmox pool or this host's disk low, or the
 VM's ``C:`` under 50 GB, checked before each entry is taken and again
 before its data is pushed (an entry taken meanwhile goes back to
@@ -88,9 +96,12 @@ from datetime import datetime
 from pathlib import Path
 
 from agentzero import queue, space
+from agentzero.corpus.youtube import setting
 
-HOST = os.environ.get("AGENTZERO_WIN11_HOST", "cjr@192.168.7.238")
-"""The VM for ssh: its LAN address (``ssh win11`` goes over Tailscale)."""
+HOST_VAR = "AGENTZERO_WIN11_HOST"
+"""The variable naming the VM for ssh, ``user@address`` with its LAN address
+(``ssh win11`` goes over Tailscale), in the environment or the env file
+(:func:`agentzero.corpus.youtube.env_file`)."""
 
 NAME = "win11"
 """The host's name in the queue (``host``, ``device: gpu:win11``)."""
@@ -113,6 +124,11 @@ SYNC_EVERY = 60
 
 MTIME_TOLERANCE = 2.0
 """Seconds of mtime difference a copied file may show."""
+
+REQUEST = "START"
+"""A start request, ``win11/START`` beside the queue (beside ``HOLD``):
+JSON with the entry's ``id``, when it was asked (``at``) and who asked
+(``by``)."""
 
 
 class RemoteError(Exception):
@@ -185,6 +201,18 @@ def vm_relative(path: Path) -> str:
 # ssh
 
 
+def host(env=None, file: Path | None = None) -> str:
+    """The VM for ssh (:data:`HOST_VAR`); a RuntimeError naming the variable
+    when it is not set."""
+    found = setting(HOST_VAR, env, file)
+    if not found:
+        raise RuntimeError(
+            f"no VM: set {HOST_VAR} to its ssh destination (user@address), in the "
+            "environment or the env file ($PROCON_ENV, else ~/.config/procon/env)"
+        )
+    return found
+
+
 def ssh_command() -> list[str]:
     state_dir().mkdir(parents=True, exist_ok=True)
     return [
@@ -199,7 +227,7 @@ def ssh_command() -> list[str]:
         f"ControlPath={state_dir()}/ssh-%C",
         "-o",
         "ControlPersist=120",
-        HOST,
+        host(),
     ]
 
 
@@ -677,6 +705,44 @@ def write_json(path: Path, doc: dict) -> None:
     os.replace(tmp, path)
 
 
+def request_path(queue_file: Path) -> Path:
+    """Where the start request for the runner of ``queue_file`` lives
+    (:data:`REQUEST`)."""
+    return queue_file.parent / NAME / REQUEST
+
+
+def read_request(queue_file: Path) -> dict | None:
+    """The start request waiting for the runner, None without one (or one
+    that does not read)."""
+    try:
+        doc = json.loads(request_path(queue_file).read_text())
+    except OSError, ValueError:
+        return None
+    return doc if isinstance(doc, dict) and doc.get("id") else None
+
+
+def write_request(queue_file: Path, doc: dict) -> None:
+    """Ask the runner to take the entry ``doc`` names at its next look."""
+    write_json(request_path(queue_file), doc)
+
+
+def request_refusal(doc: dict, entry: dict | None) -> str | None:
+    """Why the runner cannot take a requested entry now, None when it can:
+    waiting (queued or paused), with a command, for this GPU, and waiting
+    for no other entry."""
+    if entry is None:
+        return "it is no longer in the queue"
+    if queue.status(entry) not in queue.WAITING:
+        return f"it is {queue.status(entry)}"
+    if not entry.get("command"):
+        return "it has no command"
+    if not queue.fits(entry.get("device"), f"gpu:{NAME}"):
+        return f"its device {entry.get('device')} is not this GPU's"
+    if held := queue.waits_for(doc, entry):
+        return f"it waits for {', '.join(held)}"
+    return None
+
+
 # the runner
 
 
@@ -719,6 +785,16 @@ class Runner:
         doc = queue.load(self.queue_file)
         return next((e for e in doc["entries"] if e.get("id") == job_id), None)
 
+    def note(self, job_id: str | None, text: str) -> None:
+        """Log ``text`` and note it on the entry, if it is there."""
+        self.log(f"{job_id}: {text}")
+        with queue.locked(self.queue_file):
+            doc = queue.load(self.queue_file)
+            entry = next((e for e in doc["entries"] if e.get("id") == job_id), None)
+            if entry is not None:
+                entry.setdefault("notes", []).append({"at": now(), "text": text})
+                queue.save(self.queue_file, doc)
+
     def take_next(self) -> dict | None:
         with queue.locked(self.queue_file):
             doc = queue.load(self.queue_file)
@@ -728,6 +804,38 @@ class Runner:
             queue.take(entry, NAME)
             queue.save(self.queue_file, doc)
             return dict(entry)
+
+    def take_requested(self) -> tuple[dict, str] | None:
+        """The entry the start request names (:data:`REQUEST`), taken even
+        while ``HOLD`` holds the rest, with its status before; the request
+        is used up whether it is taken or not (why not is noted)."""
+        path = request_path(self.queue_file)
+        if not path.exists():
+            return None
+        request = read_request(self.queue_file) or {}
+        path.unlink(missing_ok=True)
+        job_id = request.get("id")
+        by = request.get("by") or "by a request"
+        if held := self.space_hold():
+            self.note(job_id, f"start request {by} dropped: {held}")
+            return None
+        with queue.locked(self.queue_file):
+            doc = queue.load(self.queue_file)
+            entry = next((e for e in doc["entries"] if e.get("id") == job_id), None)
+            why = request_refusal(doc, entry)
+            if why is None:
+                was = queue.status(entry)
+                queue.take(entry, NAME)
+                for field in ("result_summary", "stopping"):
+                    entry.pop(field, None)
+                queue.save(self.queue_file, doc)
+                taken = dict(entry)
+        if why is not None:
+            self.note(job_id, f"start request {by} dropped: {why}")
+            return None
+        held = " (held for the rest)" if (state_dir() / "HOLD").exists() else ""
+        self.log(f"start request {by}: take {job_id}{held}")
+        return taken, was
 
     def space_hold(self) -> str | None:
         """Why the storage guard holds (:mod:`agentzero.space`: the pool,
@@ -742,15 +850,22 @@ class Runner:
         self.space_said = said
         return reason
 
-    def launch(self, entry: dict) -> dict | None:
-        """Push the code and the command's inputs, start it, record it."""
+    def launch(self, entry: dict, was: str = "queued") -> dict | None:
+        """Push the code and the command's inputs, start it, record it;
+        ``was``: its status before it was taken, which a storage hold
+        puts back (a paused one stays this host's)."""
         job_id, command = entry["id"], entry["command"]
         self.log(f"take {job_id}: {command}")
         try:
             self.log(push_code())
             if held := self.space_hold():
                 self.log(f"{job_id} goes back to the queue: {held}")
-                self.edit(job_id, status="queued", started=None, host=None)
+                self.edit(
+                    job_id,
+                    status=was,
+                    started=None,
+                    host=NAME if was == "paused" else None,
+                )
                 return None
             started = time.time()
             files, size = push(inputs_of(command))
@@ -761,6 +876,13 @@ class Runner:
                 )
             else:
                 self.log("data up to date")
+            # A STOP left in its run folders (a stop of the run before)
+            # would end it at its first check
+            stale = " ".join(
+                f'"{vm_path(out / "STOP")}"' for out in out_dirs_of(command)
+            )
+            if stale:
+                remote(f"del /q {stale} 2>nul & echo.")
             pid = start_job(job_id, command)
         except (RemoteError, subprocess.SubprocessError, OSError, ValueError) as e:
             self.log(f"{job_id} could not start: {e}")
@@ -839,6 +961,22 @@ class Runner:
                 f"{job['id']} ended (exit {exit_code}); its entry was closed elsewhere"
             )
             return
+        if entry.get("stopping"):
+            # A pause asked for its end: it waits to go on from its save
+            said = next(
+                (line for line in reversed(lines) if not EXIT_LINE.match(line)), ""
+            )
+            self.edit(
+                job["id"],
+                status="paused",
+                stopping=None,
+                result_summary=said[:300] or None,
+            )
+            self.log(
+                f"{job['id']} ended (exit {exit_code}); paused, as its stop asked; "
+                f"pulled {len(pulled)} folders"
+            )
+            return
         doc = queue.load(self.queue_file)
         then = [e["id"] for e in doc["entries"] if job["id"] in (e.get("after") or [])]
         if exit_code == 0:
@@ -898,6 +1036,7 @@ class Runner:
         self.stopping = True
 
     def run(self) -> None:
+        vm = host()
         pid_file = state_dir() / "runner.pid"
         state_dir().mkdir(parents=True, exist_ok=True)
         with contextlib.suppress(OSError, ValueError):
@@ -910,7 +1049,7 @@ class Runner:
         signal.signal(signal.SIGTERM, self.stop)
         signal.signal(signal.SIGINT, self.stop)
         self.log(
-            f"runner starts: queue {self.queue_file}, host {HOST}, code {CODE}"
+            f"runner starts: queue {self.queue_file}, host {vm}, code {CODE}"
             + (f", owner {self.owner}" if self.owner else "")
         )
         taken = 0
@@ -930,6 +1069,10 @@ class Runner:
                         else:
                             if code_ is not None or not alive:
                                 self.finish(code_, lines)
+                    elif requested := self.take_requested():
+                        taken += 1
+                        self.job = self.launch(*requested)
+                        last_look = 0.0
                     elif (state_dir() / "HOLD").exists():
                         if not self.held:
                             self.log("held (HOLD)")

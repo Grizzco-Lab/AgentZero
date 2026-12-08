@@ -3,6 +3,8 @@ script, and what the VM's answers mean."""
 
 from pathlib import Path
 
+import pytest
+
 from agentzero import win11
 
 
@@ -147,3 +149,11 @@ def test_runs_through_a_link(tmp_path, monkeypatch):
     assert win11.inputs_of("python -m x --init runs/policy/a/last.pt") == [
         checkout / "runs/policy/a/last.pt"
     ]
+
+
+def test_the_vm_is_named_by_a_variable(tmp_path):
+    env = tmp_path / "env"
+    env.write_text("AGENTZERO_WIN11_HOST=user@vm\n")
+    assert win11.host({}, env) == "user@vm"
+    with pytest.raises(RuntimeError, match="AGENTZERO_WIN11_HOST"):
+        win11.host({}, tmp_path / "none")

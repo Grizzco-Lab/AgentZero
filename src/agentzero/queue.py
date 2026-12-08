@@ -103,6 +103,15 @@ refuses an entry that is already running, so two runners never take one
 entry; ``next --take`` picks and starts in one step, under the lock), then
 ``done`` or ``fail`` with a one-line result and the next step.
 
+``stop`` and ``launch`` are the Pipeline's Pause and Start
+(:mod:`agentzero.jobs`): ``stop`` saves a running entry's state and stops
+it (its trainer's ``STOP`` file, else cancelled), here or through the win11
+runner, and leaves it ``paused``; ``launch`` starts a paused or queued entry
+on its own machine, from its save: here as a systemd user unit at a low
+priority, on win11 as a request its runner honours even while held. Both
+refuse with a reason (exit 3; 75 while the storage guard holds), and note
+what they did and who asked (``--by``).
+
 Usage::
 
     agentzero-queue list [--all]
@@ -117,6 +126,8 @@ Usage::
     agentzero-queue fail ID --result TEXT [--next TEXT]
     agentzero-queue pause ID
     agentzero-queue resume ID
+    agentzero-queue stop ID [--wait S] [--by WHO] [--dry-run] [--json]
+    agentzero-queue launch ID [--restarts N] [--by WHO] [--dry-run] [--json]
     agentzero-queue move ID (--first | --last | --before ID | --after ID)
     agentzero-queue note ID TEXT
     agentzero-queue edit ID [--title T] [--why W] [--status S]
@@ -217,11 +228,9 @@ def waits_for(doc: dict, entry: dict) -> list[str]:
     return [i for i in ids if i in known and status(known[i]) != "done"]
 
 
-def default_path() -> Path:
-    """``AGENTZERO_QUEUE``, else ``runs/queue.json`` in the main checkout
-    (a worktree's own ``runs`` may be missing or a link to it)."""
-    if os.environ.get("AGENTZERO_QUEUE"):
-        return Path(os.environ["AGENTZERO_QUEUE"])
+def checkout() -> Path:
+    """The main checkout, where ``.venv`` and ``runs`` live and the entries'
+    commands run (a worktree's git common directory's parent)."""
     here = Path(__file__).resolve().parent
     try:
         common = subprocess.run(
@@ -237,9 +246,17 @@ def default_path() -> Path:
             text=True,
             check=True,
         ).stdout.strip()
-        return Path(common).parent / "runs" / "queue.json"
+        return Path(common).parent
     except OSError, subprocess.CalledProcessError:
-        return here.parents[1] / "runs" / "queue.json"
+        return here.parents[1]
+
+
+def default_path() -> Path:
+    """``AGENTZERO_QUEUE``, else ``runs/queue.json`` in the main checkout
+    (a worktree's own ``runs`` may be missing or a link to it)."""
+    if os.environ.get("AGENTZERO_QUEUE"):
+        return Path(os.environ["AGENTZERO_QUEUE"])
+    return checkout() / "runs" / "queue.json"
 
 
 def now() -> str:
@@ -509,6 +526,9 @@ def show(doc: dict, everything: bool) -> str:
 
 def main(argv: list[str] | None = None) -> None:
     """Command line entry point."""
+    # Pause and Start: their module uses this one's
+    from agentzero import jobs
+
     parser = argparse.ArgumentParser(
         prog="agentzero-queue",
         description="Keep the experiment queue the studio's Pipeline app shows.",
@@ -575,6 +595,39 @@ def main(argv: list[str] | None = None) -> None:
     ):
         commands.add_parser(name, help=what).add_argument("id")
 
+    def asked(p: argparse.ArgumentParser) -> None:
+        p.add_argument("id")
+        p.add_argument(
+            "--by",
+            default="from the command line",
+            help='who asks, as its note says it ("from the Pipeline page")',
+        )
+        p.add_argument(
+            "--dry-run", action="store_true", help="say what it would do, do nothing"
+        )
+        p.add_argument("--json", action="store_true", help="the answer as JSON")
+
+    stop = commands.add_parser(
+        "stop", help="pause a running entry: its state saved, then stopped"
+    )
+    asked(stop)
+    stop.add_argument(
+        "--wait",
+        type=float,
+        default=jobs.STOP_WAIT,
+        help=f"seconds a STOP may take before it is cancelled ({jobs.STOP_WAIT:.0f})",
+    )
+    launch = commands.add_parser(
+        "launch", help="start a paused or queued entry on its machine, from its save"
+    )
+    asked(launch)
+    launch.add_argument(
+        "--restarts", type=int, default=0, help="after failures, a minute apart (0)"
+    )
+    launch.add_argument(
+        "--here", action="store_true", help="run it in this process (its unit's)"
+    )
+
     move = commands.add_parser(
         "move", help="put a waiting entry elsewhere in the order"
     )
@@ -628,6 +681,8 @@ def main(argv: list[str] | None = None) -> None:
     if args.command == "guard":
         run_guard(path, args.every, args.once)
         return
+    if args.command in ("stop", "launch"):
+        sys.exit(jobs.command(args, path))
     if args.command == "next":
         found = space.check(path)
         if found.held:
