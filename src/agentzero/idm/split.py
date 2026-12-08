@@ -43,7 +43,11 @@ from datetime import datetime
 from pathlib import Path
 
 from agentzero.data.dataset import decodable_frames
-from agentzero.data.session import find_sessions, load_session
+from agentzero.data.session import (
+    find_sessions,
+    idle_controller_sessions,
+    load_session,
+)
 from agentzero.idm.model import CLIP_LEN
 
 VAL_FRACTION = 0.15
@@ -194,12 +198,19 @@ def main() -> None:
     parser.add_argument("--test", nargs="+", help="session mode: test sessions")
     args = parser.parse_args()
 
+    # The policy's own recorded runs are not the player's game (the studio's
+    # ``bot`` record in session.json, read from the file: the session
+    # gameplay_data reads has no ``bot``, and sessions.json tags only the
+    # runs refresh has seen), and a controller that lay idle while the
+    # player used another one has no actions for the video
+    idle = idle_controller_sessions()
     segments = []
     for path in find_sessions(args.root):
-        session = load_session(path)
-        # The policy's own recorded runs are not the player's game
-        if session.info.get("bot"):
+        info = json.loads((path / "session.json").read_text())
+        emulator = (info.get("video", {}).get("input") or "").startswith("frames:")
+        if info.get("bot") or emulator or path.name in idle:
             continue
+        session = load_session(path)
         for segment in session.segments:
             segments.append((path.name, segment.video.name, decodable_frames(segment)))
     if args.mode == "time":

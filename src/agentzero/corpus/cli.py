@@ -24,12 +24,16 @@
   ``<channel>/eggs/<video id>/job-NN.jsonl``; jobs whose file holds their
   range are skipped unless ``--redo`` (a new cut may renumber a video's
   jobs: :func:`agentzero.corpus.eggs.covers`), dives unless ``--dives``;
+- ``local SOURCE ...``: video files on disk (a folder's, or files named)
+  instead of YouTube videos, such as the player's own recordings, into a
+  corpus of their own, each job marked with who plays and where it comes
+  from (:mod:`agentzero.corpus.local`);
 - ``teams``: whether each job is played with a fixed team or random
   teammates, from the name plates of its intro (:mod:`agentzero.corpus.teams`),
   into ``<channel>/<video id>.teams.json``; videos done are skipped unless
   ``--redo``.
 
-``check``, ``download``, ``cut`` and ``run`` hold a lock in the staging
+``check``, ``download``, ``cut``, ``local`` and ``run`` hold a lock in the staging
 folder (``check.lock``, ``download.lock``) that names their process id:
 ``kill <pid>`` stops them cleanly, and running them again resumes.
 """
@@ -45,7 +49,7 @@ from collections import Counter
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from agentzero.corpus import dives, eggs, hud, pipeline, rules, teams, youtube
+from agentzero.corpus import dives, eggs, hud, local, pipeline, rules, teams, youtube
 from agentzero.corpus.store import (
     DEFAULT_ROOT,
     DEFAULT_STAGING,
@@ -118,6 +122,8 @@ def list_command(corpus: Corpus, args) -> None:
         for tab in youtube.channel_tabs(url):
             try:
                 videos = youtube.listing(tab)
+            except youtube.Refused:
+                raise
             except (youtube.Transient, youtube.Unavailable) as error:
                 corpus.log(f"list {tab}: failed: {error}")
                 continue
@@ -401,7 +407,20 @@ def teams_command(corpus: Corpus, args) -> None:
         )
 
 
+REFUSED_EXIT = 75
+"""The exit code after YouTube refused us (:class:`agentzero.corpus.youtube.Refused`):
+try again the next day."""
+
+
 def main() -> None:
+    try:
+        commands()
+    except youtube.Refused as error:
+        print(f"YouTube refused: {error}", flush=True)
+        raise SystemExit(REFUSED_EXIT) from None
+
+
+def commands() -> None:
     parser = argparse.ArgumentParser(
         prog="agentzero-corpus", description=__doc__.split("\n")[0]
     )
@@ -473,6 +492,27 @@ def main() -> None:
         "--redo", action="store_true", help="cut videos already cut again"
     )
 
+    localling = commands.add_parser(
+        "local", help="video files on disk into the corpus, marked"
+    )
+    localling.add_argument("sources", nargs="+", type=Path, help="folders or files")
+    localling.add_argument("--folder", default="own", help="folder in the corpus")
+    localling.add_argument("--channel", default="own archive")
+    localling.add_argument("--player", required=True, help="who plays")
+    localling.add_argument("--dataset", required=True, help="the dataset's name")
+    localling.add_argument(
+        "--provenance", required=True, help="where the videos come from"
+    )
+    localling.add_argument("--prefix", default="own-", help="the ids' prefix")
+    localling.add_argument("--ids", nargs="+", help="only these videos")
+    localling.add_argument("--max", type=int, help="finish at most this many")
+    localling.add_argument(
+        "--min-free-gb",
+        type=float,
+        default=MIN_FREE_GB,
+        help="free space the local disk keeps",
+    )
+
     running = commands.add_parser("run", help="check and download at once")
     check_args(running)
     download_args(running)
@@ -529,12 +569,19 @@ def main() -> None:
     with ExitStack() as locks:
         if args.command in ("check", "run"):
             locks.enter_context(run_lock(corpus, "check"))
-        if args.command in ("download", "cut", "run"):
+        if args.command in ("download", "cut", "local", "run"):
             locks.enter_context(run_lock(corpus, "download"))
         if args.command == "check":
             pipeline.check_all(corpus, stop, binary, args.ids, args.limit, args.recheck)
         elif args.command == "cut":
             pipeline.cut_all(corpus, stop, binary, args.ids, args.redo)
+        elif args.command == "local":
+            marks = {"player": args.player, "dataset": args.dataset}
+            marks["provenance"] = args.provenance
+            local.import_all(
+                corpus, stop, args.sources, args.folder, args.channel, marks,
+                args.prefix, binary, args.min_free_gb, args.ids, args.max,
+            )  # fmt: skip
         elif args.command == "download":
             pipeline.download_all(
                 corpus, stop, args.target_hours, args.min_free_gb,

@@ -421,6 +421,28 @@ def test_old_checkpoints_load(tmp_path):
     assert "turn" not in out
 
 
+def test_a_checkpoint_from_the_other_system_loads(tmp_path):
+    """The trainer's ``args`` hold paths of the system it ran on, which
+    pathlib refuses to build on the other (win11's labeller failed so on
+    v4's ``PosixPath``): they load as pure paths."""
+    import os
+    import pathlib
+
+    other = pathlib.WindowsPath if os.name != "nt" else pathlib.PosixPath
+
+    class Saved:  # an argument as the other system pickles it
+        def __reduce__(self):
+            return other, ("runs/v4",)
+
+    model = IDM(TINY, pretrained=False)
+    path = tmp_path / "other.pt"
+    saved = {"model": model.state_dict(), "config": TINY.to_dict()}
+    torch.save(saved | {"args": {"out": Saved()}}, path)
+    with pytest.raises(pathlib.UnsupportedOperation):
+        torch.load(path, map_location="cpu", weights_only=False)
+    assert list(load_model(path).state_dict()) == list(model.state_dict())
+
+
 def test_compiled_checkpoints_load_uncompiled(tmp_path):
     """A compiled model saves the plain model's keys (no ``_orig_mod.``)."""
     model = IDM(TINY, pretrained=False)

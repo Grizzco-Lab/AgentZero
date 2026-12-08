@@ -717,11 +717,14 @@ def combine(
     return result | {"confidence": confidence} | ({"reason": note} if note else {})
 
 
-def session_estimates(path: str | Path, max_frames: int | None = None) -> dict:
+def session_estimates(
+    path: str | Path, max_frames: int | None = None, info: dict | None = None
+) -> dict:
     """A session's own estimates, from aiming and from presses, and their
     combination (see the module docs), from the first ``max_frames`` frames
-    of each segment if given."""
-    session = load_session(path, video_delay_ms=0.0)
+    of each segment if given; ``info`` is its ``session.json`` when known
+    (see :func:`~agentzero.data.session.load_session`)."""
+    session = load_session(path, video_delay_ms=0.0, info=info)
     parts, found = [], []
     for segment in session.segments:
         actions = segment.actions
@@ -745,7 +748,7 @@ def session_estimates(path: str | Path, max_frames: int | None = None) -> dict:
     source = "session" if combined["confidence"] in USABLE else None
     return combined | {
         "source": source,
-        "era": era(Path(path)),
+        "era": era(Path(path), session.info),
         "aiming": aiming,
         "events": events,
         "fps": fps,
@@ -772,9 +775,11 @@ def _empty() -> AimStats:
     )
 
 
-def era(path: Path) -> str:
-    """The setup era a session was recorded in (see :data:`ERAS`)."""
-    info = json.loads((path / "session.json").read_text())
+def era(path: Path, info: dict | None = None) -> str:
+    """The setup era a session was recorded in (see :data:`ERAS`), from its
+    ``session.json`` (``info`` when known)."""
+    if info is None:
+        info = json.loads((path / "session.json").read_text())
     starts = [s.get("start_unix_ms") or 0 for s in info["video"]["segments"]]
     start = min(starts, default=0)
     return [name for name, since in ERAS if start >= since][-1]

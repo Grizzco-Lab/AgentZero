@@ -14,7 +14,12 @@ from torchcodec.decoders import VideoDecoder
 
 from agentzero.data.controller import BUTTON_NAMES, ControllerLog
 from agentzero.data.dataset import ClipDataset, decodable_frames, load_audio
-from agentzero.data.session import GameSettings, align, load_session
+from agentzero.data.session import (
+    GameSettings,
+    align,
+    load_session,
+    skipped_sessions,
+)
 
 
 def make_log(time_ms: list[int], pressed: list[bool], gyro_dps: float) -> ControllerLog:
@@ -233,3 +238,16 @@ def test_workers_end_with_the_trainer(tmp_path):
             os.killpg(trainer.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
+
+
+def test_skipped_sessions():
+    entries = {
+        "bot": {"bot": True},
+        "idle": {"idle_controller": True},
+        "practice": {"practice": True},
+        "job": {"turn": {}},
+    }
+    assert skipped_sessions(entries) == {"bot", "idle", "practice"}
+    assert skipped_sessions(entries, include_practice=True) == {"bot", "idle"}
+    assert "console" in skipped_sessions({"console": {"emulator": True}})
+    assert "console" in skipped_sessions({"console": {"emulator": True}}, include_practice=True)

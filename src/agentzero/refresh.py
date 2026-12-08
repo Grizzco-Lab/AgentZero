@@ -6,6 +6,12 @@ them through the steps the IDM's data needs. Every step is idempotent: it
 does only what is missing, so running the command twice changes nothing,
 and ``--dry-run`` prints what a run would do without touching a file.
 
+Each session's ``session.json`` comes from the procon-rs lab's index at the
+dataset root (:data:`~agentzero.data.session.INDEX_FILE`) while its line
+there is fresh (the file still has the size and time the lab read), else
+from the file: one file read in place of one per session, each a round
+trip on the Dropbox mount when its cache lacks the file.
+
 0. **Sources.** Each segment's size, frame rate and length are logged.
    Every model input is 640 x 360 (larger recordings are scaled down while
    decoding, :func:`agentzero.data.dataset.open_video_file`), but decoding
@@ -96,13 +102,16 @@ from agentzero.data.controllable import (
     find_ignored,
     read_controllable,
 )
-from agentzero.data.controller import BUTTON_NAMES
+from agentzero.data.controller import BUTTON_NAMES, load_controller
 from agentzero.data.dataset import decodable_frames
 from agentzero.data.labels import read_labels
 from agentzero.data.session import (
     CALIBRATION_FILE,
+    INDEX_FILE,
+    INDEX_VERSION,
     PROXY_SIZE,
     SESSIONS_FILE,
+    IndexLine,
     Session,
     find_sessions,
     header_frame_count,
@@ -111,6 +120,7 @@ from agentzero.data.session import (
     practice_sessions,
     proxy_path,
     read_calibration,
+    read_index,
     read_sessions,
 )
 from agentzero.idm import turn as turn_fit
@@ -230,22 +240,67 @@ def now() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
-def is_recording(path: Path) -> bool:
-    """Whether the studio is still recording the session (no stop time)."""
-    info = json.loads((path / "session.json").read_text())
-    return info.get("stopped_at_unix_ms") is None
+def session_json(path: Path, line: IndexLine | None = None) -> dict:
+    """A session's ``session.json``: as its fresh line of the lab's index has
+    it, when given (without ``bot``, which :attr:`IndexLine.bot` tells), else
+    read."""
+    if line is not None:
+        return line.info
+    return json.loads((path / "session.json").read_text())
 
 
-def is_bot_run(path: Path) -> bool:
+def fresh_lines(root: Path, paths: list[Path]) -> dict[str, IndexLine]:
+    """The lines of the lab's index at ``root`` that are fresh for the
+    sessions at ``paths``, by session name."""
+    index = read_index(root)
+    return {
+        path.name: index[path.name]
+        for path in paths
+        if path.name in index and index[path.name].fresh(path)
+    }
+
+
+def is_recording(path: Path, line: IndexLine | None = None) -> bool:
+    """Whether the studio is still recording the session (no stop time), as
+    its fresh line of the lab's index says when given."""
+    return session_json(path, line).get("stopped_at_unix_ms") is None
+
+
+def is_bot_run(path: Path, line: IndexLine | None = None) -> bool:
     """Whether the session recorded AgentZero's own play (the studio's
-    ``bot`` record in ``session.json``)."""
-    info = json.loads((path / "session.json").read_text())
-    return bool(info.get("bot"))
+    ``bot`` record in ``session.json``), as its fresh line of the lab's index
+    says when given."""
+    if line is not None:
+        return line.bot
+    return bool(session_json(path).get("bot"))
 
 
-def segment_files(path: Path) -> list[str]:
-    """The video files of a session that recorded at least one frame."""
-    info = json.loads((path / "session.json").read_text())
+def is_emulator(path: Path, line: IndexLine | None = None) -> bool:
+    """Whether the session was recorded on the software console: its video's
+    input is the lab's ``frames:<socket>``."""
+    video = session_json(path, line).get("video") or {}
+    return (video.get("input") or "").startswith("frames:")
+
+
+IDLE_HELD = 0.01
+"""Below this share of its reports with a button held, a session's
+controller lay idle (:func:`is_idle_controller`)."""
+
+
+def is_idle_controller(path: Path) -> bool:
+    """Whether the Pi's controller lay still through the session while the
+    player played with another one, so ``controller.bin`` does not match the
+    video: a button held in under :data:`IDLE_HELD` of its reports. Real play
+    holds one in two thirds of them or more, the bot's runs in over a
+    quarter, and the idle sessions of 10-02, 10-05 and 10-07 in none."""
+    buttons = load_controller(path / "controller.bin").buttons
+    return len(buttons) == 0 or buttons.any(axis=1).mean() < IDLE_HELD
+
+
+def segment_files(path: Path, line: IndexLine | None = None) -> list[str]:
+    """The video files of a session that recorded at least one frame (from
+    its fresh line of the lab's index when given)."""
+    info = session_json(path, line)
     return [
         s["file"]
         for s in info["video"]["segments"]
@@ -253,14 +308,22 @@ def segment_files(path: Path) -> list[str]:
     ]
 
 
-def proxy_step(paths: list[Path], log: Log, dry_run: bool, enabled: bool) -> None:
+def proxy_step(
+    paths: list[Path],
+    lines: dict[str, IndexLine],
+    log: Log,
+    dry_run: bool,
+    enabled: bool,
+) -> None:
     """Step 0: log each segment's source size and make the 360p proxy of
-    every segment larger than that (:data:`PROXY_DIR`)."""
+    every segment larger than that (:data:`PROXY_DIR`); ``lines`` are the
+    fresh lines of the lab's index."""
     log.step("Sources and 360p proxies")
     height, width = PROXY_SIZE
     for path in paths:
-        fps = json.loads((path / "session.json").read_text())["video"].get("fps")
-        for file in segment_files(path):
+        line = lines.get(path.name)
+        fps = session_json(path, line)["video"].get("fps")
+        for file in segment_files(path, line):
             source = path / file
             meta = VideoDecoder(source, seek_mode="approximate").metadata
             frames = meta.num_frames or 0
@@ -299,8 +362,11 @@ def calibrated(entry: dict) -> bool:
     return own.get("method") == calibrate.METHOD_VERSION
 
 
-def calibration_step(paths: list[Path], log: Log, dry_run: bool) -> None:
-    """Step 1: calibrate the sessions without a current estimate."""
+def calibration_step(
+    paths: list[Path], lines: dict[str, IndexLine], log: Log, dry_run: bool
+) -> None:
+    """Step 1: calibrate the sessions without a current estimate (``lines``:
+    the fresh lines of the lab's index)."""
     log.step("Calibration")
     cache = read_calibration()
     todo = [p for p in paths if not calibrated(cache.get(p.name, {}))]
@@ -313,7 +379,10 @@ def calibration_step(paths: list[Path], log: Log, dry_run: bool) -> None:
     computed = {}
     for path in todo:
         started = time.time()
-        computed[path.name] = calibrate.session_estimates(path)
+        line = lines.get(path.name)
+        computed[path.name] = calibrate.session_estimates(
+            path, info=line.info if line else None
+        )
         log(f"  {path.name}: measured in {time.time() - started:.0f} s")
     cache = calibrate.update_calibration(cache, computed)
     write_json(CALIBRATION_FILE, cache)
@@ -1075,10 +1144,28 @@ def main() -> None:
     )
 
     paths = find_sessions(args.root)
-    recording = [p for p in paths if is_recording(p)]
-    bots = [p for p in paths if p not in recording and is_bot_run(p)]
-    paths = [p for p in paths if p not in recording and p not in bots]
+    lines = fresh_lines(args.root, paths)
+    log(
+        f"{len(lines)} of {len(paths)} sessions as the lab's {INDEX_FILE} "
+        f"(version {INDEX_VERSION}) has them; the others' session.json read"
+    )
+    recording = [p for p in paths if is_recording(p, lines.get(p.name))]
+    bots = [p for p in paths if p not in recording and is_bot_run(p, lines.get(p.name))]
+    consoles = [
+        p
+        for p in paths
+        if p not in recording and p not in bots and is_emulator(p, lines.get(p.name))
+    ]
+    paths = [p for p in paths if p not in recording and p not in bots and p not in consoles]
     entries = read_sessions()
+    # Only sessions not refreshed yet are read: a controller file is tens of MB
+    idle = [
+        p
+        for p in paths
+        if entries.get(p.name, {}).get("idle_controller")
+        or ("refreshed" not in entries.get(p.name, {}) and is_idle_controller(p))
+    ]
+    paths = [p for p in paths if p not in idle]
     new = [p.name for p in paths if "refreshed" not in entries.get(p.name, {})]
     log(f"{len(paths)} sessions, {len(new)} new: {' '.join(new) or 'none'}")
     for path in recording:
@@ -1086,15 +1173,27 @@ def main() -> None:
     for path in bots:
         log(f"  {path.name} is a run of the policy: tagged bot, left out")
         entries.setdefault(path.name, {})["bot"] = True
-    if bots and not args.dry_run:
+    for path in consoles:
+        log(f"  {path.name} was recorded on the software console: tagged emulator, left out")
+        entries.setdefault(path.name, {})["emulator"] = True
+    for path in idle:
+        log(
+            f"  {path.name}: its controller lay idle (played with another one): "
+            "tagged idle_controller, left out"
+        )
+        entries.setdefault(path.name, {})["idle_controller"] = True
+    if (bots or consoles or idle) and not args.dry_run:
         write_json(SESSIONS_FILE, entries)
     if not paths:
         raise SystemExit("no finished sessions")
 
-    proxy_step(paths, log, args.dry_run, not args.no_proxy)
-    calibration_step(paths, log, args.dry_run)
+    proxy_step(paths, lines, log, args.dry_run, not args.no_proxy)
+    calibration_step(paths, lines, log, args.dry_run)
     # Loaded after calibration so the delays apply
-    sessions = [load_session(p) for p in paths]
+    sessions = [
+        load_session(p, info=lines[p.name].info if p.name in lines else None)
+        for p in paths
+    ]
     mask_step(sessions, log, args.dry_run)
     hud_step(sessions, entries, args.gameplay_vision, log, args.dry_run)
     turn_step(sessions, entries, log, args.dry_run)

@@ -84,6 +84,13 @@ repository root; override with ``AGENTZERO_SESSIONS``)::
   tags it and leaves it out of every step, and neither the IDM nor the
   policy trains on it (:func:`bot_sessions`, :func:`skipped_sessions`).
   Absent means false.
+- ``idle_controller``: the Pi's controller lay still the whole session
+  while the player played with another one, so ``controller.bin`` does not
+  match the video (the 2026-10-02 15:05, 10-05 and 10-07 18:48 sessions).
+  ``agentzero-refresh`` tags it from the controller file and leaves it out
+  of every step like a bot run (:func:`idle_controller_sessions`,
+  :func:`skipped_sessions`); the video alone is still good for perception.
+  Absent means false.
 - ``turn``: the session's camera turn fit, written by
   :mod:`agentzero.idm.turn`.
 - ``game_settings`` (a copy of the session's) and ``refreshed`` (when
@@ -149,13 +156,32 @@ def bot_sessions(entries: dict[str, dict] | None = None) -> set[str]:
     return {name for name, entry in entries.items() if entry.get("bot")}
 
 
+def idle_controller_sessions(entries: dict[str, dict] | None = None) -> set[str]:
+    """Names of the sessions tagged ``idle_controller`` in ``sessions.json``:
+    played with another controller, the Pi's lying still."""
+    entries = read_sessions() if entries is None else entries
+    return {name for name, entry in entries.items() if entry.get("idle_controller")}
+
+
+def emulator_sessions(entries: dict[str, dict] | None = None) -> set[str]:
+    """Names of the sessions tagged ``emulator`` in ``sessions.json``: recorded
+    on the software console, whose game setup is not the Switch's."""
+    entries = read_sessions() if entries is None else entries
+    return {name for name, entry in entries.items() if entry.get("emulator")}
+
+
 def skipped_sessions(
     entries: dict[str, dict] | None = None, include_practice: bool = False
 ) -> set[str]:
-    """Names of the sessions a policy leaves out: the bot's own runs,
+    """Names of the sessions a policy leaves out: the bot's own runs, the
+    sessions whose controller lay idle and those of the software console,
     always, and the practice sessions unless ``include_practice``."""
     entries = read_sessions() if entries is None else entries
-    skipped = bot_sessions(entries)
+    skipped = (
+        bot_sessions(entries)
+        | idle_controller_sessions(entries)
+        | emulator_sessions(entries)
+    )
     if not include_practice:
         skipped |= practice_sessions(entries)
     return skipped
@@ -382,6 +408,7 @@ def load_session(
     path: str | Path,
     controller_shift_ms: float = 0.0,
     video_delay_ms: float | None = None,
+    info: dict | None = None,
 ) -> Session:
     """Load a session folder and align its controller log to every frame.
 
@@ -392,11 +419,15 @@ def load_session(
             None uses the session's calibrated delay from
             :data:`CALIBRATION_FILE` (see :func:`calibrated_delay_ms`), or 0
             when it has none.
+        info: its ``session.json`` as ``gameplay_data`` reads it, when known
+            (a fresh line of the lab's index, :attr:`IndexLine.info`); None
+            reads it.
     """
     path = Path(path)
     if video_delay_ms is None:
         video_delay_ms = calibrated_delay_ms(path.name) or 0.0
-    info = json.loads(gameplay_data.read_session(path))
+    if info is None:
+        info = json.loads(gameplay_data.read_session(path))
     controller = load_controller(path / info["controller"]["file"])
     segments = []
     for entry in info["video"]["segments"]:
@@ -445,3 +476,62 @@ def load_session(
 def find_sessions(root: str | Path) -> list[Path]:
     """List the session folders (those with a ``session.json``) under ``root``."""
     return sorted(p.parent for p in Path(root).glob("*/session.json"))
+
+
+INDEX_FILE = "all_sessions.jsonl"
+"""The index of the sessions the procon-rs lab keeps at their root (its
+``crates/grizzco-lab/src/inspect/sessions.rs`` has the format): JSON lines,
+first ``{"version": 2}``, then a line per session (:class:`IndexLine`). Only
+a running lab writes it, whenever it writes a ``session.json`` and when it
+finds one changed; see :func:`read_index`."""
+
+INDEX_VERSION = 2
+"""The version of :data:`INDEX_FILE` read here; another is read as none."""
+
+
+@dataclass
+class IndexLine:
+    """A session's line of the lab's index (:data:`INDEX_FILE`)."""
+
+    size: int
+    """Bytes of its ``session.json`` when the lab read it."""
+    modified_ms: int
+    """That file's modification time then, Unix ms."""
+    bot: bool
+    """Its ``session.json`` holds the studio's ``bot`` record: a run of the
+    policy."""
+    info: dict
+    """Its ``session.json`` as ``gameplay_data`` reads it (the line's
+    ``session``), as :func:`load_session` keeps it: without ``bot``."""
+
+    def fresh(self, path: Path) -> bool:
+        """Whether the session at ``path`` is as the lab read it: its
+        ``session.json`` has the line's size and modification time."""
+        try:
+            stat = (path / "session.json").stat()
+        except OSError:
+            return False
+        modified_ms = stat.st_mtime_ns // 1_000_000
+        return (stat.st_size, modified_ms) == (self.size, self.modified_ms)
+
+
+def read_index(root: str | Path) -> dict[str, IndexLine]:
+    """The lab's index of the sessions under ``root``, each line by session
+    name; empty when there is none, when it is of another version than
+    :data:`INDEX_VERSION` or when a line does not read."""
+    try:
+        head, *lines = (Path(root) / INDEX_FILE).read_text().splitlines()
+        if json.loads(head).get("version") != INDEX_VERSION:
+            return {}
+        index = {}
+        for text in lines:
+            line = json.loads(text)
+            index[line["name"]] = IndexLine(
+                line["size"],
+                line["modified_ms"],
+                bool(line.get("bot")),
+                line["session"],
+            )
+        return index
+    except OSError, ValueError, AttributeError, KeyError, TypeError:
+        return {}

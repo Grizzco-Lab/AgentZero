@@ -38,6 +38,7 @@ import tomllib
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 
 DEFAULT_ROOT = Path(
     os.environ.get("AGENTZERO_CORPUS", "/home/cjr/DropboxRemote/SalmonRun/TopPlayers")
@@ -59,6 +60,12 @@ GB = 1e9
 
 DIVE_FIELDS = ("ending", "dive", "dive_score", "dive_reason", "dive_at_s")
 """What a segment line carries from :func:`agentzero.corpus.dives.mark`."""
+
+MARK_FIELDS = ("player", "dataset", "provenance")
+"""What a segment line carries from its video's entry when the entry has
+them: who plays, the dataset it belongs to and where it comes from (the
+player's own recordings, :mod:`agentzero.corpus.local`), so training can
+take a corpus in, leave it out or weigh it."""
 
 
 def now() -> str:
@@ -249,6 +256,7 @@ class Corpus:
                         "height": entry["download"].get("height"),
                         "fps": entry["download"].get("fps"),
                         **{k: job[k] for k in DIVE_FIELDS if k in job},
+                        **{k: entry[k] for k in MARK_FIELDS if k in entry},
                     }
                 )
         text = "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines)
@@ -269,3 +277,12 @@ def read_segments(path: Path, dives: bool = False) -> list[dict]:
         if dives or not job.get("dive"):
             jobs.append(job)
     return jobs
+
+
+def video_url(url: str, corpus: Path, video: str) -> str:
+    """Where an HTTP server of the corpora's parent folder (``url``, e.g.
+    this host's Dropbox mount served to win11 through an ssh tunnel) serves
+    a video of the corpus folder ``corpus`` (``video``, as its
+    ``segments.jsonl`` names it): ``<url>/<corpus folder's name>/<video>``,
+    percent-encoded (channel folders are often not ASCII)."""
+    return f"{url.rstrip('/')}/{quote(f'{Path(corpus).name}/{video}')}"

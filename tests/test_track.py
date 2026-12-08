@@ -3,7 +3,15 @@
 import pytest
 import torch
 
-from agentzero.track.sam2 import GIB, box_of_mask, choose_device, frame_order, jumped
+from agentzero.track.sam2 import (
+    GIB,
+    box_of_mask,
+    choose_device,
+    fitted,
+    frame_order,
+    jumped,
+    margins,
+)
 from agentzero.track.serve import parse_request
 
 
@@ -30,6 +38,18 @@ def test_jumped():
     assert not jumped(box, (0.2, 0.2, 0.15, 0.15))
     assert jumped(box, (0.0, 0.0, 0.2, 0.2))
     assert jumped(box, (0.1, 0.1, 0.05, 0.05))
+
+
+def test_fitted_keeps_the_drawn_margins():
+    prompt = (0.1, 0.1, 0.2, 0.4)
+    mask = (0.15, 0.1, 0.1, 0.2)  # the top of the thing shows
+    margin = margins(prompt, mask)
+    assert fitted(mask, margin) == pytest.approx(prompt)
+    # The mask moved right and grew to twice its size: so does the box
+    moved = fitted((0.35, 0.1, 0.2, 0.4), margin)
+    assert moved == pytest.approx((0.25, 0.1, 0.4, 0.8))
+    # Clipped to the frame
+    assert fitted((0.9, 0.5, 0.1, 0.3), margin)[2] == pytest.approx(0.15)
 
 
 def test_choose_device():

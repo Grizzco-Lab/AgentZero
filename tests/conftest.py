@@ -30,9 +30,10 @@ with ``AGENTZERO_SOUND_SESSION``."""
 def session_dirs() -> list[Path]:
     """Finished session folders of the dataset (not one being recorded, nor
     the bot's own runs, whose aborted ones may hold a frame or an empty
-    video), skipping the test when there are none."""
+    video, nor the software console's, which training leaves out), skipping
+    the test when there are none."""
     dirs = find_sessions(DATASET) if DATASET.is_dir() else []
-    dirs = [d for d in dirs if not is_recording(d) and not is_bot_run(d)]
+    dirs = [d for d in dirs if not is_recording(d) and not is_bot_run(d) and not is_emulator(d)]
     if not dirs:
         pytest.skip(f"no sessions in {DATASET}")
     return dirs
@@ -42,6 +43,12 @@ def is_bot_run(path: Path) -> bool:
     """A session the lab recorded while the bot played (``bot`` in its
     ``session.json``)."""
     return "bot" in json.loads((path / "session.json").read_text())
+
+
+def is_emulator(path: Path) -> bool:
+    """A session recorded on the software console (its input ``frames:...``)."""
+    video = json.loads((path / "session.json").read_text()).get("video") or {}
+    return (video.get("input") or "").startswith("frames:")
 
 
 @pytest.fixture(scope="session")

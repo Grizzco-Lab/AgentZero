@@ -100,6 +100,7 @@ from agentzero.idm.model import (
     button_pos_weight,
     count_parameters,
     idm_loss,
+    load_checkpoint,
 )
 from agentzero.idm.split import FrameRange, read_splits
 from agentzero.idm.turn import turn_coef
@@ -114,7 +115,7 @@ split does not change the step). On an RTX 4070 SUPER (12 GB, the desktop
 holding 3 GiB), compiled and without checkpointing, 2 clips of 64 frames at
 360p per pass make the fastest step; 4 per pass are slower and reserve
 8.6 GiB, which ran out of memory beside the desktop; 1 per pass (``4``)
-is nearly as fast in 3.5 GiB, for a GPU with less room (README, Training)."""
+is nearly as fast in 3.5 GiB, for a GPU with less room (doc/idm.md, Training)."""
 
 LR = 3e-4
 """Peak learning rate of everything but the pretrained ResNet stages."""
@@ -531,8 +532,9 @@ def save(
 
 
 def load_model(path: str | Path, device: str | torch.device = "cpu") -> IDM:
-    """Rebuild a trained IDM from a checkpoint, in eval mode."""
-    checkpoint = torch.load(path, map_location="cpu", weights_only=False)
+    """Rebuild a trained IDM from a checkpoint, in eval mode (one saved on
+    Linux loads on Windows too: :func:`~agentzero.idm.model.load_checkpoint`)."""
+    checkpoint = load_checkpoint(path)
     # Checkpoints from before v1 have neither frame differences nor a grid,
     # and those from before v2 no turn heads, and they trained roll
     config = {

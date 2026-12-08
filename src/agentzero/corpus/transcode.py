@@ -4,7 +4,9 @@
 into the corpus: every other frame (ffmpeg's ``fps=30`` keeps each frame at
 its time, so the HUD's seconds and the segment index stay valid, which
 :func:`check_timing` and a HUD reading at a few moments of both files
-check), the size kept (1280 x 720), the sound as AAC at 96 kb/s.
+check), the size kept (1280 x 720), the sound as AAC at 96 kb/s. A video
+taller than :data:`HEIGHT` (the player's own 1080p recordings,
+:mod:`agentzero.corpus.local`) is scaled down to it as well.
 
 **Encoders.** NVENC's H.264 (:data:`NVENC`), on the GPU's video engine,
 without adaptive quantization or lookahead: those run as CUDA kernels, next
@@ -38,6 +40,10 @@ FPS = 30
 
 MAX_FPS = 30.5
 """Videos faster than this are transcoded."""
+
+HEIGHT = 720
+"""The corpus's picture height: taller videos are transcoded and scaled
+down to it (area averaging, the width kept even)."""
 
 NVENC = [
     "-c:v", "h264_nvenc", "-preset", "p5", "-tune", "hq", "-rc", "vbr",
@@ -78,8 +84,8 @@ class Recording(Exception):
 
 def needed(info: dict) -> bool:
     """Whether a video (:func:`agentzero.corpus.pipeline.probe`'s fields) is
-    faster than :data:`MAX_FPS`."""
-    return (info.get("fps") or 0) > MAX_FPS
+    faster than :data:`MAX_FPS` or taller than :data:`HEIGHT`."""
+    return (info.get("fps") or 0) > MAX_FPS or (info.get("height") or 0) > HEIGHT
 
 
 def recording_in_progress(dataset: Path = DATASET) -> str | None:
@@ -110,9 +116,16 @@ def gpu_free_mb() -> float | None:
         return None
 
 
+ENCODER_VAR = "AGENTZERO_CORPUS_ENCODER"
+"""Set to ``x264`` to keep the transcodes off the GPU (a run beside the
+experiments that has the GPUs to itself)."""
+
+
 def choose_encoder(dataset: Path = DATASET) -> tuple[str, str]:
-    """``("nvenc", "")``, or ``("x264", why)`` while the studio records or
-    the GPU is short of memory."""
+    """``("nvenc", "")``, or ``("x264", why)`` when :data:`ENCODER_VAR` says
+    so, while the studio records or the GPU is short of memory."""
+    if os.environ.get(ENCODER_VAR) == "x264":
+        return "x264", f"{ENCODER_VAR}=x264"
     session = recording_in_progress(dataset)
     if session:
         return "x264", f"the studio is recording {session}"
@@ -122,15 +135,19 @@ def choose_encoder(dataset: Path = DATASET) -> tuple[str, str]:
     return "nvenc", ""
 
 
-def command(source: Path, out: Path, encoder: str) -> list[str]:
-    """The ffmpeg command that transcodes ``source`` into ``out``."""
+def command(
+    source: Path, out: Path, encoder: str, height: int | None = None
+) -> list[str]:
+    """The ffmpeg command that transcodes ``source`` (``height`` pixels
+    tall, when known) into ``out``."""
     threads = ["-threads", "4"] if encoder == "x264" else []
     video = X264 if encoder == "x264" else NVENC
+    scale = f",scale=-2:{HEIGHT}:flags=area" if (height or 0) > HEIGHT else ""
     return (
         (["nice", "-n", "19"] if encoder == "x264" else [])
         + ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
         + [*threads, "-i", str(source), "-map", "0:v:0", "-map", "0:a:0?"]
-        + ["-vf", f"fps={FPS}", *video, *AUDIO, "-movflags", "+faststart"]
+        + ["-vf", f"fps={FPS}{scale}", *video, *AUDIO, "-movflags", "+faststart"]
         + ["-f", "mp4", str(out)]
     )
 
@@ -141,13 +158,14 @@ def run(
     encoder: str,
     started: Callable[[subprocess.Popen], None],
     dataset: Path = DATASET,
+    height: int | None = None,
 ) -> None:
     """Run one transcode; an NVENC one raises :class:`Recording` (and stops)
     when the studio starts recording, any other failure RuntimeError."""
     log = out.with_name(out.name + ".log")
     with log.open("w") as stderr:
         child = subprocess.Popen(
-            command(source, out, encoder),
+            command(source, out, encoder, height),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=stderr,
@@ -170,18 +188,26 @@ def run(
 
 def timeline(path: Path) -> dict:
     """A video's ``start_s``, ``duration_s`` and ``frames`` (its video
-    stream's, from the container)."""
+    stream's, from the container; Matroska keeps no stream duration, so the
+    container's then)."""
     out = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries"]
-        + ["stream=start_time,duration,nb_frames", "-of", "json", str(path)],
+        + ["stream=start_time,duration,nb_frames:format=duration"]
+        + ["-of", "json", str(path)],
         capture_output=True,
         text=True,
         check=True,
     )
-    stream = json.loads(out.stdout)["streams"][0]
+    return timeline_of(json.loads(out.stdout))
+
+
+def timeline_of(probed: dict) -> dict:
+    """:func:`timeline` from ffprobe's JSON."""
+    stream = probed["streams"][0]
+    duration = stream.get("duration") or (probed.get("format") or {}).get("duration")
     return {
         "start_s": float(stream.get("start_time") or 0),
-        "duration_s": float(stream.get("duration") or 0),
+        "duration_s": float(duration or 0),
         "frames": int(stream.get("nb_frames") or 0),
     }
 
@@ -213,8 +239,10 @@ def transcode(
     stopped: Callable[[], bool] = lambda: False,
     log: Callable[[str], None] = print,
     dataset: Path = DATASET,
+    height: int | None = None,
 ) -> dict:
-    """Transcode ``source`` into ``out`` at :data:`FPS` (see the module) and
+    """Transcode ``source`` (``height`` pixels tall, when known) into
+    ``out`` at :data:`FPS` and at most :data:`HEIGHT` (see the module) and
     check its timing (:func:`check_timing`); returns the encoder's name,
     its ``settings`` and the ``seconds`` it took. ``started`` gets each
     ffmpeg process (to stop it); after a failure while ``stopped()``, the
@@ -225,7 +253,7 @@ def transcode(
     began = time.monotonic()
     while True:
         try:
-            run(source, out, encoder, started, dataset)
+            run(source, out, encoder, started, dataset, height)
             break
         except Recording:
             log(f"{source.stem}: the studio started recording, again with libx264")
@@ -238,9 +266,10 @@ def transcode(
         out.unlink(missing_ok=True)
     check_timing(timeline(source), timeline(out))
     settings = X264 if encoder == "x264" else NVENC
+    scaled = [f"scale=-2:{HEIGHT}"] if (height or 0) > HEIGHT else []
     return {
         "encoder": settings[1],
-        "settings": " ".join(settings[2:] + AUDIO),
+        "settings": " ".join(settings[2:] + AUDIO + scaled),
         "seconds": round(time.monotonic() - began),
     }
 

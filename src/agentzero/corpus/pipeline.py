@@ -389,7 +389,7 @@ def check_all(
     if limit is not None:
         todo = todo[:limit]
     corpus.log(f"check: {len(todo)} video(s) to check")
-    changes, flushed, failures = {}, time.monotonic(), 0
+    changes, flushed, failures, refusal = {}, time.monotonic(), 0, None
     try:
         for number, entry in enumerate(todo, 1):
             if number > 1:
@@ -403,6 +403,10 @@ def check_all(
             except youtube.Unavailable as error:
                 fields = {"unavailable": str(error)}
                 corpus.log(f"{label}: unavailable: {error}")
+            except youtube.Refused as error:
+                corpus.log(f"{label}: YouTube refused: {error}; check: stopping")
+                refusal = error
+                break
             except (youtube.Transient, RuntimeError, OSError, ValueError) as error:
                 failures += 1
                 corpus.log(f"{label}: failed ({failures} in a row): {error}")
@@ -437,6 +441,8 @@ def check_all(
         f"check: {len(done)} checked, {len(kept)} kept, "
         f"~{sum(e['check']['salmon_h'] or 0 for e in kept):.0f} h Salmon Run estimated"
     )
+    if refusal is not None:
+        raise refusal
 
 
 def salmon_hours(entry: dict) -> float:
@@ -715,7 +721,12 @@ class Finisher(threading.Thread):
         wait_for_memory(corpus, self.stop)
         try:
             record = transcode.transcode(
-                staged, out, self.stop.track, lambda: self.stop.stopped, corpus.log
+                staged,
+                out,
+                self.stop.track,
+                lambda: self.stop.stopped,
+                corpus.log,
+                height=info.get("height"),
             )
         except Exception:
             out.unlink(missing_ok=True)
@@ -854,7 +865,7 @@ def download_all(
     for entry in staged_entries(corpus, corpus.entries()):
         corpus.log(f"{entry['id']}: downloaded before, finishing it")
         finisher.put(entry)
-    downloaded, failures, first = 0, 0, True
+    downloaded, failures, first, refusal = 0, 0, True, None
     try:
         while not stop.stopped:
             entries = corpus.entries()
@@ -896,6 +907,10 @@ def download_all(
                 result = download_one(
                     corpus, stop, entry, fmt, limit_rate, min_free_gb, hours
                 )
+            except youtube.Refused as error:
+                corpus.log(f"download: YouTube refused ({error}), stopping")
+                refusal = error
+                break
             except (RuntimeError, OSError, ValueError) as error:
                 corpus.log(f"{entry['id']}: download failed: {error}")
                 result = "failed"
@@ -922,6 +937,8 @@ def download_all(
         while finisher.is_alive():
             finisher.join(1)
         corpus.log("download: stopped" if stop.stopped else "download: done")
+    if refusal is not None:
+        raise refusal
 
 
 def download_one(
@@ -973,6 +990,20 @@ def download_one(
         )
         corpus.log(f"{video_id}: unavailable: {error}")
         return "unavailable"
+    except youtube.Refused:
+        # Not the video's fault: the attempt does not count
+        corpus.update(
+            {
+                video_id: {
+                    "download": {
+                        **download,
+                        "status": "failed",
+                        "attempts": attempts - 1,
+                    }
+                }
+            }
+        )
+        raise
     except youtube.Transient as error:
         if stop.stopped:
             corpus.update(

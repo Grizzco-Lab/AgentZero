@@ -96,6 +96,26 @@ class Transient(Exception):
     """A failure that may pass: the network, a bot check, a rate limit."""
 
 
+class Refused(Transient):
+    """YouTube refused us (a bot check, HTTP 429): a run stops at once and
+    asks nothing more that day."""
+
+
+REFUSALS = (
+    "confirm you’re not a bot",
+    "confirm you're not a bot",
+    "HTTP Error 429",
+    "HTTP 429",
+    "Too Many Requests",
+)
+"""What YouTube's refusals say, in yt-dlp's errors and :func:`http_get`'s."""
+
+
+def refused(text: str) -> bool:
+    """Whether an error is one of YouTube's refusals (:data:`REFUSALS`)."""
+    return any(r.lower() in text.lower() for r in REFUSALS)
+
+
 def env_file() -> Path | None:
     """The env file procon-rs's tools read: ``$PROCON_ENV``, else
     ``~/.config/procon/env``, else ``.env`` here; None when there is none."""
@@ -117,6 +137,18 @@ def parse_env(text: str) -> dict[str, str]:
                 value = value[1:-1]
             pairs[match[1]] = value
     return pairs
+
+
+def setting(name: str, env=None, file: Path | None = None) -> str:
+    """Variable ``name`` from the environment, else from the env file
+    (:func:`env_file`); empty when neither sets it."""
+    env = os.environ if env is None else env
+    value = (env.get(name) or "").strip()
+    if value:
+        return value
+    file = env_file() if file is None else file
+    from_file = parse_env(file.read_text()) if file and file.is_file() else {}
+    return from_file.get(name, "").strip()
 
 
 def browser_user_agent(env=None, file: Path | None = None) -> str:
@@ -154,7 +186,8 @@ def failure(stderr: str) -> Exception:
         return Unavailable(reason)
     errors = [line for line in stderr.splitlines() if line.startswith("ERROR")]
     last = (errors or stderr.strip().splitlines() or ["yt-dlp failed"])[-1]
-    return Transient(last.removeprefix("ERROR:").strip())
+    last = last.removeprefix("ERROR:").strip()
+    return Refused(last) if refused(stderr) else Transient(last)
 
 
 def run(args: list[str], timeout: float) -> subprocess.CompletedProcess:
@@ -299,7 +332,8 @@ def http_get(
                 return data
         except urllib.error.HTTPError as error:
             if error.code in (403, 404, 410, 429) or attempt == tries - 1:
-                raise Transient(
+                kind = Refused if error.code == 429 else Transient
+                raise kind(
                     f"HTTP {error.code} from {urllib.parse.urlsplit(url).netloc}"
                 ) from error
         except (

@@ -3,7 +3,13 @@
 The procon-rs studio's Inkspector calls it for "Follow" in its labeling
 mode (``[inspect] tracker``, http://127.0.0.1:7340 by default). Usage::
 
-    uv run agentzero-track-serve [--port 7340] [--preload auto]
+    uv run agentzero-track-serve [--port 7340] [--preload auto] [--model M] [--fit mask|prompt]
+
+``--model`` picks the SAM 2.1 checkpoint (tiny by default: on the labelled
+tracks no larger size kept a person's box better, ``agentzero.track.compare``)
+and ``--fit prompt`` keeps the extent a person drew around each followed mask
+(:func:`agentzero.track.sam2.fitted`); the studio passes them through
+``[inspect] tracker_command``.
 
 Endpoints:
 
@@ -172,6 +178,12 @@ def main() -> None:
         "--model", default=MODEL, help="SAM 2 checkpoint (transformers format)"
     )
     parser.add_argument(
+        "--fit",
+        choices=["mask", "prompt"],
+        default="mask",
+        help="a followed box: its mask's box, or that grown by the margins the prompt drew",
+    )
+    parser.add_argument(
         "--preload",
         choices=["auto", "cuda", "cpu", "none"],
         default="auto",
@@ -179,7 +191,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    tracker = Tracker(args.model)
+    tracker = Tracker(args.model, args.fit)
     if args.preload != "none":
         device, reason = choose_device(args.preload, free_gpu_bytes(), 1)
         _, ms = tracker.model(device)

@@ -4,8 +4,12 @@ SAM 2 segments an object given a box on one frame, then keeps segmenting it
 on the following frames from a memory of the last few. It runs here in its
 streaming mode: frames are decoded a chunk at a time with torchcodec and fed
 one by one, forward or backward in time, so memory stays bounded however
-long the stretch. Each object's box on a frame is its mask's bounding box,
-and its score SAM 2's object presence probability.
+long the stretch. Each object's box on a frame is its mask's bounding box
+(``fit="mask"``) or that box grown by the margins the person's box had
+around the mask on the prompted frame (``fit="prompt"``, :func:`fitted`: the
+mask holds what shows, a Goldie's head above the ink, a player without the
+weapon, where people box the whole thing), and its score SAM 2's object
+presence probability.
 
 An object is dropped (lost) at the first frame where
 
@@ -98,6 +102,38 @@ def jumped(before: tuple[float, ...], after: tuple[float, ...]) -> bool:
     return a > 0 and b > 0 and max(a / b, b / a) > MAX_JUMP
 
 
+def margins(
+    prompt: tuple[float, ...], mask: tuple[float, ...]
+) -> tuple[float, float, float, float]:
+    """How far a person's box reaches past SAM 2's mask box on the prompted
+    frame, on each side (left, top, right, bottom), in widths and heights
+    of the mask box; negative where the box lies inside the mask's."""
+    px, py, pw, ph = prompt
+    mx, my, mw, mh = mask
+    return (
+        (mx - px) / mw,
+        (my - py) / mh,
+        (px + pw - mx - mw) / mw,
+        (py + ph - my - mh) / mh,
+    )
+
+
+def fitted(
+    mask: tuple[float, ...], margin: tuple[float, float, float, float]
+) -> tuple[float, float, float, float]:
+    """A mask box grown by the prompt's :func:`margins`, so the followed box
+    keeps the extent the person drew (a Goldie's body under ink, a weapon
+    beside a player) while the mask moves and scales; clipped to the
+    frame."""
+    mx, my, mw, mh = mask
+    left, top, right, bottom = margin
+    x0 = max(0.0, mx - left * mw)
+    y0 = max(0.0, my - top * mh)
+    x1 = min(1.0, mx + mw + right * mw)
+    y1 = min(1.0, my + mh + bottom * mh)
+    return (x0, y0, max(0.0, x1 - x0), max(0.0, y1 - y0))
+
+
 def gpu_need_bytes(objects: int) -> int:
     """GPU memory a request with ``objects`` objects is expected to use."""
     return int((GPU_BASE_GIB + GPU_OBJECT_GIB * objects) * GIB)
@@ -148,8 +184,11 @@ class Tracker:
     One request runs at a time; :attr:`busy` tells whether one does.
     """
 
-    def __init__(self, name: str = MODEL):
+    def __init__(self, name: str = MODEL, fit: str = "mask"):
         self.name = name
+        self.fit = fit
+        """``mask``: each frame's box is its mask's; ``prompt``: the mask's
+        box grown by the prompt's :func:`margins` (:func:`fitted`)."""
         self.models: dict[str, torch.nn.Module] = {}
         self.processor = None
         self.decoders: OrderedDict[str, VideoDecoder] = OrderedDict()
@@ -161,6 +200,7 @@ class Tracker:
         free = free_gpu_bytes()
         return {
             "model": self.name,
+            "fit": self.fit,
             "loaded": sorted(self.models),
             "cuda": torch.cuda.is_available(),
             "gpu_free_gib": None if free is None else round(free / GIB, 2),
@@ -336,6 +376,10 @@ class Tracker:
                     # frame, which is often tighter than a box drawn by hand
                     for index, obj in enumerate(output.object_ids):
                         followed[obj] = box_of_mask(masks[index]) or followed[obj]
+                    drawn = {
+                        p.id: margins((p.x, p.y, p.w, p.h), followed[p.id])
+                        for p in prompts
+                    }
                     continue
                 boxes, lost = [], []
                 for index, obj in enumerate(output.object_ids):
@@ -357,6 +401,8 @@ class Tracker:
                         )
                         continue
                     followed[obj] = box
+                    if self.fit == "prompt":
+                        box = fitted(box, drawn[obj])
                     x, y, w, h = box
                     boxes.append(
                         {

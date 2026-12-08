@@ -11,6 +11,7 @@ from agentzero.corpus import (
     dives,
     eggs,
     hud,
+    local,
     pipeline,
     rules,
     teams,
@@ -863,3 +864,107 @@ def test_team_labels():
     jobs[7], jobs[8]["start_s"] = job(7, start=3000.0), 3430.0
     strokes[7] = plates_map([own, *others[12:15]], rng)
     assert teams.label_jobs(jobs, strokes)["8"]["team"] == "random"
+
+
+def test_refusals_stop_a_run():
+    from agentzero.corpus import youtube
+
+    bot = "ERROR: [youtube] abc: Sign in to confirm you’re not a bot. Use --cookies"
+    assert isinstance(youtube.failure(bot), youtube.Refused)
+    assert isinstance(
+        youtube.failure("ERROR: HTTP Error 429: Too Many Requests"), youtube.Refused
+    )
+    assert type(youtube.failure("ERROR: timed out")) is youtube.Transient
+    assert isinstance(youtube.failure("ERROR: Private video"), youtube.Unavailable)
+
+
+def test_transcode_scales_tall_videos():
+    assert transcode.needed({"fps": 30.0, "height": 1080})
+    assert not transcode.needed({"fps": 30.0, "height": 720})
+    tall = transcode.command(Path("a.mkv"), Path("b.mp4"), "x264", 1080)
+    assert "fps=30,scale=-2:720:flags=area" in tall
+    assert "fps=30" in transcode.command(Path("a.mkv"), Path("b.mp4"), "x264", 720)
+
+
+def test_timeline_of_matroska():
+    # Matroska: no stream duration nor frame count, the container's duration
+    mkv = {"streams": [{"start_time": "0.000"}], "format": {"duration": "724.75"}}
+    assert transcode.timeline_of(mkv) == {
+        "start_s": 0.0,
+        "duration_s": 724.75,
+        "frames": 0,
+    }
+    mp4 = {"streams": [{"duration": "10.0", "nb_frames": "300"}], "format": {}}
+    assert transcode.timeline_of(mp4)["duration_s"] == 10.0
+
+
+def test_local_ids_and_dates():
+    prefix = "own-"
+    assert local.video_id(Path("2024-01-02_18-59-53.mkv"), prefix) == (
+        "own-2024-01-02_18-59-53"
+    )
+    assert local.video_id(Path("2025-04-05 15-07-55.mkv"), prefix) == (
+        "own-2025-04-05_15-07-55"
+    )
+    long = local.video_id(Path("2343220593-556257201-1d453858-ad7f.mp4"), prefix)
+    assert long.startswith("own-2343220593-556257201") and len(long) <= 4 + 32
+    # A name without ASCII letters or digits becomes a hash of it
+    chinese = local.video_id(Path("工房满潮烤架76蛋.mp4"), prefix)
+    assert len(chinese) == 4 + 8
+    assert local.video_id(Path("工房.mp4"), prefix) != local.video_id(
+        Path("满潮.mp4"), prefix
+    )
+    assert local.file_date(Path("2024-01-02_18-59-53.mkv"), 0) == (
+        "2024-01-02",
+        "file name",
+    )
+    assert local.file_date(Path("x.mp4"), 1.7e9)[1] == "modified"
+
+
+def test_local_register_and_marks(tmp_path, monkeypatch):
+    source = tmp_path / "Past"
+    source.mkdir()
+    for name in ("2024-01-02_18-59-53.mkv", "match.mp4", "notes.txt", ".hidden.mkv"):
+        (source / name).write_bytes(b"x" * 10)
+    corpus = Corpus(tmp_path / "corpus", tmp_path / "staging")
+    corpus.make_dirs()
+    files = local.source_files([source])
+    assert [p.name for p in files] == ["2024-01-02_18-59-53.mkv", "match.mp4"]
+    marks = {"player": "you", "dataset": "own-archive", "provenance": "mine"}
+    entries = local.register(corpus, files, "own", "own archive", marks, "own-")
+    assert [e["id"] for e in entries] == ["own-2024-01-02_18-59-53", "own-match"]
+    assert entries[0]["local"]["bytes"] == 10 and entries[0]["date"] == "2024-01-02"
+    assert [e["id"] for e in local.pending(entries)] == [e["id"] for e in entries]
+    # A file failed three times is left; one done is not pending
+    job = {"start_s": 10.0, "end_s": 400.0, "waves": [{"wave": 1}]}
+    corpus.update(
+        {
+            "own-match": {"download": {"status": "failed", "attempts": 3}},
+            "own-2024-01-02_18-59-53": {
+                "download": {"status": "done", "file": "own/x.mp4", "fps": 30.0},
+                "cut": {"jobs": [job]},
+            },
+        }
+    )
+    assert local.pending(corpus.entries()) == []
+    # Registering again keeps the steps
+    local.register(corpus, files, "own", "own archive", marks, "own-")
+    assert corpus.by_id()["own-match"]["download"]["attempts"] == 3
+    assert corpus.write_segments() == 1
+    line = json.loads(corpus.segments_path.read_text())
+    assert (line["player"], line["dataset"], line["provenance"]) == (
+        "you",
+        "own-archive",
+        "mine",
+    )
+    # Off an rclone mount the copy is a plain one
+    monkeypatch.setattr(local, "rclone_remote", lambda path: None)
+    assert local.copy_command(files[0], tmp_path / "x") is None
+    monkeypatch.setattr(local, "rclone_remote", lambda path: "dropbox:/a/b.mkv")
+    monkeypatch.setattr(local.shutil, "which", lambda name: "/usr/bin/rclone")
+    assert local.copy_command(files[0], tmp_path / "x") == [
+        "rclone",
+        "copyto",
+        "dropbox:/a/b.mkv",
+        str(tmp_path / "x"),
+    ]
