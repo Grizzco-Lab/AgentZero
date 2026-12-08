@@ -64,8 +64,9 @@ curve's summary. Why these numbers:
    one-frame false bomb, not a steady one: precision 0.8 is the operating
    point every target is read at.
 3. **What fails.** ev1's slots matched 0 to 6% of your boxed Salmonids and
-   their ablation moved nothing (README): recall that low is nothing to a
-   policy.
+   their ablation moved nothing
+   ([doc/event-policy.md](../../doc/event-policy.md)): recall that low is
+   nothing to a policy.
 4. **Size.** Lesser Salmonids are small (your boxes: Snatcher 32 x 56
    pixels at 720p, Chum 63 x 91, Cohock 88 x 107, golden egg 71 x 72;
    the bosses' pseudo-boxes 100 to 260), and they come in groups: where
@@ -213,6 +214,107 @@ object or the part the class's boxes consistently hold (second column);
 verdicts per crop in `runs/agentone/perception/pseudo-check.json`. No
 pseudo-boxes: golden_egg, goldie, smallfry, chum, cohock, snatcher,
 dead_player, big_shot, drizzler_torpedo, gold_mudmouth, the Kings.
+
+## Status (7 October): larger detectors, the tracker
+
+**What changed in the scoring.** A frame of your boxes now counts only the
+classes boxed on it (`gate.boxed_only`): the held-out sessions were boxed
+an object at a time with Follow, so the frames after a prompt hold the
+followed objects and nothing else (2026-09-25_13-06-16's frames 2251 to
+2280 box its Stinger alone, with golden eggs, players and a Slammin' Lid in
+the picture). Before, every correct box of an unboxed thing there counted
+as wrong: det-b's precision at score 0.5 read 0.40, and 0.60 now. Beside
+R@P80 and AP50 the gate reads each class's precision and recall at the
+score a detector ships with (0.5) and times it frame by frame
+(`gate.py --threshold --speed`).
+
+**Larger detectors** (`ag1-perc-det-l`, `-x` on win11): det-b's labels and
+recipe, the model D-FINE-L (31M parameters) or D-FINE-X (62M) from
+Objects365/COCO, the backbone at a tenth of the learning rate, 60 epochs.
+On the checked boxes, precision / recall at score 0.5 (right of found):
+
+| Class | Checked boxes (sources) | Measured | det-b (S) | D-FINE-L | D-FINE-X | D-FINE-X R@P80 / AP50 |
+|---|---|---|---|---|---|---|
+| chum | 32 (4) | yes | 1.00 / 0.03 (1/1) | 0.80 / 0.12 (4/5) | – / 0.00 (0/0) | 0.00 / 0.07 |
+| smallfry | 30 (2) | no | – / 0 | – / 0 | – / 0 | 0 / 0 |
+| steel_eel | 28 (5) | yes | 0.82 / 0.32 (9/11) | 0.89 / 0.29 (8/9) | 0.92 / 0.39 (11/12) | 0.43 / 0.50 |
+| player | 23 (7) | yes | 0.41 / 0.48 (11/27) | 0.43 / 0.43 (10/23) | 0.56 / 0.43 (10/18) | 0.22 / 0.38 |
+| stinger | 22 (3) | yes | 0.75 / 0.14 (3/4) | 1.00 / 0.18 (4/4) | 1.00 / 0.18 (4/4) | 0.23 / 0.32 |
+| basket | 17 (5) | no | 0.75 / 0.35 (6/8) | 0.60 / 0.35 (6/10) | 1.00 / 0.35 (6/6) | 0.59 / 0.69 |
+| flyfish | 12 (4) | no | 0.71 / 0.42 (5/7) | 0.67 / 0.50 (6/9) | 0.83 / 0.42 (5/6) | 0.67 / 0.73 |
+| golden_egg | 12 (5) | no | 0.46 / 0.50 (6/13) | 0.31 / 0.33 (4/13) | 0.50 / 0.50 (6/12) | 0.00 / 0.37 |
+| cohock | 8 (3) | no | 0.25 / 0.12 (1/4) | 0.50 / 0.12 (1/2) | 0.20 / 0.12 (1/5) | 0.12 / 0.19 |
+| slammin_lid, griller | 7 (3), 7 (2) | no | 0.50 / 0.14, 0.67 / 0.29 | 1.00 / 0.14, 0.67 / 0.29 | 1.00 / 0.14, 1.00 / 0.29 | |
+| scrapper, big_shot_cannon | 6 (4), 6 (3) | no | 0.50 / 0.50, 1.00 / 0.67 | 1.00 / 0.33, 1.00 / 0.50 | 0.50 / 0.33, 1.00 / 0.50 | |
+| **all classes** | 220 | | **0.60 / 0.25** (56/94) | **0.62 / 0.25** (54/87) | **0.71 / 0.25** (54/76) | |
+
+All of them at other scores (precision / recall): det-b 0.42 / 0.36 at
+0.3, 0.52 / 0.31 at 0.4, 0.63 / 0.21 at 0.6; D-FINE-X 0.58 / 0.28, 0.67 /
+0.27 and 0.76 / 0.23. Still 0 of 32 classes pass, 4 fail, 28 unmeasured.
+
+- **D-FINE-X is the detector**: a third fewer wrong boxes than det-b at
+  every score for the same recall, and fast enough: 34.5 ms a frame (29 Hz)
+  on the 4070 SUPER beside the other jobs, 20 ms of GPU kernels (14 ms in
+  bfloat16), against det-b's 4.5 ms of kernels. The policy's 10 Hz leaves
+  room.
+- **Size buys precision, not recall.** A quarter of the checked boxes are
+  found by every model. What none finds has no labels: Smallfry (30 of the
+  220, none trained), Chums at 360p (32; trained on one Smokeyard clip at
+  720p), golden eggs and players off that clip. That is the sheets' work.
+- **Labels without a sheet** (`pseudo named`): det-b's golden eggs and
+  baskets on the pseudo frames that cover a mask you named so are right on
+  20 and 22 of 24 crops (by eye; two eggs in one box are left out by their
+  shape); D-FINE-L's give 203 eggs and 97 baskets
+  (`runs/agentone/perception/data-c`). Chums, Cohocks and players from the
+  named masks are about half right (the names of rounds 1 to 3 hold their
+  parts), so they stay out. **det-c** (`ag1-perc-det-c`: D-FINE-X with
+  them, 40 epochs) reads 0.60 / 0.28 at 0.5 (62 of 103 right): golden eggs
+  6 right and 18 wrong (D-FINE-X 6 and 6), Chums 9 of 32 found (D-FINE-X
+  none), baskets 8 of 11 right. The "wrong" eggs are mostly eggs: on the
+  three frames looked at (KD6OO2oZyxA at 6951 s, 2026-09-30_18-57-15's
+  2800, 19-55-42's 3160) they lie on golden eggs the first check page
+  never boxed (it took no clicks, and its notes name missed eggs on a few
+  frames only). So precision on the first page's frames reads low for any
+  detector that finds what det-a missed, and the Chums show how far one
+  run's per-class numbers move on a few dozen boxes from one session. The
+  second check page, whose clicks box what was missed, is the fair truth.
+
+**Follow's tracker** (`agentzero.track.compare`, `ag1-track-sizes`,
+`ag1-track-fit`). The labelled tracks are your boxes with Follow's ids: 88
+objects on the two labelled sessions, each followed from the box you drew,
+up to 3 s. 2,066 of the 2,229 boxes on the 15-second clip are Follow's own
+(SAM 2.1 tiny's, accepted unchanged), so they say nothing about tiny; the
+truth is the 70 boxes you drew or moved after a prompt. IoU with them
+(mean, and the share at 0.75 or more, which needs no correction):
+
+| SAM 2.1 | 15-20-03 (43 boxes) | 13-06-16 (27) | Peak GPU | Load |
+|---|---|---|---|---|
+| tiny | 0.44, 14% | 0.67, 30% | 0.54 GiB | 5 s |
+| small | 0.51, 23% | 0.71, 48% | 0.56 GiB | 17 s |
+| base+ | 0.43, 16% | 0.70, 44% | 0.62 GiB | 14 s |
+| large | 0.42, 12% | 0.69, 41% | 0.89 GiB | 28 s |
+| tiny, the drawn margins kept | 0.48, 30% | 0.69, 37% | | |
+
+No size is clearly better, so tiny stays the default (`--model` picks
+another through `[inspect] tracker_command`). By eye, what you corrected
+is the box's extent, not which object it follows: a Goldie half under ink
+(the mask holds the head, your box the whole fish), a player's weapon or a
+hit effect taken in or left out, golden eggs swapping in a pile. `--fit
+prompt` keeps the margins your box had around SAM 2's mask on the prompted
+frame, and helps where the mask holds part of the thing (the Goldie: IoU
+0.46 to 0.73 becomes 0.69 to 0.91) and hurts where the mask grows on its
+own; over 70 boxes it is within the noise, so it is an option, not the
+default. Speeds were measured on a GPU the other jobs kept busy (150 to
+290 ms a frame for every size); the tracker falls back to the CPU the same
+way at every size.
+
+**A fourth sheet** (`runs/agentone/perception/selfcheck2/selfcheck-2.html`,
+30 cards, saves `selfcheck-2.json`): D-FINE-L's boxes of the bosses and the
+basket on your training sessions and 133 of Azu's training jobs (1 Hz),
+grouped by how they look, no job and class the first self-check sheet
+shows. Yes or no a card as before, and a click marks one picture wrong: a
+yes keeps the rest of the group as labels, a no keeps the pictures you left
+unmarked, and every marked picture teaches its class what it is not.
 
 ## Status (6 October): checked boxes only
 

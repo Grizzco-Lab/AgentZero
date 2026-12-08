@@ -1318,14 +1318,18 @@
                       advbs, f12-yes-azu, f12-sub-azu; ev1 and its ablations),
                       over the true events with a decoded one within 30 frames.
                       A copy of the truth 4 frames late would score F1 1.0 on
-                      the open-loop metric. Source: README, "Event
-                      policy".</span
+                      the open-loop metric. Source:
+                      <a href="event-policy.md"
+                        ><code>doc/event-policy.md</code></a
+                      >.</span
                     ><span data-lang="zh" lang="zh-Hans"
                       >范围覆盖每一类的各个策略（f12-yes、advbs、f12-yes-azu、f12-sub-azu；ev1
                       及其消融），只统计 30
                       帧内有解码事件的真实事件。把真值原样晚 4
-                      帧复制一遍，在开环指标上 F1 能拿到 1.0。来源：README 的
-                      “Event policy” 一节。</span
+                      帧复制一遍，在开环指标上 F1 能拿到 1.0。来源：<a
+                        href="event-policy.md"
+                        ><code>doc/event-policy.md</code></a
+                      >。</span
                     >
                   </figcaption>
                 </figure>
@@ -1498,14 +1502,18 @@
                       >Each policy drawn 8 times from rest over the run's 63 s
                       of frames (bot-2026-09-30_20-51-18, advbs live). The
                       pictures stay the bot's, so this shows the first start and
-                      the rates while the pictures stand still. Source: README,
-                      "Event policy".</span
+                      the rates while the pictures stand still. Source:
+                      <a href="event-policy.md"
+                        ><code>doc/event-policy.md</code></a
+                      >.</span
                     ><span data-lang="zh" lang="zh-Hans"
                       >每个策略从静止开始，在这局 63 秒的画面上各抽样 8
                       次（bot-2026-09-30_20-51-18，当时实机跑的是
                       advbs）。画面始终是 bot
-                      当时看到的，所以这里能说明的是第一次开始，以及画面静止时的频率。来源：README
-                      的 “Event policy” 一节。</span
+                      当时看到的，所以这里能说明的是第一次开始，以及画面静止时的频率。来源：<a
+                        href="event-policy.md"
+                        ><code>doc/event-policy.md</code></a
+                      >。</span
                     >
                   </figcaption>
                 </figure>
@@ -1573,13 +1581,17 @@
                       >f12-sub-azu is the control: the frame recipe on ev1's 155
                       jobs. ev1-all reads tokens and its own actions over all
                       627 jobs. Bars: ev1's 90% intervals from 30 s blocks.
-                      Source: README, "Event policy".</span
+                      Source:
+                      <a href="event-policy.md"
+                        ><code>doc/event-policy.md</code></a
+                      >.</span
                     ><span data-lang="zh" lang="zh-Hans"
                       >f12-sub-azu 是对照组：在 ev1 的 155
                       局上用逐帧做法训练。ev1-all 只读 token
                       和自己的动作，用了全部 627 局。横线：ev1 由 30
-                      秒分块得到的 90% 区间。来源：README 的 “Event policy”
-                      一节。</span
+                      秒分块得到的 90% 区间。来源：<a href="event-policy.md"
+                        ><code>doc/event-policy.md</code></a
+                      >。</span
                     >
                   </figcaption>
                 </figure>
@@ -1738,7 +1750,9 @@
                   More of Azu did help where it counted: ev1-all, on four times
                   his jobs, ranks his starts and stops 0.04 to 0.14 AUC better
                   than the frame policies, every interval clear of 0. Source:
-                  <code>runs/scores/stage2-floor.json</code> and the README.
+                  <code>runs/scores/stage2-floor.json</code> and
+                  <a href="event-policy.md"><code>doc/event-policy.md</code></a
+                  >.
                 </p>
                 <p data-lang="zh" lang="zh-Hans">
                   多用 Azu 的数据确实有用：ev1-all 用了四倍的 Azu
@@ -1746,7 +1760,9 @@
                   0.14，所有区间都不跨 0。来源：<code
                     >runs/scores/stage2-floor.json</code
                   >
-                  和 README。
+                  和
+                  <a href="event-policy.md"><code>doc/event-policy.md</code></a
+                  >。
                 </p>
               </div>
             </div>
@@ -1836,28 +1852,6 @@
                     ><span data-lang="zh" lang="zh-Hans"
                       >严格模式：分数 0.8 以上、12 × 21
                       的提示点网格、不碰画面边缘。金鲑鱼卵作对比。来源：<code>runs/state/discover/audit.json</code>。</span
-                    >
-                  </figcaption>
-                </figure>
-                <figure>
-                  <div class="shot">
-                    <img
-                      src="agentone/naming-5b.jpg"
-                      alt="Round 5b of the naming sheet: a group of masks the player named scrapper, each crop dimmed outside its mask, with suggestions of similar names"
-                      width="1080"
-                      height="354"
-                      loading="lazy"
-                    />
-                  </div>
-                  <figcaption>
-                    <span data-lang="en"
-                      >Naming in rounds: round 5b re-cropped Azu's masks from
-                      the source video and dims everything outside each mask.
-                      Here, a group carried over as "scrapper" with its nearest
-                      names.</span
-                    ><span data-lang="zh" lang="zh-Hans"
-                      >分轮命名：第 5b 轮从原视频重新裁剪 Azu
-                      的掩码，掩码以外的部分调暗。图中是沿用“scrapper”（铁板鱼）名字的一组，以及最相近的几个名字。</span
                     >
                   </figcaption>
                 </figure>
@@ -3068,12 +3062,13 @@
             <span data-lang="en"
               >Free draws on Azu's test video; the condition comes from the
               slots. The ratio moves about 0.25 between seeds, as much as the
-              difference the README once credited to the objects. Source:
+              difference the README (now <code>doc/event-policy.md</code>) once
+              credited to the objects. Source:
               <code>runs/scores/agentone/noact/compare.txt</code>.</span
             ><span data-lang="zh" lang="zh-Hans"
               >Azu
               测试视频上的自由抽样；条件来自物体槽位。不同种子之间这个比值差了约
-              0.25，和 README
+              0.25，和 README（现为 <code>doc/event-policy.md</code>）
               曾经归功于物体输入的差距一样大。来源：<code>runs/scores/agentone/noact/compare.txt</code>。</span
             >
           </figcaption>
@@ -3527,14 +3522,15 @@ def hindsight_intents(heads: dict, team_eggs: np.ndarray) -&gt; np.ndarray:
         </h2>
         <ul class="plain">
           <li>
-            <a href="../README.md#event-policy"><code>README.md</code></a
+            <a href="playing.md"><code>doc/playing.md</code></a
+            >, <a href="state-encoder.md"><code>doc/state-encoder.md</code></a
+            >, <a href="event-policy.md"><code>doc/event-policy.md</code></a
             >:
             <span data-lang="en"
-              >"Playing", "State encoder", "Event policy" (the frame and event
-              policies' scores, the standstill, the slots).</span
+              >the frame and event policies' scores, the standstill, the
+              slots.</span
             ><span data-lang="zh" lang="zh-Hans"
-              >“Playing”、“State encoder”、“Event
-              policy”（逐帧和事件策略的分数、站着不动的那局、物体槽位）。</span
+              >逐帧和事件策略的分数、站着不动的那局、物体槽位。</span
             >
           </li>
           <li>

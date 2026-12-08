@@ -1,0 +1,258 @@
+# Pixel policies: ev12 and ev13
+
+This page covers the policies that read the frames through an image encoder of
+their own, trained end to end with ev11's sixty-frame loss: ev12, then ev13
+with its dense trunk, motion, weapon experts and committed plans, up to the
+live test of 12 October 2026 and the changes after it. Most of the RL runs
+built on ev13 ([rl.md](rl.md)).
+
+## The pixel policy (ev12)
+
+Every policy through ev11 learned only a transformer and heads on features
+that frozen networks computed once: the IDM's tokens (built to read actions
+from motion), the state encoder's features and the object slots. The pixel
+policy (`src/agentzero/policy/pixels.py`, `pixel_train.py`) keeps ev11's
+window scheme, heads and loss (240 frames in, the next 60 frames' keys out,
+graded by their running totals, 8 plans for the stick and the camera, the
+weapon read from the frames) and reads the frames themselves through an
+image encoder of its own, which that loss trains end to end:
+
+- **Frames**: 10 a second, 80 a window (8 s, the newest last), at 640 x
+  360, decoded as training goes from the corpus's own 720p30 files through
+  the Dropbox mount, whose cache keeps them after the first epoch (nothing
+  else is written): an ffmpeg a clip on a core of its own keeps every third
+  frame, scales it with swscale's bilinear filter, and the GPU makes it RGB
+  with BT.601's matrix, as live play makes the studio's frames. One core
+  decodes about 190 usable frames a second.
+- **Encoder**: ResNet-18 from ImageNet's weights (`--imagenet`, its batch
+  norms' statistics kept) or from nothing (`--no-imagenet`, group norms),
+  its last map of 12 x 20 cells read cell by cell into the token.
+  `--idm-input` adds the IDM's tokens of the three frames each position
+  stands for, through a map that starts at zero.
+- **Clips**: a step reads `--clips` clips of `--clip-frames` frames (4 of
+  20 s), encodes each frame once and trains on every window inside each
+  clip (121 a clip). An epoch tiles every track with clips from a random
+  offset and phase, so each frame is encoded once an epoch. `--grad-share`
+  lets only a share of a step's frames take gradients (the transformer
+  still reads them all), which cuts the encoder's work.
+- **Validation**, as ev11's: no training window touches the 300 validation
+  waves; at each epoch's end the 60-frame scorer reads every target of the
+  waves (`--score-features` picks the tracks ev11's scorer reads), writes
+  its rows as `epochK` to `runs/scores/chunks/<run>-epochs/out.json`, and
+  the stop rule (no new best of 4 x buttons + 0.5 x stick + camera in 3
+  epochs, at most 30) runs in the training process.
+
+```bash
+uv run python -m agentzero.policy.pixel_train --cache .cache/corpus/v4 \
+    .cache/corpus-others/v4 runs/chunks/cache-grow/v4 .cache/corpus-own/v4 \
+    --corpus-dir ~/DropboxRemote/SalmonRun/TopPlayers ~/DropboxRemote/SalmonRun/OwnArchive \
+    --val-waves runs/chunks/val-waves.json --train-sessions \
+    --score-features runs/events/features/v6 runs/events/features/v6-others \
+    --decoders 6 --resume --out runs/policy/ev12
+# Measure first: 60 steps' time, the frames they consume, the GPU's use and memory
+uv run python -m agentzero.policy.pixel_train ... --bench 60 --out /tmp/ev12-bench
+# A pixel checkpoint beside ev11's on the validation waves
+uv run python -m agentzero.policy.chunk_eval --events runs/policy/ev12/epoch1.pt \
+    runs/policy/ev11/epoch2.pt --features runs/events/features/v6 runs/events/features/v6-others \
+    --cache .cache/corpus/v4 .cache/corpus-others/v4 --val-waves runs/chunks/val-waves.json \
+    --out runs/scores/chunks/ev12-ev11
+```
+
+`--init RUN/resume.pt` warm-starts a run from another's state, its weights and, by
+parameter, its optimizer's moments (the IDM's input map of `--idm-input`
+starts at zero and fresh, so the policy first reads as the frames-only one).
+`--train-features runs/events/features/v6 runs/events/features/v6-others`
+trains on ev11's jobs alone, to set the two side by side on the same data. `agentzero-play`
+plays a pixel checkpoint as it plays any window policy, the frames encoded
+as they come.
+
+## ev13: a dense trunk, motion, weapon experts and committed plans
+
+ev13 (agreed with the user on 10-11) keeps ev12-motion's data, splits,
+validation waves, loss, plans, weapon head and stop rule, and adds what the
+earlier versions proved and ev12 lacked, plus commitment between plans:
+
+- **Dense, positional vision**: ResNet-18 at stride 16 (`--trunk
+  resnet18-s16`: its last stage dilated by hand, since torchvision refuses to
+  dilate basic blocks; every second cell of its 23 x 40 map is the strided
+  trunk's own), a learned 2D position embedding on the cells, each 10 Hz
+  position's token from the whole grid at 16 channels a cell (no pooling: the
+  even cells through ev12's own map, the others through a second one that
+  starts at zero), and 32 reader tokens of each window's newest frame
+  (`--reader 32`: learned queries over its 920 cells), which join the window
+  at its newest position. `--trunk resnet18-l3` cuts the trunk after its
+  third stage instead.
+- **Motion from several frames** (`--motion-frames 3`): the first convolution
+  reads the frame and its two differences at 30 a second, the differences'
+  weights starting at zero; the decoder hands over every frame. No IDM
+  tokens.
+- **Weapon experts** (`--experts`): ev5-moe's feed-forward blocks, one per
+  class of the 11, on each window's state; trained by the class the wave's
+  banner gives, scored and played by the weapon head's surest class over the
+  last 3 s (`--weapon` gives one).
+- **Committed plans** (`agentzero.policy.commit`): training-time real-time
+  chunking (`--prefix 8`: a third of the windows get no frame as done, the
+  others 1 to 8 frames of the player's keys as one token, the loss on the
+  frames after them); Bidirectional Decoding (each plan's coherence with the
+  rest of the last committed one, weighed `rho ** tau`, plus `lam` times its
+  score's `-log softmax`, and its forward contrast against a weaker
+  checkpoint) and real-time chunking's soft mask, chosen in that order. The
+  scorer's chains read the validation waves window after window (each frame)
+  and give each way's 60-frame score and switching rate (the committed
+  chunk's distance from the last one's rest: its mean and its share over 1.0
+  in the stop score's units, and how often the plan's index changes).
+- **Warm start** (`--init runs/policy/ev12-motion/best.pt`): every part of the
+  same shape, the first convolution's frame channels and ev12's token map on
+  the even cells; the new parts start at zero, the reader and prefix tokens
+  read through attention gates that start at zero, so step 0 is ev12-motion
+  without its IDM tokens.
+
+`agentzero-play` plays an ev13 checkpoint through `PixelLive`: each frame
+encoded with the two before it, the newest frame's reader tokens, the experts
+by the weapon head's surest class over the last 3 s (or `--weapon`), and the
+plan committed by `--select argmax|bid` (`--bid-rho`, `--bid-lambda`),
+`--soft-mask FRAMES` (none by default; the plan alone: `--blend`) and
+`--commit-delay FRAMES` (the frames of the last committed plan that run
+before a new one takes over, given as the prefix). Any window policy with
+plans commits so (`EventLive` too: ev11-top).
+
+Measured on the Linux 4070 SUPER (10-11), a step of 4 clips of 200 positions
+alone on the GPU: ev12-motion's design 2.02 s and 5.2 GiB, ev13 3.59 s and
+8.3 GiB (1.78x; 3.68 s and 6.4 GiB in the run, with `--recompute-layers`
+and `--encode-chunk 16`), cut after layer3 2.89 s; ev13-30hz (4 clips of 600,
+windows every 4 frames, `--recompute-layers`) 9.7 s and 6.6 GiB. Decoding
+every frame takes a decoder 27 positions a second, a third of 10 Hz's rate
+(8 decoders keep up). A live decision (`agentzero-play --dry-run --realtime`
+on a recorded session) takes 7.5 ms (p95 8.2) with the best scored plan,
+9.5 ms (p95 10.8) with BID, the soft mask and 2 frames committed.
+
+The commitment study (10-11; ev11-top's and ev12-motion's best epochs, decisions
+every frame along the 150 chains of the validation waves, 403,767 targets,
+d = 0 as live; `runs/scores/chunks/commit-study`): the stop score of the
+committed chunk and how much it wavers (its mean distance from the last
+chunk's rest, in the stop score's units):
+
+| | ev11-top | wavering | ev12-motion | wavering |
+|---|---|---|---|---|
+| best scored plan (before) | 7.784 | 0.689 | 7.901 | 0.809 |
+| BID, `rho` 0.97, `lam` 0.3 | 7.752 | 0.230 | 7.897 | 0.248 |
+| BID, `rho` 0.97, `lam` 0.5 | 7.752 | 0.277 | 7.881 | 0.297 |
+| best scored plan, soft mask on the plan over 60 frames | **7.740** | 0.324 | **7.820** | 0.363 |
+| BID and the soft mask on the plan (15 to 60 frames) | 7.77-7.81 | 0.09-0.16 | 7.93-7.98 | 0.08-0.16 |
+| soft mask on the buttons' chances too | 7.80 | 0.32 | 7.88 | 0.36 |
+
+The soft mask on the plan alone after the best scored plan scores best on
+both, with half the wavering; BID wavers least (two thirds less) and is
+better than before on both at `lam` 0.5; together they commit too hard; the
+forward contrast (against each run's epoch 1) adds nothing; `rho` matters
+little, `lam` much (0.1 commits too hard).
+
+`agentzero-play`'s default is BID (`--select bid --bid-rho 0.97 --bid-lambda
+0.5`) without the mask: the user's problem is wavering between plans, which
+BID cuts by two thirds at no cost to the score. With a decision every frame,
+the 60-frame mask gives each new decision about 5% of the frame it sends (a
+moving average lagging about 0.7 s, slow to dodge), and barely moves the
+share of big switches (11.4% against 12.4%); `--soft-mask 30` or `60` and
+`--select argmax` stay for an A/B.
+
+**Epoch 1** (10-11, warm from ev12-motion's epoch 3 without its IDM tokens,
+which alone scored about 8.6): stop score 8.292 (buttons 0.698, stick 5.18,
+camera 2.91; first half second's stick 7.78), against ev12-motion's 7.901 and
+ev11-top's 7.784. Two findings changed the run from step 6,884 on (the
+coordinator's call): the motion stem's difference weights, starting at zero
+under Adam at the trunk's 1e-4, had reached only 5% of the frame channels'
+scale, so `--motion-scale 10` multiplies the differences by 10 (their weights
+divided by 10 when it resumed: the same function, opening ten times sooner);
+and the closed loop (each window given its own last plan's 4 frames) locked
+in and scored 10.131 (its first half second's stick 11.1), the copycat risk,
+while live decisions take under a frame, so the prefix is off
+(`--prefix-zero 1.0`: every window d = 0; the first frames were graded in a
+third of the windows only, where the first half second lagged) and
+commitment is BID's at play time.
+
+**Epoch 2** (10-12): stop score 8.173 (buttons 0.687, stick 5.11, camera
+2.87; first half second's stick 7.56, its camera 41.7), the weapon head 81%
+right, the open loop's switching 0.729 (12.4% of the steps over 1). The
+difference weights had grown to 36% of the frame channels' scale (times the
+factor), yet the first half second's stick stayed well above ev12-motion's
+6.75: the stem sees the motion, but nothing asks the tokens to carry it,
+which ev12-motion had from the IDM's tokens.
+
+**The motion head** (`--motion-aux 0.5`, the coordinator's call of 10-12,
+added to the running ev13 in its epoch 3): a small head reads each position's
+token (before the weapon belief and the transformer) for the camera's turn
+and the left stick's vector of the frames 3 and 2 before its newest, the keys
+whose effect its three frames show, Huber's loss in units of 3 pixels a frame
+and half a push (each part about 1 when predicting no motion), weighed 0.5
+beside the totals and reported as `loss_motion` (`_turn`, `_stick`; the
+validation waves' too, every frame, not in their `loss_total`). No buttons: a
+policy would learn to copy them. The lag is measured: on four validation
+tracks of the corpus, the camera's shift between two frames (phase
+correlation) against the IDM's turn label k frames from the later one
+correlates most at k = -2 (mean |r| 0.22, 0.26, 0.30, 0.28, 0.24 for k = -4
+to 0), so a stem that sees frames t-2 to t sees the turns of t-3 and t-2. The
+policy's outputs do not read the head; a run resumed without one gains it
+with its optimizer's state as it was (the head's own groups come last).
+
+**The live test of 10-12 and the freeze.** On the Switch, ev11-top,
+ev12-motion and ev13 (two runs each) stood still: no shots at bombs, no
+dodging, no eggs taken, never A. Not a bug of the live path: each session's
+recording, decoded as training decodes it and read by the checkpoint's own
+live stream, gives the live outputs again (r 0.95 to 1.00 on the chances of
+ZR, ZL, B and R and on the camera turn; ev13's epoch scorer reads the same
+windows as PixelLive, r 1.000). On the player's own validation wave the same
+models are active (the stick pushed with a chance of 0.83 to 0.87, ZR 0.28 to
+0.37, A up to 0.98), on the bot's footage they predict a player who does
+nothing (pushed 0.09 to 0.36, A at most 0.07): the copycat freeze ev6-still8
+had fixed. The still-screen probe (700 moments of the validation waves, 276
+of them the player's movement starts and 313 his ZR starts; each window's
+last 0.5 s, 1 s or all 8 s its newest frame shown still): where the player
+starts moving within 1 s, ev12-motion starts too in 86% of the real windows,
+43%, 31% and 3% of the still ones, and shoots on 24%, 6%, 3% and 0% of his ZR
+starts; ev11-top 90%, 76%, 74% and 96% (and 25%, 14%, 11%, 26%); ev13 89%,
+88%, 86% and 69% (28%, 25%, 24%, 17%), its turn falling from 0.99 to 0.56
+pixels a frame (the player's 3.38). On the bot's own footage ev13's chance of
+a push is 0.41 as it is and 0.34 to 0.38 made still: what freezes it there is
+more than the stillness. The draws turn a plan's push chance into pushes
+steeply (`StickSampler`, the frame policies' odds: a chance of 0.5 pushes 11%
+of the frames, 0.7 32%, 0.8 51%, 0.9 80%), and a plan's first frame is a
+partial push under 1000 raw (its vector's median 290 to 390 raw on the bot's
+runs); a policy that predicts a player doing nothing is not fixed by drawing
+more pushes, so they stay as they are.
+
+The changes (10-12, for the restart the user decides):
+
+- **Still windows** (`--freeze-whole 0.3`, ev6-still8's share): that share
+  of a step's windows show their newest frame still at every position (the
+  frame repeated into the motion stem: no differences, as on the bot's own
+  screen when it stands; its reader tokens that view's; encoded without
+  gradients, as ev6's still tokens were its frozen parts'), the targets the
+  player's next 60 frames after it.
+- **The start-from-stillness test**, each epoch beside the stop score (the
+  `starts` row and the score row): at the validation waves' moments a third
+  of a second apart where the player was at rest and moved within 1 s
+  (`move`), stayed at rest (`stay`) or released ZR and held it within 1 s
+  (`zr`), the share where the policy starts too (its chance of the stick
+  pushed, or of ZR, past 0.5 at some frame of its chunk's first second),
+  reading the window as it is (`start_<kind>_real`) and as the bot sees it
+  once it has stood (`start_<kind>_still`: every position the moment's frame
+  shown still).
+- **The motion head off** (no `--motion-aux`): it trains the encoder to read
+  the player's current stick and turn, the copy channel; a run resumed with
+  one drops it and its optimizer groups.
+
+Each epoch writes `epochK` (no frame given, as ev12's), `epochK:argmax` (the
+open loop's chain, with its switching rate) and, with `--closed-delay`,
+`epochK:closed` (each window given its last committed plan's frames) to
+`runs/scores/chunks/ev13-epochs`, scoring the waves a group of tracks at a
+time (the reader's tokens are 32 a frame).
+
+```bash
+uv run python -m agentzero.policy.pixel_train ... --decoders 8 --ahead 2 \
+    --trunk resnet18-s16 --motion-frames 3 --reader 32 --position --experts \
+    --prefix 8 --init runs/policy/ev12-motion/best.pt --resume --out runs/policy/ev13
+# The commitment study on checkpoints that have plans (their weaker epochs for the contrast)
+uv run python -m agentzero.policy.chunk_eval --events runs/policy/ev12-motion/best.pt \
+    --weak runs/policy/ev12-motion/epoch1.pt --modes study --val-waves runs/chunks/val-waves.json \
+    --features runs/events/features/v6 runs/events/features/v6-others --out runs/scores/chunks/commit-study
+```

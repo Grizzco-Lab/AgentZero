@@ -13,7 +13,7 @@ that it learned what it is for before anything is stacked on it.
   those labels (VPT's recipe).
 - **Frame policies** (f12-yes and its remedies) carry on the actions the
   pictures show and never start one; live they freeze.
-- **The event policy ev1** (the README's "Event policy") predicts the
+- **The event policy ev1** ([doc/event-policy.md](../../doc/event-policy.md)) predicts the
   hazards of starting and stopping ZR and the movement. It reads the IDM's
   tokens, v2d's state, object slots and its own recent actions. Live it
   moves at Azu's rhythm but with no purpose:
@@ -135,7 +135,8 @@ pair differs by 0.012 at most.
 - **Shots by the crosshair.** The Salmonid-near shot ratio is 1.48 for
   ev-noact and 1.55 for ev1. But ev1 at seed 1 gives 1.29, and ev-noact
   at seed 1 gives 1.27. The ratio moves by about 0.25 between seeds, as
-  much as the difference the README credited to the objects.
+  much as the difference the README (now
+  [doc/event-policy.md](../../doc/event-policy.md)) credited to the objects.
 - **The standstill.** Replayed, ev-noact moves 55% of the time (ev1 56%)
   and starts sooner (1.8 s against 4.1 s).
 
