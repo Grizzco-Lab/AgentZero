@@ -23,8 +23,14 @@ import numpy as np
 from agentzero.corpus.youtube import setting
 from agentzero.rl.rows import Layout, Row, parse_header, parse_row, row_size
 
-E = Path("/home/cjr/.cache/nosnap/splatoon3-emu")
-"""This machine's emulator folder, as ``$E/console-here.sh`` has it."""
+CONSOLE_VAR = "GRIZZCO_CONSOLE_DIR"
+"""The variable naming the software console's folder (its sockets, the
+emulator's data and home), in the environment or the env file, as Grizzco
+Lab reads it."""
+
+E = Path(setting(CONSOLE_VAR) or "~/.local/share/grizzco-console").expanduser()
+"""This machine's emulator folder (:data:`CONSOLE_VAR`), as
+``$E/console-here.sh`` has it."""
 
 GAME_VAR = "AGENTZERO_GAME"
 """The variable naming the game image the emulator loads (its path), in the
