@@ -60,6 +60,10 @@ probabilities. :func:`save_calibration` keeps both in the checkpoint, so
 """
 
 import math
+import os
+import pathlib
+import pickle
+import types
 from collections import deque
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -72,10 +76,13 @@ from torch.nn import functional as F
 from agentzero.data.controller import BUTTON_NAMES
 from agentzero.idm.actions import (
     STICK,
+    STICK_BINS,
     STICK_CLASSES,
     STICK_REST_BINS,
     TRAINED_GYRO,
     TURN,
+    TURN_BINS,
+    TURN_NAMES,
     stick_class,
     stick_class_grid,
     stick_rest,
@@ -90,7 +97,7 @@ from agentzero.policy.actions import (
 )
 from agentzero.policy.model import HISTORY, KeyValues, Policy, PolicyConfig
 from agentzero.policy.objects import SLOT_FEATURES
-from agentzero.policy.spatial import GRID, SpatialNet
+from agentzero.policy.spatial import AIM_FRAMES, GRID, AimHead, SpatialNet
 
 ZR = BUTTON_NAMES.index("zr")
 
@@ -157,8 +164,54 @@ cross-entropy of its training rate, averaged over the four)."""
 DIRECTION_WEIGHT = 0.5
 """Weight of the direction's cross-entropy."""
 
+WEAPON_HIDDEN = 128
+"""Width of the weapon head's hidden layer (``EventConfig.weapon_head``)."""
+
+WEAPON_CLASSES = (
+    "Shooter", "Blaster", "Roller", "Brush", "Charger", "Slosher", "Spinner",
+    "Maneuver", "Shelter", "Stringer", "Saber",
+)  # fmt: skip
+"""The weapon classes the experts are routed by (``experts``): the first
+word of Lean's weapon keys (``Shooter_Normal_Coop``; Grizzco's weapons are
+of their class, ``Blaster_Bear_Coop``): shooters, blasters, rollers,
+brushes, chargers, sloshers, splatlings, dualies, brellas, stringers and
+splatanas."""
+
 SLOT_WIDTH = 64
 """Width of a slot's embedding and of the MLP that reads it."""
+
+MOTION_LAGS = (3, 2)
+"""The frames before a position's newest whose keys its motion head reads
+(``EventConfig.motion_head``): the camera's shift between two frames follows
+the turn labelled about two frames before the later one (ev13's check of
+10-12 on the validation waves: the IDM's labels against the shift's phase
+correlation, strongest at that lag), so that the frames t-2..t a position's
+stem sees show the keys of t-3 and t-2, not those of t."""
+
+MOTION_PARTS = ("turn_x", "turn_y", "stick_x", "stick_y")
+"""The motion head's outputs of each lag: the camera's turn (pixels a frame
+at 640 x 360, the labels' ``turn``) and the left stick's vector
+(:func:`~agentzero.policy.totals.stick_vectors`)."""
+
+MOTION_HIDDEN = 256
+"""Width of the motion head's hidden layer."""
+
+WEAPON_SMOOTH = 30
+"""Positions (3 s at 10 a second) over which the weapon head's
+probabilities are averaged to route a window's expert where no class is
+given (the scorer, live play): the class read most surely over them."""
+
+
+def expert_route(experts: tuple, probs: torch.Tensor) -> torch.Tensor:
+    """long ``[N]``: each window's expert (an index into ``experts``, the
+    config's class names; -1 none) from the weapon head's probabilities over
+    its last positions, ``probs`` ``[N, S, len(WEAPON_CLASSES)]``: the class
+    of the highest mean."""
+    index = torch.tensor(
+        [experts.index(n) if n in experts else -1 for n in WEAPON_CLASSES],
+        device=probs.device,
+    )
+    return index[probs.float().mean(1).argmax(-1)]
 
 
 # ------------------------------------------------------------------ states
@@ -317,6 +370,9 @@ def null_runs(null: np.ndarray, length: int = NULL_RUN) -> np.ndarray:
 JOINT_WEIGHT = 1.0
 """Weight of the joint buttons' cross-entropy (``EventConfig.joint``)."""
 
+AIM_WEIGHT = 0.5
+"""Weight of the aim head's cross-entropy (``EventConfig.aim``)."""
+
 
 def combo_of(held: np.ndarray, buttons: list[int]) -> np.ndarray:
     """int64 ``[F]``: each frame's combination of the ``buttons`` (indices
@@ -397,6 +453,24 @@ def event_arrays(buttons: np.ndarray, sticks: np.ndarray) -> EventTrack:
 # ------------------------------------------------------------------- model
 
 
+GOAL_FEATURES = ("return", "known")
+"""The goal's features: the own return to come over its scale
+(:data:`GOAL_SCALE`), and 1 where it is given (0: unknown, the goal left
+out: the unconditioned policy)."""
+
+GOAL_SCALE = 2.0
+"""Golden eggs of the own return to come a goal's first feature counts as
+1 (the return of ``own_value``, about 10 s ahead: mean 1.9, spread 1.6 on
+Azu's jobs)."""
+
+
+def goal_features(value: float | None) -> np.ndarray:
+    """float32 ``[2]``: a goal of the own return ``value`` (None: unknown)."""
+    if value is None:
+        return np.zeros(len(GOAL_FEATURES), np.float32)
+    return np.array([value / GOAL_SCALE, 1.0], np.float32)
+
+
 @dataclass
 class EventConfig(PolicyConfig):
     """A :class:`~agentzero.policy.model.PolicyConfig` with the event
@@ -420,6 +494,11 @@ class EventConfig(PolicyConfig):
     signals: int = 0
     """The state encoder's heads read beside its state
     (:data:`~agentzero.policy.objects.SIGNALS`; 0: none)."""
+    goal: int = 0
+    """Features of the hindsight goal read beside the tokens (0: none;
+    :data:`GOAL_FEATURES`): in training the player's own return to come at
+    each target (``event_train --goal``), live and in the scorings the
+    checkpoint's ``goal_default`` (return-conditioned imitation)."""
     signal_names: list = field(default_factory=list)
     """Their names, in the order read."""
     joint: tuple = ()
@@ -431,6 +510,28 @@ class EventConfig(PolicyConfig):
     :mod:`agentzero.policy.spatial`)."""
     spatial_grid: tuple = GRID
     """The grid's cells (rows, columns)."""
+    spatial_pool: tuple = ()
+    """Cells the grid is averaged into before the token's convolution (none:
+    as it is)."""
+    aim: bool = False
+    """The aim head (:class:`~agentzero.policy.spatial.AimHead`): where the
+    crosshair will be :data:`AIM_FRAMES` frames on, over the grid's cells,
+    feeding the camera turn's head."""
+    aim_pool: tuple = ()
+    """Cells the aim head reads the grid at (none: the grid's own)."""
+    aim_frames: int = AIM_FRAMES
+    noflow: bool = False
+    """Tokens without the IDM's cell motion (its flow part as for no
+    motion): the picture's own motion is not handed to the policy directly
+    (:meth:`EventPolicy.input_tokens`; live, :meth:`Policy.tokens` makes
+    them so)."""
+    experts: tuple = ()
+    """Weapon classes with an expert each (names of :data:`WEAPON_CLASSES`;
+    none: one policy for every weapon): hard routed by the wave's weapon
+    (the input ``weapon``, the class's index, -1 for none or unknown), a
+    frame's expert, a feed-forward block that starts at zero, adds to the
+    transformer's states before the heads read them (:meth:`EventPolicy.route`);
+    a frame of no known class is read by the shared trunk alone."""
     state_adversary: bool = False
     """An adversary head (``state_adversary_head``) that reads the agent's
     own state at the frame before the target and how long it has lasted
@@ -439,6 +540,257 @@ class EventConfig(PolicyConfig):
     --adversary-weight``; Wen et al. 2020's copycat remedy: the hazard
     heads are chosen by that state, so the states need not hold it); never
     used live."""
+    ahead: int = 0
+    """Frames of the per-frame chunk (:mod:`agentzero.policy.chunks`; 0 or 1:
+    none): the heads of :data:`AHEAD_PARTS` for every frame from the target
+    to ``ahead - 1`` frames after it, the target's being the policy's own
+    heads and the later ones the ``ahead_head``'s (``ahead`` logits,
+    :func:`split_ahead`), trained on all of them (``event_train --ahead``)."""
+    maneuvers: int = 0
+    """Prototypes of the maneuver vocabulary (``event_train --maneuvers``; 0:
+    none): a categorical (``maneuver`` logits) over the players' chunks of
+    ``maneuver_frames`` frames from the target, clustered by
+    :func:`~agentzero.policy.chunks.fit_maneuvers`; the prototypes ride in
+    the checkpoint (``maneuver_prototypes``)."""
+    maneuver_frames: int = 0
+    """Frames a maneuver covers, from the target on."""
+    maneuver_bin: int = 1
+    """Frames each step of a prototype averages."""
+    direct: int = 0
+    """Frames of the direct chunk, the user's design of 10-08 (0: none): the
+    raw keys of every frame from the target on (:data:`DIRECT_PARTS`: each
+    button held and the left stick's bins, with a plain loss a frame against
+    the labels; the camera's motion, graded by where the camera is along the
+    chunk), the ``direct`` outputs (:func:`~agentzero.policy.chunks.direct_loss`)
+    and nothing else: no hazards, no head for the next frame apart; live,
+    frame 0 is decoded as a frame policy's action, the camera by the gyro
+    alone."""
+    banded: bool = False
+    """Attention over the last ``context`` frames only, however long the
+    window: training's windows longer than the context give every position
+    counted a whole context, as live play's kept keys and values do."""
+    totals: str = ""
+    """A running totals policy (with ``direct``; :mod:`agentzero.policy.totals`):
+    its chunk graded by each key's running totals with this time weighting
+    (``forward``, ``both`` or ``early``), its outputs :data:`TOTAL_PARTS`;
+    "": graded frame by frame (:data:`DIRECT_PARTS`)."""
+    weapon_input: bool = False
+    """The weapon class in hand read beside each token (an embedding of the
+    input ``weapon``, :data:`WEAPON_CLASSES` and unknown, that starts at
+    zero), so that a policy can learn each weapon's way."""
+    window: bool = False
+    """A window policy, the user's scheme of 10-08 (with ``direct``): one
+    prediction a window of ``context`` frames, from its newest position
+    after attention over the whole window both ways (all of it is past),
+    of the ``direct`` frames right after it (``lead`` 1); live, the newest
+    ``context`` frames are read again at every step
+    (:class:`EventStream` keeps them, not keys and values)."""
+    plans: int = 0
+    """A running totals policy's ways ahead (with ``totals``; 0: none, the
+    stick's and the camera's paths regressed): ``plans`` candidate plans of
+    the chunk, each a left stick vector and a camera motion a frame
+    (:data:`PLAN_PARTS`, from fixed anchors, :attr:`plan_anchors`), and a
+    score each (the ``plans`` and ``scores`` outputs). Graded by the plan
+    nearest the player's paths alone (winner takes all) and the scores by
+    which plan that is, so that where the policy cannot tell left from
+    right it keeps both ways rather than their mean, which costs as much as
+    either wrong guess and shrinks the stick and the turn; the per-frame
+    outputs are then :data:`PLAN_TOTAL_PARTS`, the buttons and whether the
+    stick is pushed (its own calibrated chance, which live play draws)."""
+    weapon_head: bool = False
+    """The weapon class in hand read from each frame's features (a small
+    head, :meth:`EventPolicy.weapon_logits`, trained against the class the
+    wave's banner shows) and its distribution added to the tokens, in place
+    of a class given (``weapon_input``): live it needs none given."""
+    pixels: str = ""
+    """A pixel policy (ev12, :mod:`agentzero.policy.pixels`; with ``window``):
+    its frames read by an image encoder of its own (``frame_encoder``, a
+    trunk of :data:`~agentzero.policy.pixels.TRUNKS`) trained end to end,
+    a position a frame every ``pixel_every`` of the 30 a second, ``context``
+    positions a window (80: 8 s), the newest the window's last frame; "":
+    the frozen IDM's tokens and the state encoder's features."""
+    pixel_every: int = 3
+    """A pixel policy's frames: one every this many of the 30 a second."""
+    pixel_size: tuple = (360, 640)
+    """The height and width a pixel policy reads its frames at."""
+    imagenet: bool = False
+    """A pixel policy's trunk built as ImageNet's (batch norms whose
+    statistics stay as they are) and started from its weights when made
+    for training; False: group norms, from nothing."""
+    idm_input: bool = False
+    """A pixel policy: beside each position's own token, the IDM's tokens of
+    the ``pixel_every`` frames up to it (their motion, which one frame cannot
+    show), through a linear map that starts at zero (``idm_proj``); False:
+    the frames alone, and no IDM kept."""
+    pixel_frames: int = 1
+    """A pixel policy's frames a position into its encoder's first
+    convolution (ev13: 3, the frame and its two differences at 30 a second,
+    :class:`~agentzero.policy.pixels.FrameEncoder`)."""
+    pixel_reader: int = 0
+    """A pixel policy's newest-frame tokens (ev13: 32): learned queries over
+    the cells of a window's newest frame
+    (:class:`~agentzero.policy.pixels.CellReader`), which join the window at
+    its newest position; 0: none."""
+    pixel_position: bool = False
+    """A learned 2D position embedding on the pixel encoder's cells (ev13)."""
+    pixel_motion_scale: float = 1.0
+    """The factor on the frame differences into a pixel encoder's first
+    convolution (``pixel_frames`` above 1): their weights start at zero and
+    move about a learning rate a step under Adam, so a larger factor lets
+    the motion channels open sooner (ev13's epoch 1 left them at 5% of the
+    frame's scale)."""
+    prefix: int = 0
+    """Frames of the chunk's start a window may be given as done (ev13: 8;
+    training-time real-time chunking, Black, Ren, Equi and Levine 2025):
+    one token at the newest position from those frames' keys
+    (:func:`prefix_features`, zero past the delay) and an embedding of how
+    many (``delay``, 0 to ``prefix``); trained on the player's own keys of
+    each window's first ``delay`` frames with the loss on the frames after
+    them; live, the committed plan's frames that run before the new one
+    takes over; 0: none."""
+    motion_head: bool = False
+    """A pixel policy's motion head (ev13 from 10-12, an auxiliary loss):
+    each position's token read for the keys its frames show, the camera's
+    turn and the left stick's vector of the frames :data:`MOTION_LAGS`
+    before its newest (:data:`MOTION_PARTS`; no buttons, which a policy
+    would learn to copy), trained beside the totals so that the encoder's
+    tokens carry the motion its stem sees; the policy's outputs do not read
+    it."""
+
+
+AHEAD_PARTS = (
+    ("hazards", (len(HAZARDS),)),
+    ("direction", (PUSH_CLASSES,)),
+    ("buttons", (len(BUTTON_NAMES),)),
+    ("turn", (len(TURN_NAMES), TURN_BINS)),
+)
+"""The logits of each later frame of the per-frame chunk (``EventConfig.ahead``),
+in order: what play decodes a frame from (the hazards and direction for ZR
+and the movement, the other buttons, the camera turn it sends as gyro;
+``turn`` only with turn heads)."""
+
+
+def ahead_width(turn: bool = True) -> int:
+    """Logits a later frame of the per-frame chunk holds."""
+    return sum(
+        math.prod(shape) for name, shape in AHEAD_PARTS if turn or name != "turn"
+    )
+
+
+def split_ahead(logits: torch.Tensor, turn: bool = True) -> dict[str, torch.Tensor]:
+    """``[..., ahead - 1, ahead_width]`` logits -> each part's, ``hazards``
+    ``[..., ahead - 1, 4]``, ``direction``, ``buttons`` and ``turn``
+    ``[..., ahead - 1, 2, TURN_BINS]`` (:data:`AHEAD_PARTS`)."""
+    out, first = {}, 0
+    for name, shape in AHEAD_PARTS:
+        if name == "turn" and not turn:
+            continue
+        size = math.prod(shape)
+        out[name] = logits[..., first : first + size].unflatten(-1, shape)
+        first += size
+    return out
+
+
+DIRECT_PARTS = (
+    ("buttons", (len(BUTTON_NAMES),)),
+    ("sticks", (2, STICK_BINS)),
+    ("camera", (len(TURN_NAMES),)),
+)
+"""The outputs of each frame of the direct chunk (``EventConfig.direct``), in
+order: each button's logit, the left stick's axes' bins (lx, ly; no right
+stick: live it rests and the gyro alone turns the camera) and the camera's
+motion in the frame (x, y, pixels at 640 x 360: the IDM's turn), whose sum
+over the chunk is where the camera is."""
+
+
+TOTAL_PARTS = (
+    ("buttons", (len(BUTTON_NAMES),)),
+    ("stick", (2,)),
+    ("camera", (len(TURN_NAMES),)),
+)
+"""The outputs of each frame of a running totals policy's chunk
+(``EventConfig.totals``, :mod:`agentzero.policy.totals`): each button's
+logit, the left stick's vector (its offset from rest over the range) and the
+camera's motion (pixels a frame)."""
+
+
+PLAN_TOTAL_PARTS = (
+    ("buttons", (len(BUTTON_NAMES),)),
+    ("pushed", (1,)),
+)
+"""The outputs of each frame of a running totals policy with plans
+(``EventConfig.plans``): each button's logit and the logit of the left
+stick being pushed (from :data:`MOVE_FROM`); the stick's vector and the
+camera's motion are the plans'."""
+
+PLAN_PARTS = (
+    ("stick", (2,)),
+    ("camera", (len(TURN_NAMES),)),
+)
+"""Each frame of a plan (``EventConfig.plans``): the left stick's vector
+(its offset from rest over the range) and the camera's motion (pixels)."""
+
+PLAN_WIDTH = 4
+"""Outputs a frame of a plan holds (:data:`PLAN_PARTS`)."""
+
+PREFIX_CAMERA = 10.0
+"""Pixels a frame of camera motion that a prefix's feature counts as 1."""
+
+
+def prefix_features(
+    held: torch.Tensor, stick: torch.Tensor, camera: torch.Tensor
+) -> torch.Tensor:
+    """float ``[..., frames, 12]``: the keys of a chunk's first frames as a
+    prefix reads them (``EventConfig.prefix``): the running totals'
+    buttons held (``held`` ``[..., frames, 8]``, 0 or 1, in the order of
+    :data:`~agentzero.policy.totals.TOTAL_BUTTONS`), the left stick's vector
+    (``stick`` ``[..., frames, 2]``, from rest over the range) and the
+    camera's motion (``camera`` ``[..., frames, 2]``, pixels a frame, over
+    :data:`PREFIX_CAMERA`; not finite: 0)."""
+    camera = torch.where(torch.isfinite(camera), camera, 0.0) / PREFIX_CAMERA
+    return torch.cat([held.float(), stick.float(), camera.float()], -1)
+
+
+def prefix_input(features: torch.Tensor, delay: torch.Tensor) -> torch.Tensor:
+    """``features`` ``[N, frames, 12]`` with each row's frames from its
+    ``delay`` (long ``[N]``) on zeroed: what the prefix token reads."""
+    frames = torch.arange(features.shape[1], device=features.device)
+    return features * (frames < delay[:, None]).to(features.dtype)[..., None]
+
+
+PREFIX_WIDTH = 12
+"""Numbers a frame of a prefix holds (:func:`prefix_features`)."""
+
+
+def parts_of(totals: bool = False, plans: bool = False) -> tuple:
+    """The parts of a frame of the direct chunk (:data:`DIRECT_PARTS`,
+    :data:`TOTAL_PARTS` or :data:`PLAN_TOTAL_PARTS`)."""
+    if plans:
+        return PLAN_TOTAL_PARTS
+    return TOTAL_PARTS if totals else DIRECT_PARTS
+
+
+def direct_width(turn: bool = True, totals: bool = False, plans: bool = False) -> int:
+    """Outputs a frame of the direct chunk holds."""
+    return sum(math.prod(shape) for _, shape in parts_of(totals, plans))
+
+
+def split_direct(
+    logits: torch.Tensor, turn: bool = True, totals: bool = False, plans: bool = False
+) -> dict[str, torch.Tensor]:
+    """``[..., direct, direct_width]`` outputs -> each part's: ``buttons``
+    ``[..., direct, 22]`` and ``sticks`` ``[..., direct, 2, STICK_BINS]``
+    (logits), ``camera`` ``[..., direct, 2]`` (pixels a frame)
+    (:data:`DIRECT_PARTS`); a running totals policy's (``totals``):
+    ``buttons``, ``stick`` ``[..., direct, 2]`` and ``camera``
+    (:data:`TOTAL_PARTS`); with plans (``plans``), ``buttons`` and
+    ``pushed`` ``[..., direct, 1]`` (:data:`PLAN_TOTAL_PARTS`)."""
+    out, first = {}, 0
+    for name, shape in parts_of(totals, plans):
+        size = math.prod(shape)
+        out[name] = logits[..., first : first + size].unflatten(-1, shape)
+        first += size
+    return out
 
 
 def zero_linear(inputs: int, outputs: int) -> nn.Linear:
@@ -481,15 +833,46 @@ class EventPolicy(Policy):
             self.share_proj = zero_linear(c.groups, d)
         self.action_proj = zero_linear(len(ACTION_FEATURES), d) if c.actions else None
         self.signal_proj = zero_linear(c.signals, d) if c.signals else None
+        self.goal_proj = zero_linear(c.goal, d) if c.goal else None
+        if c.goal:  # the goal live play and the scorings ask for (unknown: none)
+            self.register_buffer("goal_default", torch.zeros(c.goal))
         self.spatial_net = (
-            SpatialNet(c.spatial, tuple(c.spatial_grid), d) if c.spatial else None
+            SpatialNet(
+                c.spatial, tuple(c.spatial_grid), d, pool=tuple(c.spatial_pool) or None
+            )
+            if c.spatial
+            else None
         )
+        self.aim_head = None
+        if c.aim:
+            if not c.spatial or not c.turn:
+                raise ValueError("the aim head reads the grid and feeds the turn")
+            self.aim_head = AimHead(
+                c.spatial,
+                tuple(c.spatial_grid),
+                width,
+                TURN_BINS,
+                pool=tuple(c.aim_pool) or None,
+            )
+        self.experts = None
+        if c.experts:
+            self.experts = nn.ModuleList(
+                nn.Sequential(
+                    nn.LayerNorm(width),
+                    nn.Linear(width, 2 * width),
+                    nn.GELU(),
+                    zero_linear(2 * width, width),
+                )
+                for _ in c.experts
+            )
         self.state_adversary_head = (
             nn.Linear(width, len(ADVERSARY_TARGETS)) if c.state_adversary else None
         )
-        self.hazard_head = nn.Linear(width, len(HAZARDS))
-        self.direction_head = nn.Linear(width, PUSH_CLASSES)
-        self.joint_head = nn.Linear(width, 2 ** len(c.joint)) if c.joint else None
+        self.hazard_head = self.direction_head = self.joint_head = None
+        if not c.direct:  # a direct policy has none of the events' heads
+            self.hazard_head = nn.Linear(width, len(HAZARDS))
+            self.direction_head = nn.Linear(width, PUSH_CLASSES)
+            self.joint_head = nn.Linear(width, 2 ** len(c.joint)) if c.joint else None
         self.hazard_scales: dict[str, float] | None = None
         """Each hazard's odds multiplier in the draws (None:
         :data:`HAZARD_SCALES`), a checkpoint's own when fitted."""
@@ -498,6 +881,107 @@ class EventPolicy(Policy):
         frame policies' own, :data:`~agentzero.policy.actions.SAMPLE_ODDS`)."""
         self.joint_hold: float | None = None
         """The joint head's :class:`ComboSampler` hold when fitted."""
+        # The chunk's heads come last: the parts before start as a policy's
+        # without them (the same draws of the initialisation)
+        self.ahead_head = None
+        if c.ahead > 1:
+            self.ahead_head = nn.Linear(width, (c.ahead - 1) * ahead_width(c.turn))
+        self.maneuver_head = None
+        if c.maneuvers:
+            from agentzero.policy.chunks import MANEUVER_FEATURES
+
+            self.maneuver_head = nn.Linear(width, c.maneuvers)
+            steps = c.maneuver_frames // c.maneuver_bin
+            self.register_buffer(
+                "maneuver_prototypes",
+                torch.zeros(c.maneuvers, steps, len(MANEUVER_FEATURES)),
+            )
+        self.direct_head = None
+        if c.direct:
+            self.direct_head = nn.Linear(
+                width, c.direct * direct_width(c.turn, bool(c.totals), bool(c.plans))
+            )
+        self.plan_head = None
+        if c.plans:  # residuals from the anchors, and the scores: all 0 at first
+            self.plan_head = zero_linear(width, c.plans * (c.direct * PLAN_WIDTH + 1))
+            self.register_buffer(
+                "plan_anchors", torch.zeros(c.plans, c.direct, PLAN_WIDTH)
+            )
+        self.weapon_head = None
+        if c.weapon_head:  # the frame's features -> the weapon class in hand
+            self.weapon_head = nn.Sequential(
+                nn.LayerNorm(d),
+                nn.Linear(d, WEAPON_HIDDEN),
+                nn.GELU(),
+                nn.Linear(WEAPON_HIDDEN, len(WEAPON_CLASSES)),
+            )
+            self.weapon_belief = zero_linear(len(WEAPON_CLASSES), d)
+        self.frame_encoder = self.idm_proj = None
+        if c.pixels:  # its own image encoder, trained end to end
+            from agentzero.policy.pixels import FrameEncoder
+
+            if not c.window:
+                raise ValueError("a pixel policy is a window policy")
+            self.frame_encoder = FrameEncoder(
+                c.d_model,
+                tuple(c.pixel_size),
+                c.pixels,
+                c.imagenet,
+                pretrained,
+                frames=c.pixel_frames,
+                reader=c.pixel_reader,
+                position=c.pixel_position,
+                motion_scale=c.pixel_motion_scale,
+            )
+            if c.idm_input:  # the IDM's tokens of the frames each position stands for
+                width = c.pixel_every * c.d_model
+                self.idm_proj = nn.Sequential(
+                    nn.LayerNorm(width), zero_linear(width, c.d_model)
+                )
+            else:  # no IDM read: its frame encoder and cell motion are not kept
+                self.encoder = self.flow = None
+        self.weapon_embed = None
+        if c.weapon_input:  # starts at zero: a policy as without it
+            self.weapon_embed = nn.Embedding(len(WEAPON_CLASSES) + 1, c.d_model)
+            nn.init.zeros_(self.weapon_embed.weight)
+        self.prefix_mlp = self.prefix_embed = None
+        if c.prefix:  # the chunk's frames given as done (ev13)
+            if not c.window:
+                raise ValueError("a prefix is a window policy's")
+            self.prefix_mlp = nn.Sequential(
+                nn.Linear(c.prefix * PREFIX_WIDTH, c.d_model),
+                nn.GELU(),
+                nn.Linear(c.d_model, c.d_model),
+            )
+            self.prefix_embed = nn.Embedding(c.prefix + 1, c.d_model)
+        self.extra_gates = None
+        if c.pixel_reader or c.prefix:  # their attention gated, from zero
+            self.extra_gates = nn.Parameter(torch.zeros(c.layers, c.heads))
+            """Each layer's and head's gate on the window's attention to its
+            extra tokens (the newest frame's reader tokens and the prefix
+            token): zero at first, so that a window reads as without them
+            (a warm start from ev12's reads as ev12), then learnt."""
+        if c.banded:  # each frame reads the last context frames, as live
+            self.transformer.span = c.context
+        if c.window:  # the window read at once, both ways
+            self.transformer.causal = False
+        self.motion_head = None
+        if c.motion_head:  # the keys a position's frames show (last: the same draws)
+            if not c.pixels:
+                raise ValueError("a motion head reads a pixel policy's tokens")
+            self.motion_head = nn.Sequential(
+                nn.LayerNorm(c.d_model),
+                nn.Linear(c.d_model, MOTION_HIDDEN),
+                nn.GELU(),
+                nn.Linear(MOTION_HIDDEN, len(MOTION_LAGS) * len(MOTION_PARTS)),
+            )
+
+    def motion_outputs(self, tokens: torch.Tensor) -> torch.Tensor:
+        """float ``[..., len(MOTION_LAGS), len(MOTION_PARTS)]``: the motion
+        head's reading of a pixel policy's tokens ``[..., d_model]``
+        (:meth:`pixel_parts`', before :meth:`fuse`)."""
+        out = self.motion_head(tokens.float()).float()
+        return out.unflatten(-1, (len(MOTION_LAGS), len(MOTION_PARTS)))
 
     def objects(self, slot_group: torch.Tensor, slot_box: torch.Tensor) -> torch.Tensor:
         """``[..., d_model]`` from the slots (``slot_group`` long ``[...,
@@ -513,13 +997,125 @@ class EventPolicy(Policy):
 
     def fuse(self, tokens: torch.Tensor, inputs: dict) -> torch.Tensor:
         """``[B, T, d_model]`` tokens with the inputs added (``state``,
-        ``signals``, ``slot_group``, ``slot_box``, ``shares``, ``spatial``
-        and ``actions``, each ``[B, T, ...]``, as the config reads them)."""
+        ``signals``, ``slot_group``, ``slot_box``, ``shares``, ``spatial``,
+        ``actions`` and ``goal``, each ``[B, T, ...]``, as the config reads
+        them; without a ``goal``, the checkpoint's ``goal_default``), and the
+        weapon in hand: the class given (``weapon_input``) or the
+        distribution the weapon head reads off the rest (``weapon_head``, not
+        trained through it: a belief of the weapon, not another channel)."""
+        x = self.frame_features(tokens, inputs)
+        if self.weapon_head is not None:
+            belief = torch.softmax(self.weapon_head(x).float(), -1).detach()
+            x = x + self.weapon_belief(belief)
+        if self.weapon_embed is not None:  # the class in hand, unknown at 0
+            weapon = inputs.get("weapon")
+            if weapon is None:
+                weapon = torch.full(x.shape[:-1], -1, device=x.device)
+            x = x + self.weapon_embed((weapon.long() + 1).clamp(min=0))
+        return x
+
+    def pixel_tokens(
+        self,
+        frames: torch.Tensor,
+        idm: torch.Tensor | None = None,
+        grad: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """A pixel policy's tokens ``[..., d_model]`` of its frames
+        (:meth:`pixel_parts`' first part)."""
+        return self.pixel_parts(frames, idm, grad)[0]
+
+    def pixel_parts(
+        self,
+        frames: torch.Tensor,
+        idm: torch.Tensor | None = None,
+        grad: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """A pixel policy's tokens ``[..., d_model]`` of its positions'
+        frames (uint8 RGB ``[..., 3, H, W]``, or ``[..., pixel_frames, 3, H,
+        W]`` oldest first) from its own encoder (``grad``: the positions
+        whose encodings take gradients, :class:`~agentzero.policy.pixels.FrameEncoder`),
+        with ``idm_input`` the IDM's tokens of the frames each stands for
+        (``idm`` ``[..., pixel_every * d_model]``, oldest first) through
+        ``idm_proj``; and with a reader (``pixel_reader``) each position's
+        newest-frame tokens ``[..., pixel_reader, d_model]`` (else None)."""
+        x = self.frame_encoder(frames, grad)
+        newest = None
+        if self.frame_encoder.reader is not None:
+            x = x.unflatten(-1, (-1, self.config.d_model))
+            x, newest = x[..., 0, :], x[..., 1:, :]
+        if self.idm_proj is not None:
+            if idm is None:
+                raise ValueError("this pixel policy reads the IDM's tokens")
+            x = x + self.idm_proj(idm.float()).to(x.dtype)
+        return x, newest
+
+    def prefix_token(self, prefix: torch.Tensor, delay: torch.Tensor) -> torch.Tensor:
+        """``[N, d_model]``: the prefix token of ``prefix`` ``[N, prefix,
+        PREFIX_WIDTH]`` (:func:`prefix_input`, zero past each row's delay)
+        and ``delay`` (long ``[N]``, 0 to ``prefix``)."""
+        x = self.prefix_mlp(prefix.flatten(1).to(self.prefix_mlp[0].weight.dtype))
+        return x + self.prefix_embed(delay.long())
+
+    def window_read(
+        self,
+        windows: torch.Tensor,
+        newest: torch.Tensor | None = None,
+        prefix: torch.Tensor | None = None,
+        delay: torch.Tensor | None = None,
+        weapon: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """A window policy's state of each window of fused tokens ``[N,
+        context, d_model]`` (:meth:`fuse`): the transformer over the whole
+        window both ways, its newest position's, ``[N, hidden]``. ev13's
+        parts join the window at its newest position: ``newest`` (``[N,
+        pixel_reader, d_model]``, the newest frame's reader tokens) and the
+        prefix token (``prefix`` and ``delay``, :meth:`prefix_token`; none
+        given: no frame done, ``delay`` 0); with experts, each window's
+        expert by ``weapon`` (long ``[N]``, the index into ``experts``, -1
+        none: the shared trunk alone; :meth:`route`) added to its state.
+        The window's attention to the reader and prefix tokens goes through
+        :attr:`extra_gates`."""
+        context = windows.shape[1]
+        parts = [windows]
+        if newest is not None:
+            parts.append(newest.to(windows.dtype))
+        if self.prefix_mlp is not None:
+            n = len(windows)
+            if prefix is None:
+                prefix = windows.new_zeros(n, self.config.prefix, PREFIX_WIDTH)
+                delay = torch.zeros(n, dtype=torch.long, device=windows.device)
+            token = self.prefix_token(prefix, delay)
+            parts.append(token[:, None].to(windows.dtype))
+        x = self.token_dropout(torch.cat(parts, 1) if len(parts) > 1 else windows)
+        if self.in_proj is not None:
+            x = self.in_proj(x)
+        positions = torch.arange(x.shape[1], device=x.device).clamp(max=context - 1)
+        extra = x.shape[1] - context
+        states = self.transformer(x, positions, None, extra, self.extra_gates)
+        states = states[:, context - 1]
+        if self.experts is not None and weapon is not None:
+            states = self.route(states, weapon.long())
+        return states
+
+    def weapon_logits(self, tokens: torch.Tensor, inputs: dict) -> torch.Tensor:
+        """``[B, T, len(WEAPON_CLASSES)]``: the weapon head's logits of each
+        frame (``weapon_head``), from its features as :meth:`fuse` reads
+        them."""
+        return self.weapon_head(self.frame_features(tokens, inputs))
+
+    def frame_features(self, tokens: torch.Tensor, inputs: dict) -> torch.Tensor:
+        """``[B, T, d_model]``: :meth:`fuse`'s tokens and inputs but the
+        weapon."""
         x = tokens.float()
         if self.state_proj is not None:
             x = x + self.state_proj(inputs["state"].float())
         if self.signal_proj is not None:
             x = x + self.signal_proj(inputs["signals"].float())
+        if self.goal_proj is not None:
+            goal = inputs.get("goal")
+            if goal is None:
+                goal = self.goal_default.expand(*x.shape[:-1], -1)
+            x = x + self.goal_proj(goal.float())
         if self.spatial_net is not None:
             x = x + self.spatial_net(inputs["spatial"])
         if self.slot_out is not None:
@@ -533,31 +1129,110 @@ class EventPolicy(Policy):
 
     def event_states(self, tokens: torch.Tensor, inputs: dict) -> torch.Tensor:
         """The causal transformer over a window's fused tokens: ``[B, T,
-        hidden]``."""
+        hidden]``, with the experts' parts (the input ``weapon``,
+        :meth:`route`) when it has them (none without a ``weapon``: the
+        shared trunk alone, as for a weapon unknown)."""
         x = self.token_dropout(self.fuse(tokens, inputs))
         if self.in_proj is not None:
             x = self.in_proj(x)
-        return self.transformer(x)
+        x = self.transformer(x)
+        if self.experts is not None and "weapon" in inputs:
+            x = self.route(x, inputs["weapon"])
+        return x
 
-    def read(self, x: torch.Tensor, heads: nn.ModuleDict | None = None) -> dict:
+    def route(self, x: torch.Tensor, weapon: torch.Tensor) -> torch.Tensor:
+        """The transformer's states ``x`` ``[..., hidden]`` with each frame's
+        expert added, by its weapon class (``weapon`` long ``[...]``, the
+        index into ``experts``; -1, or any other, none)."""
+        delta = torch.zeros_like(x)
+        for k, expert in enumerate(self.experts):
+            where = weapon == k
+            if where.any():
+                delta = delta.index_put((where,), expert(x[where]).to(x.dtype))
+        return x + delta
+
+    def read(
+        self,
+        x: torch.Tensor,
+        heads: nn.ModuleDict | None = None,
+        grid: torch.Tensor | None = None,
+    ) -> dict:
+        """The heads' logits from the transformer's states ``x``; with the
+        aim head, ``grid`` (the inputs' ``spatial``) gives ``aim`` and
+        ``aim_offset`` and adds the aim's part to ``turn``."""
+        if self.direct_head is not None and heads is None:  # the raw keys alone
+            return self.direct_outputs(x)
         outputs = super().read(x, heads)
         if heads is None:
             outputs["hazards"] = self.hazard_head(x)
             outputs["direction"] = self.direction_head(x)
             if self.joint_head is not None:
                 outputs["joint"] = self.joint_head(x)
+            if self.ahead_head is not None:
+                outputs["ahead"] = self.ahead_head(x).unflatten(
+                    -1, (self.config.ahead - 1, -1)
+                )
+            if self.maneuver_head is not None:
+                outputs["maneuver"] = self.maneuver_head(x)
+            if self.aim_head is not None and grid is not None:
+                aim = self.aim_head(grid, x)
+                outputs["aim"] = aim["aim"]
+                outputs["aim_offset"] = aim["offset"]
+                outputs["turn"] = outputs["turn"] + aim["turn"].to(
+                    outputs["turn"].dtype
+                )
         return outputs
+
+    def direct(self, x: torch.Tensor) -> torch.Tensor:
+        """The direct chunk's logits ``[..., direct, direct_width]`` from the
+        transformer's states ``x`` ``[..., hidden]``."""
+        return self.direct_head(x).unflatten(-1, (self.config.direct, -1))
+
+    def direct_outputs(self, x: torch.Tensor) -> dict[str, torch.Tensor]:
+        """A direct policy's outputs from the transformer's states ``x``
+        ``[..., hidden]``: ``direct`` (:meth:`direct`) and with plans
+        (``EventConfig.plans``) ``plans`` ``[..., plans, direct, 4]``
+        (:data:`PLAN_PARTS`, the anchors plus the head's residuals) and
+        ``scores`` ``[..., plans]`` (logits)."""
+        out = {"direct": self.direct(x)}
+        if self.plan_head is not None:
+            c = self.config
+            h = self.plan_head(x)
+            size = c.plans * c.direct * PLAN_WIDTH
+            plans = h[..., :size].unflatten(-1, (c.plans, c.direct, PLAN_WIDTH))
+            out["plans"] = plans.float() + self.plan_anchors
+            out["scores"] = h[..., size:]
+        return out
+
+    def input_tokens(
+        self, tokens: torch.Tensor, motion: torch.Tensor | None
+    ) -> torch.Tensor:
+        """The token cache's tokens as this policy reads them: as they are,
+        or with ``noflow`` their flow part (``flow.mlp(motion / 5)``, the
+        cell ``motion`` ``[..., 32]`` the cache keeps beside them) swapped
+        for the flow part of no motion, as live play makes them."""
+        if not self.config.noflow:
+            return tokens
+        if motion is None:
+            raise ValueError("a noflow policy needs the tokens' cell motion")
+        mlp = self.flow.mlp
+        fix = mlp(motion.float() / 5) - mlp(motion.new_zeros(motion.shape[-1]).float())
+        return (tokens.float() - fix).to(tokens.dtype)
 
     def forward_events(self, tokens: torch.Tensor, inputs: dict) -> dict:
         """The heads' logits for a window (see :meth:`event_states`)."""
-        return self.read(self.event_states(tokens, inputs))
+        states = self.event_states(tokens, inputs)
+        return self.read(states, grid=inputs.get("spatial"))
 
 
-def build_event_policy(config: EventConfig, idm: dict | None = None) -> EventPolicy:
+def build_event_policy(
+    config: EventConfig, idm: dict | None = None, pretrained: bool = False
+) -> EventPolicy:
     """A new event policy; with an IDM checkpoint, its frame encoder and
-    cell motion (the parts that make the tokens, frozen) copied in."""
-    model = EventPolicy(config)
-    if idm is not None:
+    cell motion (the parts that make the tokens, frozen) copied in;
+    ``pretrained``: a pixel policy's ImageNet trunk from its weights."""
+    model = EventPolicy(config, pretrained)
+    if idm is not None and model.encoder is not None:
         parts = ("encoder.", "flow.")
         state = {k: v for k, v in idm["model"].items() if k.startswith(parts)}
         model.load_state_dict(state, strict=False)
@@ -567,16 +1242,39 @@ def build_event_policy(config: EventConfig, idm: dict | None = None) -> EventPol
     return model
 
 
+class _CheckpointUnpickler(pickle.Unpickler):
+    """Reads checkpoints saved on the win11 runner on any system: their
+    arguments hold ``WindowsPath`` objects, which pathlib refuses to build
+    off Windows, so they come back as ``PureWindowsPath``"""
+
+    def find_class(self, module, name):
+        if name == "WindowsPath" and module.startswith("pathlib") and os.name != "nt":
+            return pathlib.PureWindowsPath
+        return super().find_class(module, name)
+
+
+#: ``torch.load``'s pickle module for checkpoints: :class:`_CheckpointUnpickler`
+CHECKPOINT_PICKLE = types.SimpleNamespace(
+    __name__="pickle", Unpickler=_CheckpointUnpickler, load=pickle.load
+)
+
+
 def load_event_policy(path, device: str | torch.device = "cpu") -> EventPolicy:
     """An event policy from its checkpoint, in eval mode, with its fitted
     draws (:func:`save_calibration`) when it has them: ``hazard_scales``
     (else :data:`HAZARD_SCALES`) and ``button_odds``, the other buttons'
     press and release odds (else None: the frame policies' own)."""
-    saved = torch.load(path, map_location="cpu", weights_only=False)
+    saved = torch.load(
+        path, map_location="cpu", weights_only=False, pickle_module=CHECKPOINT_PICKLE
+    )
     config = dict(saved["config"])
     config["horizons"] = tuple(config.get("horizons", ()))
     config["spatial_grid"] = tuple(config.get("spatial_grid", GRID))
     config["joint"] = tuple(config.get("joint", ()))
+    config["spatial_pool"] = tuple(config.get("spatial_pool", ()))
+    config["aim_pool"] = tuple(config.get("aim_pool", ()))
+    config["experts"] = tuple(config.get("experts", ()))
+    config["pixel_size"] = tuple(config.get("pixel_size", (360, 640)))
     model = EventPolicy(EventConfig(**config))
     model.load_state_dict(saved["model"])
     model.hazard_scales = saved.get("hazard_scales", dict(HAZARD_SCALES))
@@ -605,7 +1303,9 @@ def save_calibration(
     ``calibration`` (the set they were fitted on). Written to a new file
     first, then moved over the old one."""
     path = Path(path)
-    saved = torch.load(path, map_location="cpu", weights_only=False)
+    saved = torch.load(
+        path, map_location="cpu", weights_only=False, pickle_module=CHECKPOINT_PICKLE
+    )
     press, release = button_odds
     saved["hazard_scales"] = {k: float(v) for k, v in hazard_scales.items()}
     saved["button_odds"] = {
@@ -658,6 +1358,7 @@ def event_loss(
     pos_weight: torch.Tensor | None,
     hazard_entropy: torch.Tensor,
     component_weight: float = COMPONENT_WEIGHT,
+    aim_head: AimHead | None = None,
 ) -> dict[str, torch.Tensor]:
     """The event policy's loss (see the module docs).
 
@@ -671,7 +1372,9 @@ def event_loss(
             ``weight`` ``[B, T]``, each target's weight in every part (the
             null-action filter's, ``event_train --null-filter``), and
             ``combo`` long ``[B, T]``, the joint buttons' combination (the
-            ``joint`` head's target).
+            ``joint`` head's target), and ``aim`` ``[B, T, 2]``, where the
+            crosshair will be (pixels; the ``aim`` head's target, made by
+            ``aim_head``).
         pos_weight: the buttons' pressed frames' weights.
         hazard_entropy: float ``[4]``, each hazard's cross-entropy at its
             training rate.
@@ -744,6 +1447,12 @@ def event_loss(
         + HAZARD_WEIGHT * losses["hazards"]
         + DIRECTION_WEIGHT * losses["direction"]
     )
+    if "aim" in outputs and "aim" in batch and aim_head is not None:
+        target = aim_head.target(batch["aim"].float())
+        known = mask * torch.isfinite(batch["aim"].float()).all(-1).float()
+        ce = -(target * F.log_softmax(outputs["aim"].float(), -1)).sum(-1)
+        losses["aim"] = (ce * known).sum() / known.sum().clamp(min=1.0)
+        losses["total"] = losses["total"] + AIM_WEIGHT * losses["aim"]
     if "joint" in outputs and "combo" in batch:
         ce = F.cross_entropy(
             outputs["joint"].float().flatten(0, -2),
@@ -946,6 +1655,11 @@ class EventStream:
         self.caches = [KeyValues(c.context) for _ in range(c.layers)]
         self.position = 0
         self.batch = batch
+        self.window: dict[str, torch.Tensor] | None = None
+        """A window policy's newest ``context`` frames (``tokens`` and each
+        input, ``[B, context, ...]``, the newest last), read again at every
+        step."""
+        self.seen = 0
 
     @torch.no_grad()
     def step(
@@ -954,18 +1668,40 @@ class EventStream:
         """``token`` ``[B, d_model]`` and each input ``[B, ...]`` -> the
         heads' logits ``[B, ...]`` for the target ``lead`` frames later
         (``every_head`` False: the hazards and the direction alone)."""
+        if self.model.config.window:  # the whole newest window, both ways
+            newest = {"tokens": token} | inputs
+            size = self.model.config.context
+            if self.window is None:
+                self.window = {
+                    k: v.new_zeros(v.shape[0], size, *v.shape[1:])
+                    for k, v in newest.items()
+                }
+            for k, v in newest.items():  # one frame along, the newest last
+                kept = self.window[k]
+                kept[:, :-1] = kept[:, 1:].clone()
+                kept[:, -1] = v
+            self.seen = min(self.seen + 1, size)
+            part = {k: v[:, -self.seen :] for k, v in self.window.items()}
+            states = self.model.event_states(part.pop("tokens"), part)[:, -1]
+            return self.model.direct_outputs(states)
         x = self.model.fuse(token[:, None], {k: v[:, None] for k, v in inputs.items()})
         if self.model.in_proj is not None:
             x = self.model.in_proj(x)
         position = torch.tensor([self.position], device=x.device)
         self.position += 1
         states = self.model.transformer(x, position, self.caches)[:, 0]
-        if not every_head:
+        if self.model.experts is not None and "weapon" in inputs:
+            states = self.model.route(states, inputs["weapon"])
+        if not every_head and self.model.hazard_head is not None:
             return {
                 "hazards": self.model.hazard_head(states),
                 "direction": self.model.direction_head(states),
             }
-        return {k: v[:, 0] for k, v in self.model.read(states[:, None]).items()}
+        grid = inputs.get("spatial")
+        outputs = self.model.read(
+            states[:, None], grid=None if grid is None else grid[:, None]
+        )
+        return {k: v[:, 0] for k, v in outputs.items()}
 
 
 class EventLive:
@@ -977,9 +1713,15 @@ class EventLive:
     next, as training read the store's frames), and the own actions the
     decoder gives (:meth:`EventDecoder.features`)."""
 
+    indexed = True
+    """:meth:`step` takes each frame's number in its source (``index``)."""
+
     def __init__(self, model: EventPolicy):
+        from agentzero.policy.commit import Committer
         from agentzero.policy.objects import EVERY, Encoder, GroupTable
 
+        self.committer = Committer()
+        """A window policy's committed plans (:mod:`agentzero.policy.commit`)."""
         self.model = model
         self.device = next(model.parameters()).device
         self.frames: deque[torch.Tensor] = deque(maxlen=HISTORY)
@@ -987,6 +1729,9 @@ class EventLive:
         self.every = EVERY
         self.seen = 0
         self.inputs: dict[str, torch.Tensor] = {}
+        self.weapon = -1
+        """The weapon class in hand (an index into the config's ``experts``,
+        -1 unknown: the shared trunk alone), for a policy with experts."""
         self.encoder = None
         c = model.config
         if c.state or c.slots or c.signals or c.spatial:
@@ -997,13 +1742,28 @@ class EventLive:
                 self.encoder.spatial = model.spatial_net
                 self.encoder.spatial_grid = tuple(c.spatial_grid)
 
+    @property
+    def mode(self):
+        """How a window policy's plans are committed to
+        (:class:`~agentzero.policy.commit.Mode`)."""
+        return self.committer.mode
+
+    @mode.setter
+    def mode(self, mode) -> None:
+        self.committer.mode = mode
+
     @torch.no_grad()
     def step(
-        self, frame: torch.Tensor, actions: np.ndarray | None = None
+        self,
+        frame: torch.Tensor,
+        actions: np.ndarray | None = None,
+        index: int | None = None,
     ) -> dict[str, torch.Tensor]:
         """uint8 ``[3, H, W]`` on the model's device and the own actions of
         the last decoded frame (``[len(ACTION_FEATURES)]``) -> the heads'
-        logits shaped ``[1, 1, ...]``, as :meth:`Stream.step`'s."""
+        logits shaped ``[1, 1, ...]``, as :meth:`Stream.step`'s; a window
+        policy's plans committed to (``index``: the frame's number in its
+        source)."""
         history = len(self.frames)
         clip = torch.stack([*self.frames, frame])[None]
         token = self.model.tokens(clip, history)[:, 0]
@@ -1021,7 +1781,11 @@ class EventLive:
             inputs["actions"] = torch.from_numpy(np.asarray(actions, np.float32)).to(
                 self.device
             )[None]
+        if self.model.experts is not None or self.model.weapon_embed is not None:
+            inputs["weapon"] = torch.tensor([self.weapon], device=self.device)
         outputs = self.stream.step(token, inputs)
+        if "plans" in outputs:
+            outputs = self.committer(outputs, index)
         return {k: v[:, None] for k, v in outputs.items()}
 
 

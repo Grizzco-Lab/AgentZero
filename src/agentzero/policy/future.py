@@ -442,9 +442,19 @@ def load_any_policy(path, device: str | torch.device = "cpu"):
     :class:`PredictThenAct` or an event policy
     (:class:`~agentzero.policy.events.EventPolicy`), whichever the checkpoint
     holds, in eval mode."""
-    from agentzero.policy.events import is_event_policy, load_event_policy
+    from agentzero.policy.events import (
+        CHECKPOINT_PICKLE,
+        is_event_policy,
+        load_event_policy,
+    )
 
-    saved = torch.load(path, map_location="cpu", mmap=True, weights_only=False)
+    saved = torch.load(  # win11's checkpoints too (their WindowsPath arguments)
+        path,
+        map_location="cpu",
+        mmap=True,
+        weights_only=False,
+        pickle_module=CHECKPOINT_PICKLE,
+    )
     if is_event_policy(saved):
         return load_event_policy(path, device)
     return load_v2(path, device) if is_v2(saved) else load_policy(path, device)
@@ -454,6 +464,10 @@ def stream_for(model: Policy | PredictThenAct):
     """The live stream that runs ``model`` one frame at a time."""
     from agentzero.policy.events import EventLive, EventPolicy
 
+    if isinstance(model, EventPolicy) and model.frame_encoder is not None:
+        from agentzero.policy.pixels import PixelLive
+
+        return PixelLive(model)
     if isinstance(model, EventPolicy):
         return EventLive(model)
     return FutureStream(model) if isinstance(model, PredictThenAct) else Stream(model)

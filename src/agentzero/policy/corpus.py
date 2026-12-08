@@ -22,6 +22,15 @@ again as the corpus grows; videos still downloading are left alone, and so
 are dives (jobs the corpus marks as thrown on purpose, ``dive``: nothing a
 policy should imitate).
 
+With ``--video-url`` the videos are read from an HTTP server of the
+corpora's parent folder instead of the corpus folder, as ``pixel_train``
+reads them (:func:`~agentzero.corpus.store.video_url`: this host's Dropbox
+mount served to win11 through an ssh tunnel, where there is no room for
+the videos); the corpus folder then needs only its ``manifest.jsonl`` and
+``segments.jsonl``, a video counts as downloaded when the server gives it
+the size the manifest records, and a job whose stream is cut short is
+tried again (:data:`STREAM_TRIES`).
+
 For training a policy on the labels, each job also gets a local
 ``<cache>/<video id>/job-NN.npz`` (:func:`save_job`): per frame the
 policy's token (:func:`policy_tokens`), the button probabilities, the
@@ -36,7 +45,7 @@ Usage::
 
     uv run agentzero-label-corpus --checkpoint runs/v4/best.pt
         [--corpus TopPlayers] [--out TopPlayers/labels/v4] [--cache DIR]
-        [--hours H] [--sessions] [--decode cpu|cuda]
+        [--hours H] [--sessions] [--decode cpu|cuda] [--video-url URL]
 """
 
 import argparse
@@ -45,6 +54,7 @@ import os
 import subprocess
 import sys
 import time
+import urllib.request
 from datetime import datetime
 from pathlib import Path
 
@@ -53,7 +63,7 @@ import torch
 from torch.nn import functional as F
 from torchcodec.decoders import VideoDecoder
 
-from agentzero.corpus.store import read_segments
+from agentzero.corpus.store import read_segments, video_url
 from agentzero.data.dataset import decodable_frames, open_video, open_video_file
 from agentzero.data.labels import write_labels
 from agentzero.data.session import find_sessions, load_session, skipped_sessions
@@ -66,8 +76,22 @@ from agentzero.idm.train import load_model, yield_to_desktop
 CORPUS = Path("/home/cjr/DropboxRemote/SalmonRun/TopPlayers")
 """The folder ``agentzero-corpus`` downloads into."""
 
+OWN_ARCHIVE = Path("/home/cjr/DropboxRemote/SalmonRun/OwnArchive")
+"""The player's own old recordings as a corpus of their own (``agentzero-corpus
+local``: no controller input, so labelled by the IDM as the top players'
+jobs are; every job marked ``player``, ``dataset`` and ``provenance``),
+kept apart from the top players' corpus."""
+
 CACHE = Path(__file__).resolve().parents[3] / ".cache" / "corpus"
 """Local folder of the per-job arrays a policy trains on."""
+
+STREAM_TRIES = 5
+"""Tries of a job whose video is read over HTTP (``--video-url``): a stream
+cut short (the server, or the ssh tunnel to it, restarting) fails a try,
+and the next opens the video again :data:`STREAM_PAUSE_S` later."""
+
+STREAM_PAUSE_S = 60.0
+"""Seconds between those tries."""
 
 STEM_SHIFT = STEM_TIME // 2
 """Frames between a frame and the IDM frame vector a causal policy sees for
@@ -88,29 +112,41 @@ def json_lines(path: Path) -> list[dict]:
     return rows
 
 
-def done_videos(corpus: Path) -> dict[str, dict]:
+def video_size(corpus: Path, file: str, url: str | None = None) -> int | None:
+    """The size in bytes of a corpus video (``file``, relative to ``corpus``):
+    its file's, or with ``url`` the one its HTTP server
+    (:func:`~agentzero.corpus.store.video_url`) answers a HEAD request with;
+    None when there is none."""
+    try:
+        if url is None:
+            return (corpus / file).stat().st_size
+        request = urllib.request.Request(video_url(url, corpus, file), method="HEAD")
+        with urllib.request.urlopen(request, timeout=20) as response:
+            return int(response.headers["Content-Length"])
+    except OSError, TypeError, ValueError:
+        return None
+
+
+def done_videos(corpus: Path, url: str | None = None) -> dict[str, dict]:
     """The manifest's entries whose download is done and whose file has the
-    size it records, by file (relative to ``corpus``)."""
+    size it records (with ``url``, as that server serves it:
+    :func:`video_size`), by file (relative to ``corpus``)."""
     videos = {}
     for entry in json_lines(corpus / "manifest.jsonl"):
         download = entry.get("download") or {}
         if download.get("status") != "done" or not download.get("file"):
             continue
-        path = corpus / download["file"]
-        try:
-            complete = path.stat().st_size == download.get("bytes")
-        except OSError:
-            complete = False
-        if complete:
+        size = video_size(corpus, download["file"], url)
+        if size is not None and size == download.get("bytes"):
             videos[download["file"]] = entry
     return videos
 
 
-def corpus_jobs(corpus: Path) -> dict[str, list[dict]]:
+def corpus_jobs(corpus: Path, url: str | None = None) -> dict[str, list[dict]]:
     """``segments.jsonl``'s jobs of the videos :func:`done_videos` lists, by
     file, in order; dives (jobs thrown on purpose, ``dive``) left out, as
     :func:`agentzero.corpus.store.read_segments` leaves them."""
-    videos = done_videos(corpus)
+    videos = done_videos(corpus, url)
     jobs: dict[str, list[dict]] = {}
     for job in read_segments(corpus / "segments.jsonl"):
         if job["video"] in videos:
@@ -170,10 +206,12 @@ def resized(frames: torch.Tensor, height: int, width: int) -> torch.Tensor:
     return x.round_().clamp_(0, 255).byte()
 
 
-def open_decoder(path: Path, height: int, width: int, device: str) -> VideoDecoder:
-    """A decoder of ``path`` at ``height`` x ``width`` on the CPU (FFmpeg's
-    threads, scaled while decoding) or with NVDEC (``cuda``, full size;
-    :func:`resized` scales the frames on the GPU)."""
+def open_decoder(
+    path: Path | str, height: int, width: int, device: str
+) -> VideoDecoder:
+    """A decoder of ``path`` (a file or a URL) at ``height`` x ``width`` on
+    the CPU (FFmpeg's threads, scaled while decoding) or with NVDEC
+    (``cuda``, full size; :func:`resized` scales the frames on the GPU)."""
     if device == "cpu":
         return open_video_file(path, height, width, constant_rate=True, threads=0)
     return VideoDecoder(path, device=device, seek_mode="approximate")
@@ -252,17 +290,21 @@ def label_corpus(args: argparse.Namespace, model: IDM) -> None:
     run = args.checkpoint.resolve().parent.name
     out_root = args.out or args.corpus / "labels" / run
     cache_root = None if args.no_cache else args.cache / run
-    jobs = corpus_jobs(args.corpus)
+    jobs = corpus_jobs(args.corpus, args.video_url)
     budget = None if args.hours is None else args.hours * 3600
     labelled = 0.0
+    total = sum(map(len, jobs.values()))
+    passed = 0  # the jobs labelled, in this run or before
     print(
-        f"{sum(map(len, jobs.values()))} jobs in {len(jobs)} downloaded videos; "
-        f"labels in {out_root}",
+        f"{total} jobs in {len(jobs)} downloaded videos; labels in {out_root}",
         flush=True,
     )
+    tries = STREAM_TRIES if args.video_url else 1
     for file, video_jobs in jobs.items():
         video = args.corpus / file
-        video_id = video.stem
+        if args.video_url:
+            video = video_url(args.video_url, args.corpus, file)
+        video_id = Path(file).stem
         record_path = out_root / f"{video_id}.json"
         record = json.loads(record_path.read_text()) if record_path.is_file() else {}
         # A job counts as done while the index keeps its range
@@ -279,34 +321,50 @@ def label_corpus(args: argparse.Namespace, model: IDM) -> None:
                 and not (cache_root / video_id / f"job-{job['job']:02d}.npz").is_file()
             )
         ]
+        passed += len(video_jobs) - len(todo)
         if not todo:
             continue
         if budget is not None and labelled >= budget:
             print(f"stopping: {labelled / 3600:.2f} h labelled", flush=True)
             break
-        decoder = open_decoder(
-            video, model.config.height, model.config.width, args.decode
-        )
-        record = record or {
-            "video": file,
-            "id": video_id,
-            "channel": video_jobs[0].get("channel"),
-            "date": video_jobs[0].get("date"),
-            "source": {
-                "width": decoder.metadata.width,
-                "height": decoder.metadata.height,
-                "fps": decoder.metadata.average_fps,
-            },
-            "jobs": [],
-        }
+        decoder = None
         for job in todo:
-            entry = label_job(
-                model,
-                decoder,
-                job,
-                out_root / video_id,
-                None if cache_root is None else cache_root / video_id,
-            )
+            for attempt in range(1, tries + 1):
+                try:
+                    if decoder is None:
+                        decoder = open_decoder(
+                            video, model.config.height, model.config.width, args.decode
+                        )
+                    entry = label_job(
+                        model,
+                        decoder,
+                        job,
+                        out_root / video_id,
+                        None if cache_root is None else cache_root / video_id,
+                    )
+                    break
+                except (RuntimeError, OSError) as error:
+                    if attempt == tries:
+                        raise
+                    print(
+                        f"{video_id} job {job['job']:2}: {error}; try {attempt + 1} "
+                        f"of {tries} in {STREAM_PAUSE_S:.0f} s",
+                        flush=True,
+                    )
+                    decoder = None
+                    time.sleep(STREAM_PAUSE_S)
+            record = record or {
+                "video": file,
+                "id": video_id,
+                "channel": video_jobs[0].get("channel"),
+                "date": video_jobs[0].get("date"),
+                "source": {
+                    "width": decoder.metadata.width,
+                    "height": decoder.metadata.height,
+                    "fps": decoder.metadata.average_fps,
+                },
+                "jobs": [],
+            }
             record["jobs"] = [e for e in record["jobs"] if e["job"] != job["job"]]
             record["jobs"].append(entry)
             record["jobs"].sort(key=lambda e: e["job"])
@@ -322,10 +380,11 @@ def label_corpus(args: argparse.Namespace, model: IDM) -> None:
             record["hours"] = round(record["frames"] / FPS / 3600, 3)
             write_json(record_path, record)
             labelled += entry["frames"] / FPS
+            passed += 1
             print(
                 f"{video_id} job {job['job']:2}: {entry['frames']} frames in "
                 f"{entry['seconds']:.0f} s ({entry['x_realtime']}x real time); "
-                f"{labelled / 3600:.2f} h this run",
+                f"{labelled / 3600:.2f} h this run, {passed}/{total} jobs",
                 flush=True,
             )
             if budget is not None and labelled >= budget:
@@ -396,6 +455,12 @@ def main() -> None:
     )
     parser.add_argument("--splits", type=Path, default=Path("splits.json"))
     parser.add_argument("--decode", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument(
+        "--video-url",
+        help="read the videos from this HTTP server (<URL>/<corpus folder's "
+        "name>/<video>, e.g. this host's Dropbox mount served to win11 through "
+        "an ssh tunnel) instead of the corpus folder",
+    )
     args = parser.parse_args()
     yield_to_desktop()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")

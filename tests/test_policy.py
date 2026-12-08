@@ -749,6 +749,47 @@ def test_corpus_tokens_are_the_policys():
     np.testing.assert_allclose(tokens[HISTORY:], expected, atol=1e-3, rtol=1e-3)
 
 
+def test_the_labeller_finds_the_videos_on_an_http_server(tmp_path):
+    # With --video-url the corpus folder holds only its manifest and segments,
+    # and a video counts as downloaded when the server serves it whole
+    import functools
+    import threading
+    from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+    from agentzero.policy.corpus import corpus_jobs
+
+    served = tmp_path / "served"
+    (served / "TopPlayers" / "新月-c7p").mkdir(parents=True)
+    (served / "TopPlayers" / "新月-c7p" / "a.mp4").write_bytes(b"x" * 10)
+    (served / "TopPlayers" / "新月-c7p" / "b.mp4").write_bytes(b"x" * 4)  # cut short
+    corpus = tmp_path / "index" / "TopPlayers"
+    corpus.mkdir(parents=True)
+    files = [f"新月-c7p/{name}.mp4" for name in "abc"]  # c: not on the server
+    (corpus / "manifest.jsonl").write_text(
+        "".join(
+            json.dumps({"download": {"status": "done", "file": f, "bytes": 10}}) + "\n"
+            for f in files
+        )
+    )
+    (corpus / "segments.jsonl").write_text(
+        "".join(
+            json.dumps({"video": f, "job": job, "dive": job == 1}) + "\n"
+            for f in files
+            for job in (0, 1)
+        )
+    )
+    handler = functools.partial(SimpleHTTPRequestHandler, directory=str(served))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        jobs = corpus_jobs(corpus, f"http://127.0.0.1:{server.server_port}/")
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert {f: [j["job"] for j in js] for f, js in jobs.items()} == {files[0]: [0]}
+    assert corpus_jobs(corpus) == {}  # nothing in the folder itself
+
+
 def test_button_latch():
     probs = np.array([0.1, 0.6, 0.45, 0.6, 0.45, 0.2, 0.7, 0.1, 0.1])[:, None]
     # A plain threshold flickers with the probability

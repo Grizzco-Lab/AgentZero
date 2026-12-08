@@ -64,6 +64,21 @@ for none), so a model torn between directions does not jitter between
 them. The action is the one to
 apply ``lead`` frames after the frame (see :mod:`agentzero.policy.actions`).
 
+A **plan policy** (a window policy with plans: ev11 on, ev12 and ev13 from
+the pixels) commits to its plans (:class:`~agentzero.policy.commit.Committer`):
+each step's plan is the best scored (``--select argmax``) or Bidirectional
+Decoding's (``--select bid``, ``--bid-rho``, ``--bid-lambda``: the default,
+0.97 and 0.5), optionally blended into the last committed one by real-time
+chunking's soft mask on its stick and camera (``--soft-mask FRAMES``, none
+by default; ``--blend all`` blends the buttons' chances too, which scored
+worse), with ``--commit-delay`` frames of the last plan frozen (a prefix
+policy is given them as done). The commitment study
+(``agentzero.policy.commit``) chose the defaults: BID wavers two thirds
+less than the best scored plan at an as good or better 60-frame score;
+the soft mask scored best but, with a decision every frame, lags the play
+about 0.7 s; ``--select argmax`` plays the best scored plan afresh each
+step, as before.
+
 An **event policy** (:mod:`agentzero.policy.events`) runs through its own
 stream (:class:`~agentzero.policy.events.EventLive`: the state encoder on
 every third frame, the object slots, its own last actions fed back), and
@@ -179,7 +194,13 @@ from agentzero.policy.actions import (
     replay_action,
     replay_line,
 )
-from agentzero.policy.events import ZR, EventDecoder, EventPolicy
+from agentzero.policy.chunks import (
+    FILL_AFTER_S,
+    chunk_frames,
+    chunk_later,
+    direct_probs,
+)
+from agentzero.policy.events import WEAPON_CLASSES, ZR, EventDecoder, EventPolicy
 from agentzero.policy.future import load_any_policy, stream_for
 from agentzero.policy.model import (
     ChunkEnsemble,
@@ -654,15 +675,36 @@ def press_summary(actions: list[dict], fps: float = FPS) -> list[str]:
         for name in BUTTON_NAMES
         if name in held
     ]
-    left = np.array([a["left_stick"] for a in actions], np.float64) - STICK_CENTER
-    pushed = np.hypot(left[:, 0], left[:, 1]) > STICK_PUSHED
+    shares = held_shares(actions)
     rate = np.abs(np.array([a["gyro"] for a in actions], np.float64))
     rate *= GYRO_DPS_PER_LSB
     lines.append(
-        f"left stick pushed {pushed.mean():.1%} of frames; camera pitch "
+        f"left stick pushed {shares['pushed']:.1%} of frames; camera pitch "
         f"{rate[:, 1].mean():.0f} deg/s, yaw {rate[:, 2].mean():.0f} deg/s on average"
     )
+    lines.append(
+        f"time shooting (ZR) {shares['shooting']:.1%}, in squid form (ZL) "
+        f"{shares['squid']:.1%}, swimming (ZL, the stick pushed) {shares['swimming']:.1%}"
+    )
     return lines
+
+
+def held_shares(actions: list[dict]) -> dict[str, float]:
+    """The shares of a series of replay actions' frames spent shooting (ZR
+    held), in squid form (ZL held), swimming (ZL held with the left stick
+    pushed) and with the left stick pushed."""
+    if not actions:
+        return {}
+    left = np.array([a["left_stick"] for a in actions], np.float64) - STICK_CENTER
+    pushed = np.hypot(left[:, 0], left[:, 1]) > STICK_PUSHED
+    zl = np.array(["zl" in a["buttons"] for a in actions])
+    zr = np.array(["zr" in a["buttons"] for a in actions])
+    return {
+        "shooting": float(zr.mean()),
+        "squid": float(zl.mean()),
+        "swimming": float((zl & pushed).mean()),
+        "pushed": float(pushed.mean()),
+    }
 
 
 def truth_actions(session_dir: Path, video: Path) -> tuple[list[dict], np.ndarray]:
@@ -720,6 +762,63 @@ def action_event(
     rows = {key: np.asarray(value)[None] for key, value in decoded.items()}
     label = prediction_labels(rows, first_frame=index + lead)[0]
     return {"event": "action", **label, "seen": index, "send": action}
+
+
+class Filler:
+    """A chunked policy's later frames, sent while the next step is late
+    (:mod:`agentzero.policy.chunks`, the receding horizon): after each
+    step's action, the ``j``-th later frame of its chunk goes out ``j``
+    frames after it (and :data:`~agentzero.policy.chunks.FILL_AFTER_S`
+    more) unless a newer step's action came first; a policy that keeps up
+    with the frames sends its steps' own actions alone. ``send_later`` is
+    called with ``lock`` held, which the loop holds while it decides."""
+
+    def __init__(self, lock: threading.Lock, send_later, fps: float = FPS):
+        self.wake = threading.Condition(lock)
+        self.send_later = send_later
+        self.every = 1 / fps
+        self.plan = None
+        self.closed = False
+        self.sent = 0
+        self.thread = threading.Thread(target=self._run, name="filler", daemon=True)
+        self.thread.start()
+
+    def set(self, later, count: int, ready: float, step: dict) -> None:
+        """The newest step's chunk: ``later()`` gives its ``count`` later
+        frames (read only once one is due, so a model that keeps up never
+        reads them), and when its action went out; call with the lock
+        held."""
+        plan = {"later": later, "count": count, "ready": ready, "step": step}
+        self.plan = plan | {"next": 1}
+        self.wake.notify()
+
+    def close(self) -> None:
+        with self.wake:
+            self.closed = True
+            self.wake.notify()
+        self.thread.join(timeout=1.0)
+
+    def _run(self) -> None:
+        with self.wake:
+            while not self.closed:
+                plan = self.plan
+                if plan is None or plan["next"] > plan["count"]:
+                    self.wake.wait()
+                    continue
+                j = plan["next"]
+                due = plan["ready"] + j * self.every + FILL_AFTER_S
+                wait = due - time.monotonic()
+                if wait > 0:
+                    self.wake.wait(wait)
+                    continue
+                plan["next"] = j + 1
+                if callable(plan["later"]):  # the chunk's frames, read once
+                    plan["later"] = plan["later"]()
+                    plan["count"] = min(plan["count"], len(plan["later"]))
+                    if j > plan["count"]:
+                        continue
+                self.send_later(plan["later"][j - 1], plan["step"], j)
+                self.sent += 1
 
 
 def run(
@@ -790,7 +889,8 @@ def run(
     if stick_mode == "sample":
         pushes = StickSampler(temperature=stick_temperature, rng=rng)
     held = None
-    if isinstance(model, EventPolicy):  # ZR and the movement from its hazards
+    direct = isinstance(model, EventPolicy) and bool(model.config.direct)
+    if isinstance(model, EventPolicy) and not direct:  # ZR and moving: hazards
         held = EventDecoder(1, model.hazard_scales, stick_temperature, rng=rng)
     stream = stream_for(model) if stream is None else stream
     chunk = getattr(model.config, "chunk", 1)
@@ -798,89 +898,166 @@ def run(
     # A source may put its frames on the device itself (converting them)
     place = getattr(frames, "place", None)
     model_ms, age_ms, actions = [], [], []
-    last_index = None
+    last = {"target": None}
     began = time.monotonic()
     # Monotonic times as Unix ms, the clock the studio reads
     unix = time.time() - began
     last_report = began
-    for count, (frame, arrived, index) in enumerate(frames):
-        tick = time.monotonic()
-        frame = place(frame) if place else frame.to(device, non_blocking=True)
-        placed = time.monotonic()
-        with torch.autocast(device.type, torch.bfloat16):
-            if held is None:
-                outputs = stream.step(frame)
-            else:  # the own actions it decoded last
-                outputs = stream.step(frame, held.features()[0])
-        if ensemble is not None:  # a chunking policy: temporal ensembling
-            chunked = chunk_probabilities(outputs, model.config.turn)
-            probs = ensemble({k: v[0, 0] for k, v in chunked.items()})
-        else:
-            probs = {k: v[0, 0] for k, v in probabilities(outputs).items()}
+    # The draws' state, shared with the filler of a chunked policy
+    lock = threading.Lock()
+
+    def decide(probs, hazards, direction, target, turn_px=None):
+        """One frame's action from its probabilities, the draws carried on
+        over the frames since the last action's (skipped ones too)."""
+        gap = 1 if last["target"] is None else max(1, target - last["target"])
+        last["target"] = target
+        if "turn_px" in probs:  # a direct chunk's camera motion, as it is
+            probs = dict(probs)
+            turn_px = probs.pop("turn_px")
         decoded = decode_probabilities(probs, thresholds, bias, aim=aim, rng=rng)
-        # Draws add up over the frames since the last one, skipped ones too
-        gap = 1 if last_index is None else max(1, index - last_index)
+        if turn_px is not None:  # a maneuver's frame: its turn as it is
+            decoded["turn"] = np.asarray(turn_px, np.float32)
         if sampled:
             decoded["buttons"] = buttons.step(probs["buttons"], gap)
         else:
             decoded["buttons"] = buttons.step(probs["buttons"])
         if held is not None:
-            hazards = torch.sigmoid(outputs["hazards"][0].float()).cpu().numpy()
-            direction = torch.softmax(outputs["direction"][0].float(), -1)
-            zr, stick = held.step(hazards, direction.cpu().numpy(), gap)
+            zr, stick = held.step(hazards, direction, gap)
             decoded["buttons"][ZR] = zr[0]
             decoded["sticks"][:2] = stick[0]  # smoothed by the decoder
         elif pushes is not None:
             decoded["sticks"][:2] = pushes.step(joint_stick(probs), gap)
-        last_index = index
         if held is None:
             decoded["sticks"] = smoother.step(decoded["sticks"])
         gyro, sticks = decoded["gyro"], decoded["sticks"]
         if as_gyro:
             gyro, sticks = camera_as_gyro(decoded["turn"], sticks, coef, bias)
-        action = replay_action(decoded["buttons"], sticks, gyro)
+        return decoded, replay_action(decoded["buttons"], sticks, gyro)
+
+    def emit(decoded, action, step: dict, offset: int = 0) -> None:
+        """Send, write and record an action: the step's own (``offset`` 0)
+        or a later frame of its chunk."""
         actions.append(action)
         ready = time.monotonic()
-        model_ms.append((ready - tick) * 1000)
-        if paced:
-            age_ms.append((ready - arrived) * 1000)
         if sender is not None:
             sender.send(action)
         if events is not None:
-            row = action_event(decoded, action, index, lead) | {
-                "model_ms": round(model_ms[-1], 2),
-                "arrived_ms": round((arrived + unix) * 1000, 2),
+            row = action_event(decoded, action, step["index"], lead + offset) | {
+                "model_ms": round(step["model_ms"], 2),
+                "arrived_ms": round((step["arrived"] + unix) * 1000, 2),
                 "ready_ms": round((ready + unix) * 1000, 2),
-                "taken_ns": round(tick * 1e9),
-                "placed_ns": round(placed * 1e9),
+                "taken_ns": round(step["tick"] * 1e9),
+                "placed_ns": round(step["placed"] * 1e9),
                 "ready_ns": round(ready * 1e9),
                 "skipped": getattr(frames, "skipped", 0),
             }
+            if offset:
+                row["offset"] = offset
             events.write(json.dumps(row, separators=(",", ":")) + "\n")
             events.flush()
-        # A file's frames are 1/30 s apart; a live source's when they came
-        t_ms = round((arrived - began) * 1000 if live else index * 1000 / FPS)
         if record is not None:
+            # A file's frames are 1/30 s apart; a live source's when they came
+            if live:
+                t_ms = round((ready - began) * 1000 if offset else step["t_ms"])
+            else:
+                t_ms = round((step["index"] + offset) * 1000 / FPS)
             record.write(replay_line(action, t_ms) + "\n")
-        if timings is not None:
-            row = {"frame": index, "model_ms": round(model_ms[-1], 2)}
-            if paced:
-                row["age_ms"] = round(age_ms[-1], 2)
-            timings.write(json.dumps(row) + "\n")
-        if print_actions:
-            print(replay_line(action, t_ms), file=log, flush=True)
-        if ready - last_report >= 1.0 and not print_actions:
-            last_report = ready
-            print(
-                f"{count + 1} frames  model {model_ms[-1]:.1f} ms"
-                + (f"  age {age_ms[-1]:.1f} ms" if paced else "")
-                + f"  {replay_line(action)}",
-                file=log,
-                flush=True,
+
+    def send_later(frame: dict, step: dict, offset: int) -> None:
+        """A later frame of the newest chunk, while the next step is late."""
+        if "probs" in frame:  # a direct chunk's frame: a frame policy's
+            decoded, action = decide(
+                frame["probs"], None, None, step["index"] + lead + offset
             )
-        if max_seconds is not None and ready - began > max_seconds:
-            print(f"stopping after {max_seconds:.0f} s", file=log, flush=True)
-            break
+            emit(decoded, action, step, offset)
+            return
+        probs = step["probs"] | {"buttons": frame["buttons"]}
+        if "turn" in frame:
+            probs["turn"] = frame["turn"]
+        decoded, action = decide(
+            probs,
+            frame["hazards"][None],
+            frame["direction"][None],
+            step["index"] + lead + offset,
+            frame.get("turn_px"),
+        )
+        emit(decoded, action, step, offset)
+
+    filler = None
+    if paced and (held is not None or direct) and chunk_frames(model.config):
+        filler = Filler(lock, send_later)
+    try:
+        for count, (frame, arrived, index) in enumerate(frames):
+            tick = time.monotonic()
+            frame = place(frame) if place else frame.to(device, non_blocking=True)
+            placed = time.monotonic()
+            with torch.autocast(device.type, torch.bfloat16):
+                if held is None and getattr(stream, "indexed", False):
+                    outputs = stream.step(frame, index=index)  # its frames' numbers
+                elif held is None:
+                    outputs = stream.step(frame)
+                else:  # the own actions it decoded last
+                    with lock:
+                        own = held.features()[0]
+                    outputs = stream.step(frame, own)
+            if direct:  # its chunk's first frame, as a frame policy's
+                probs = direct_probs(outputs, 0, bool(model.config.totals))
+            elif ensemble is not None:  # a chunking policy: temporal ensembling
+                chunked = chunk_probabilities(outputs, model.config.turn)
+                probs = ensemble({k: v[0, 0] for k, v in chunked.items()})
+            else:
+                probs = {k: v[0, 0] for k, v in probabilities(outputs).items()}
+            hazards = direction = None
+            if held is not None:
+                hazards = torch.sigmoid(outputs["hazards"][0].float()).cpu().numpy()
+                direction = torch.softmax(outputs["direction"][0].float(), -1)
+                direction = direction.cpu().numpy()
+            with lock:
+                decoded, action = decide(probs, hazards, direction, index + lead)
+                ready = time.monotonic()
+                model_ms.append((ready - tick) * 1000)
+                if paced:
+                    age_ms.append((ready - arrived) * 1000)
+                t_ms = round((arrived - began) * 1000 if live else index * 1000 / FPS)
+                step = {
+                    "index": index,
+                    "model_ms": model_ms[-1],
+                    "arrived": arrived,
+                    "tick": tick,
+                    "placed": placed,
+                    "t_ms": t_ms,
+                    "probs": probs,
+                }
+                emit(decoded, action, step)
+                if filler is not None:  # the frames until the next step
+                    filler.set(
+                        lambda outputs=outputs: chunk_later(model, outputs),
+                        chunk_frames(model.config) - 1,
+                        ready,
+                        step,
+                    )
+            if timings is not None:
+                row = {"frame": index, "model_ms": round(model_ms[-1], 2)}
+                if paced:
+                    row["age_ms"] = round(age_ms[-1], 2)
+                timings.write(json.dumps(row) + "\n")
+            if print_actions:
+                print(replay_line(action, t_ms), file=log, flush=True)
+            if ready - last_report >= 1.0 and not print_actions:
+                last_report = ready
+                print(
+                    f"{count + 1} frames  model {model_ms[-1]:.1f} ms"
+                    + (f"  age {age_ms[-1]:.1f} ms" if paced else "")
+                    + f"  {replay_line(action)}",
+                    file=log,
+                    flush=True,
+                )
+            if max_seconds is not None and ready - began > max_seconds:
+                print(f"stopping after {max_seconds:.0f} s", file=log, flush=True)
+                break
+    finally:
+        if filler is not None:
+            filler.close()
     return {"model_ms": model_ms, "age_ms": age_ms, "actions": actions}
 
 
@@ -976,6 +1153,60 @@ def main() -> None:
         type=Path,
         help="the session of --video: compare with the player's presses",
     )
+    parser.add_argument(
+        "--weapon",
+        help="the weapon class in hand (an event policy with experts: its "
+        "expert; none: the shared trunk alone; one reading the class: that "
+        "class, else unknown)",
+    )
+    parser.add_argument(
+        "--select",
+        choices=("argmax", "bid"),
+        default="bid",
+        help="a plan policy's plan each step: Bidirectional Decoding's, the one "
+        "that keeps on with the last committed plan best (default: two thirds "
+        "less wavering, the 60-frame score as good or better), or the best "
+        "scored (argmax, as before; agentzero.policy.commit)",
+    )
+    parser.add_argument(
+        "--bid-rho",
+        type=float,
+        default=0.97,
+        help="--select bid: the weight a frame further into the overlap",
+    )
+    parser.add_argument(
+        "--bid-lambda",
+        type=float,
+        default=0.5,
+        help="--select bid: the weight of a plan's -log softmax(score) (0.5: "
+        "better than the best scored on ev11-top's and ev12-motion's 60-frame "
+        "score, two thirds less wavering)",
+    )
+    parser.add_argument(
+        "--soft-mask",
+        type=int,
+        metavar="FRAMES",
+        default=0,
+        help="blend the last committed plan into the new one over this many "
+        "frames (real-time chunking's soft mask; 0, the default: none). With a "
+        "decision every frame, 60 gives each new one about 5%% of the frame it "
+        "sends (the best 60-frame score with the best scored plan, but a lag of "
+        "about 0.7 s); 30 halves that",
+    )
+    parser.add_argument(
+        "--blend",
+        choices=("plan", "all"),
+        default="plan",
+        help="--soft-mask: blend the plan alone (stick and camera; default) or its "
+        "buttons' chances too",
+    )
+    parser.add_argument(
+        "--commit-delay",
+        type=int,
+        default=0,
+        help="frames of the last committed plan that run before a new one takes "
+        "over (a prefix policy is given them as done; 0 none)",
+    )
     parser.add_argument("--cpu", action="store_true")
     args = parser.parse_args()
     if refusal := send_refusal(args):
@@ -1032,6 +1263,26 @@ def main() -> None:
     timings = args.timings.open("w") if args.timings else None
     events = sys.stdout if args.json else None
     stream = stream_for(model)  # a scene policy loads SigLIP here, not mid-play
+    if hasattr(stream, "mode"):  # a pixel policy's committed plans
+        from agentzero.policy.commit import Mode
+
+        stream.mode = Mode(
+            args.select,
+            args.select,
+            args.bid_rho,
+            args.bid_lambda,
+            args.commit_delay,
+            args.soft_mask > 0,
+            args.soft_mask,
+            blend=args.blend,
+        )
+    if args.weapon:  # the expert of the weapon in hand, or its class as an input
+        experts = tuple(getattr(model.config, "experts", ()))
+        if not experts and getattr(model.config, "weapon_input", False):
+            experts = WEAPON_CLASSES
+        if args.weapon not in experts:
+            raise SystemExit(f"--weapon: the policy's classes are {experts or 'none'}")
+        stream.weapon = experts.index(args.weapon)
     if events is not None:
         start = {
             "event": "start",
@@ -1048,6 +1299,13 @@ def main() -> None:
             "live": live,
             "target_ms": round(model.config.lead * FRAME_MS - VIDEO_DELAY_MS, 2),
         }
+        if hasattr(stream, "mode"):  # how a pixel policy commits to its plans
+            start |= {
+                "select": args.select,
+                "commit_delay": args.commit_delay,
+                "soft_mask": args.soft_mask,
+                "blend": args.blend,
+            }
         events.write(json.dumps(start) + "\n")
         events.flush()
     try:
@@ -1113,6 +1371,7 @@ def main() -> None:
                 "skipped": frames.skipped,
                 "model_ms": percentile_values(result["model_ms"][10:]),
                 "age_ms": percentile_values(result["age_ms"][10:]),
+                "held": held_shares(result["actions"]),
             }
             events.write(json.dumps(end) + "\n")
             events.flush()

@@ -264,12 +264,39 @@ class RotaryLayer(nn.Module):
         x: torch.Tensor,
         positions: torch.Tensor,
         cache: KeyValues | None = None,
+        span: int = 0,
+        causal: bool = True,
+        extra: int = 0,
+        gate: torch.Tensor | None = None,
     ) -> torch.Tensor:
+        """``span`` > 0: each frame attends to the last ``span`` frames only
+        (itself included), as live play's kept keys and values; ``causal``
+        False: every frame of the window attends to every other (a window
+        that is all past, read at once). With ``extra`` (a window's last
+        ``extra`` tokens, ev13's reader and prefix tokens) and ``gate``
+        (``[heads]``), each token's attention to them is added to its
+        attention to the others, times the head's gate (which starts at
+        zero: a window reads as without them, then learns to)."""
         b, t, width = x.shape
         qkv = self.qkv(self.norm1(x)).view(b, t, 3, self.heads, width // self.heads)
         q, k, v = qkv.permute(2, 0, 3, 1, 4)
         q, k = rotate(q, positions), rotate(k, positions)
-        if cache is None:
+        if cache is None and not causal and extra and gate is not None:
+            p = self.dropout_p if self.training else 0.0
+            h = t - extra  # the window's own tokens, then the extra ones
+            a = F.scaled_dot_product_attention(q, k[:, :, :h], v[:, :, :h], dropout_p=p)
+            e = F.scaled_dot_product_attention(q, k[:, :, h:], v[:, :, h:], dropout_p=p)
+            a = a + gate.view(1, -1, 1, 1).to(a.dtype) * e
+        elif cache is None and not causal:  # the whole window, both ways
+            p = self.dropout_p if self.training else 0.0
+            a = F.scaled_dot_product_attention(q, k, v, dropout_p=p)
+        elif cache is None and span and t > span:  # a band: the last span frames
+            p = self.dropout_p if self.training else 0.0
+            i = torch.arange(t, device=x.device)
+            gap = i[:, None] - i[None, :]
+            band = (gap >= 0) & (gap < span)
+            a = F.scaled_dot_product_attention(q, k, v, attn_mask=band, dropout_p=p)
+        elif cache is None:
             p = self.dropout_p if self.training else 0.0
             a = F.scaled_dot_product_attention(q, k, v, dropout_p=p, is_causal=True)
         else:  # one new frame after the ones kept
@@ -292,17 +319,49 @@ class RotaryTransformer(nn.Module):
             RotaryLayer(width, heads, mlp_ratio, dropout) for _ in range(layers)
         )
         self.norm = nn.LayerNorm(width)
+        self.span = 0
+        """Frames each frame of a window attends to at most (0: every earlier
+        one of the window): a banded policy's context, so that a window
+        longer than it reads each frame as live play does."""
+        self.causal = True
+        """False: attention over the whole window both ways (a window policy,
+        whose window is all past and read at once)."""
+        self.recompute = False
+        """Each layer's activations recomputed in the backward pass while
+        training (``pixel_train --recompute-layers``): a layer's memory at a
+        time, for about a third more of the transformer's work."""
 
     def forward(
         self,
         x: torch.Tensor,
         positions: torch.Tensor | None = None,
         caches: list[KeyValues] | None = None,
+        extra: int = 0,
+        gates: torch.Tensor | None = None,
     ) -> torch.Tensor:
+        """``extra`` and ``gates`` (``[layers, heads]``): the window's last
+        ``extra`` tokens read through each layer's gates
+        (:meth:`RotaryLayer.forward`)."""
         if positions is None:
             positions = torch.arange(x.shape[1], device=x.device)
+        again = self.recompute and self.training and torch.is_grad_enabled()
         for i, layer in enumerate(self.layers):
-            x = layer(x, positions, None if caches is None else caches[i])
+            cache = None if caches is None else caches[i]
+            gate = None if gates is None else gates[i]
+            if again and cache is None:
+                x = checkpoint(
+                    layer,
+                    x,
+                    positions,
+                    None,
+                    self.span,
+                    self.causal,
+                    extra,
+                    gate,
+                    use_reentrant=False,
+                )
+            else:
+                x = layer(x, positions, cache, self.span, self.causal, extra, gate)
         return self.norm(x)
 
 
@@ -545,7 +604,10 @@ class Policy(nn.Module):
         finally:
             if hook is not None:
                 hook.remove()
-        if self.flow is not None:
+        if self.flow is not None and getattr(self.config, "noflow", False):
+            # A policy without the cell motion: the flow part of no motion
+            x = x + self.flow.mlp(x.new_zeros(self.flow.motion.out_dim))
+        elif self.flow is not None:
             # Motion of each output frame since the frame before it
             t = x.shape[1]
             x = x + self.flow(pad_history(frames, history)[:, -t - 1 :])[:, 1:]

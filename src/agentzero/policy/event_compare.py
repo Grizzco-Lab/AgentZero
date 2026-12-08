@@ -61,7 +61,7 @@ STATES = {
 SETS = {"azu_test": "Azu's test video", "val": "your held-out sessions"}
 
 STANDSTILL = "bot-2026-09-30_20-51-18"
-"""The bot's live run that never walked (the README's standstill)."""
+"""The bot's live run that never walked (the standstill of doc/event-policy.md)."""
 
 
 def auc(scores: np.ndarray, labels: np.ndarray) -> float:

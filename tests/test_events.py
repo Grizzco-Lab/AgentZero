@@ -507,3 +507,25 @@ def test_state_adversary_reads_the_state_back_through_a_reversed_gradient():
     loss.backward()
     assert model.state_adversary_head.weight.grad.abs().sum() > 0
     assert build_event_policy(TINY).state_adversary_head is None  # ev1's own
+
+
+def test_checkpoint_unpickler_reads_windows_paths():
+    """A checkpoint from the win11 runner holds WindowsPath objects, which
+    pathlib refuses to build off Windows: they load as PureWindowsPath."""
+    import io
+    import os
+    import pathlib
+    import pickle
+
+    from agentzero.policy.events import _CheckpointUnpickler
+
+    data = pickle.dumps(pathlib.PureWindowsPath(r"C:\runs\policy"), protocol=0)
+    data = data.replace(b"PureWindowsPath", b"WindowsPath")
+    if os.name != "nt":
+        try:
+            pickle.loads(data)
+        except pathlib.UnsupportedOperation:
+            pass
+    assert _CheckpointUnpickler(io.BytesIO(data)).load() == pathlib.PureWindowsPath(
+        r"C:\runs\policy"
+    )
