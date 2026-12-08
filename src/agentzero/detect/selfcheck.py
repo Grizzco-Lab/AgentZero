@@ -12,11 +12,21 @@ more on the store frames of your training sessions and Azu's training jobs
 over the most jobs go on a sheet of at most 30 cards
 (``selfcheck.html``): yes when every picture of a group is the class, no
 when not; Save writes ``selfcheck.json``. A group you say yes to becomes
-labels of its class on every frame its members are on.
+labels of its class on every frame its members are on (:func:`labels`,
+``--answers``): the frame decoded once at the source's size, each yes
+box a label (``by: selfcheck``) and the other things a detector finds there
+(``--checkpoint``, score :data:`IGNORE_SCORE` or more) ignore regions of
+their class, as the pseudo-boxes' frames have them
+(:mod:`agentzero.detect.pseudo`), in a folder training takes with
+``--pseudo``. Every such frame trains: the sheet's boxes come from training
+sessions and jobs only.
 
 Usage::
 
     uv run python -m agentzero.detect.selfcheck --out runs/agentone/perception/selfcheck
+    uv run python -m agentzero.detect.selfcheck --answers ~/Downloads/selfcheck.json \
+        --checkpoint runs/agentone/perception/det-b/last \
+        --out runs/agentone/perception/selfcheck-labels
 """
 
 import argparse
@@ -57,11 +67,23 @@ PER_CLUSTER = 25
 SHOW = 12
 """Pictures a card."""
 
+IGNORE_SCORE = 0.2
+"""Least score of a detector's box that makes an ignore region on a
+labelled frame."""
 
-def boxes_of(detections: list[Path]) -> list[dict]:
+
+def boxes_of(
+    detections: list[Path],
+    quota: dict[str, int] = QUOTA,
+    min_score: float = MIN_SCORE,
+    exclude: set[tuple[str, str]] | None = None,
+) -> list[dict]:
     """The boxes the sheet groups (see the module), each ``{"entry",
-    "frame", "class", "x", "y", "w", "h", "score"}``."""
+    "frame", "class", "x", "y", "w", "h", "score"}``: of ``quota``'s
+    classes, at ``min_score`` or more, none of a class in a job ``exclude``
+    holds (an earlier sheet showed that class there)."""
     held = pseudo.held_out_sources()
+    exclude = exclude or set()
     kept: list[dict] = []
     last: dict[tuple[str, str], int] = {}
     count: dict[tuple[str, str], int] = {}
@@ -80,9 +102,11 @@ def boxes_of(detections: list[Path]) -> list[dict]:
                 continue
             for box in row["boxes"]:
                 cls = box["class"]
-                if cls not in QUOTA or box["score"] < MIN_SCORE:
+                if cls not in quota or box["score"] < min_score:
                     continue
                 key = (entry, cls)
+                if key in exclude:
+                    continue
                 if (
                     row["frame"] - last.get(key, -GAP) < GAP
                     or count.get(key, 0) >= PER_ENTRY
@@ -179,10 +203,12 @@ def crops_720(
     return {i: crop(np.asarray(pictures[i]), boxes[i]) for i in rows}
 
 
-def groups(boxes: list[dict], tight: np.ndarray, seed: int = 0) -> list[dict]:
+def groups(
+    boxes: list[dict], tight: np.ndarray, seed: int = 0, quota: dict[str, int] = QUOTA
+) -> list[dict]:
     """Per class, spherical k-means of the boxes' features (the class token
     and the pooled tokens, unit length); the shown groups: the tightest of
-    each class with members in 4 jobs or more, up to its :data:`QUOTA`."""
+    each class with members in 4 jobs or more, up to its ``quota``."""
     from agentzero.state.discover import kmeans
 
     x = tight.astype(np.float32)
@@ -190,7 +216,7 @@ def groups(boxes: list[dict], tight: np.ndarray, seed: int = 0) -> list[dict]:
     classes = np.array([b["class"] for b in boxes])
     entries = np.array([b["entry"] for b in boxes])
     shown = []
-    for cls, quota in QUOTA.items():
+    for cls, wanted in quota.items():
         rows = np.flatnonzero(classes == cls)
         if len(rows) < 8:
             continue
@@ -215,8 +241,27 @@ def groups(boxes: list[dict], tight: np.ndarray, seed: int = 0) -> list[dict]:
                     },
                 )
             )
-        shown += [g for _, g in sorted(ranked, key=lambda r: -r[0])[:quota]]
+        shown += [g for _, g in sorted(ranked, key=lambda r: -r[0])[:wanted]]
     return shown
+
+
+def answered(paths: list[Path]) -> set[tuple[str, str]]:
+    """``(entry, class)`` of every box earlier sheets showed in a card: their
+    saved answers, or the pages themselves while unanswered."""
+    import re
+
+    found = set()
+    for path in paths:
+        text = path.read_text()
+        if path.suffix == ".html":
+            cards = json.loads(
+                re.search(r"const CARDS = (\[.*?\]);\n", text, re.DOTALL).group(1)
+            )
+        else:
+            cards = json.loads(text)["cards"]
+        for card in cards:
+            found |= {(b["entry"], b["class"]) for b in card["boxes"]}
+    return found
 
 
 def examples(group: dict, boxes: list[dict]) -> list[int]:
@@ -238,9 +283,42 @@ def examples(group: dict, boxes: list[dict]) -> list[int]:
     return chosen
 
 
-def sheet(out: Path, boxes: list[dict], shown: list[dict]) -> Path:
+TICK_SCRIPT = """
+document.querySelectorAll(".tiles img").forEach((tile) => tile.addEventListener("click", () => {
+  tile.classList.toggle("off");
+  document.dispatchEvent(new Event("change"));
+}));
+const plainCollect = collect;
+collect = function () {
+  const got = plainCollect();
+  for (const card of got.cards) {
+    const el = document.querySelector(`.card[data-id="${card.id}"]`);
+    card.wrong = [...el.querySelectorAll(".tiles img.off")].map((t) => Number(t.dataset.k));
+  }
+  return got;
+};
+try {
+  const saved = JSON.parse(localStorage.getItem(KEY) || "null");
+  if (saved) for (const card of saved.cards) for (const k of card.wrong || [])
+    document.querySelector(`.card[data-id="${card.id}"] img[data-k="${k}"]`)?.classList.add("off");
+} catch (e) {}
+"""
+"""With ``ticks``: a click on a picture marks it wrong (``wrong``: the
+card's box indexes), so a group with a few wrong pictures still gives the
+rest."""
+
+
+def sheet(
+    out: Path,
+    boxes: list[dict],
+    shown: list[dict],
+    file: str = "selfcheck.json",
+    ticks: bool = False,
+    note: str | None = None,
+) -> Path:
     """The yes/no sheet (see the module), its pictures from the 720p
-    source."""
+    source; with ``ticks`` each picture can be marked wrong
+    (:data:`TICK_SCRIPT`)."""
     from agentzero.detect.check import STYLE
 
     picks = [examples(group, boxes) for group in shown]
@@ -252,7 +330,8 @@ def sheet(out: Path, boxes: list[dict], shown: list[dict]) -> Path:
             buf = io.BytesIO()
             crops[i].save(buf, "JPEG", quality=88)
             tiles.append(
-                f'<img alt="" src="data:image/jpeg;base64,{base64.b64encode(buf.getvalue()).decode()}">'
+                f'<img alt="" data-k="{group["members"].index(i)}" '
+                f'src="data:image/jpeg;base64,{base64.b64encode(buf.getvalue()).decode()}">'
             )
         name = group["class"].replace("_", " ")
         cards.append(
@@ -261,6 +340,7 @@ def sheet(out: Path, boxes: list[dict], shown: list[dict]) -> Path:
                 "class": group["class"],
                 "members": len(group["members"]),
                 "jobs": group["jobs"],
+                "shown": [group["members"].index(i) for i in picked],
                 "boxes": [
                     {
                         key: boxes[i][key]
@@ -290,16 +370,28 @@ def sheet(out: Path, boxes: list[dict], shown: list[dict]) -> Path:
     <input type="text" name="note" placeholder="What they are instead (optional)"></div>
 </section>"""
         )
-    note = (
+    if ticks and note is None:
+        note = (
+            f"{len(cards)} groups of boxes the detector drew on your training sessions and Azu's "
+            "training jobs, grouped by how they look. Yes when every red box of a card is the class "
+            "written on it (or the part its boxes hold: a Scrapper's front plate, a Steel Eel's head). "
+            "Click a picture whose box is wrong to mark it: a yes then keeps the rest of the group, a "
+            "no keeps the pictures you left unmarked. Your answers stay in this browser; Save writes "
+            f"{file}."
+        )
+    note = note or (
         f"{len(cards)} groups of boxes the detector drew on your training sessions and Azu's training "
         "jobs, each a class it learned from your 15-second Smokeyard clip, grouped by how they look. "
         "Yes when every red box of a card is the class written on it, no when any is not (say what in "
         "the note). A yes makes all the group's boxes labels, on many stages. Your answers stay in "
-        "this browser; Save writes selfcheck.json."
+        f"this browser; Save writes {file}."
     )
     script = W.YES_NO_SCRIPT.replace("%CARDS%", json.dumps(cards)).replace(
         "agentone-weak-aim-", "agentone-selfcheck-"
     )
+    if ticks:
+        script = script.replace("function collect()", "let collect = function ()", 1)
+        script += TICK_SCRIPT
     page = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -307,18 +399,147 @@ def sheet(out: Path, boxes: list[dict], shown: list[dict]) -> Path:
 .tiles {{ display: flex; flex-wrap: wrap; gap: 4px; }}
 .tiles img {{ width: 160px; height: 160px; border-radius: 4px; }}
 .answer {{ display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin-top: 8px; }}
-.answer input[type=text] {{ max-width: 360px; }}</style></head>
-<body data-file="selfcheck.json" data-run="selfcheck-0">
+.answer input[type=text] {{ max-width: 360px; }}
+.tiles img.off {{ opacity: 0.35; outline: 3px solid var(--bad); }}</style></head>
+<body data-file="{file}" data-run="{Path(file).stem}-0">
 <header><h1>Detector's boxes</h1><span class="note">{html.escape(note)}</span>
 <span class="count" id="count"></span>
-<button class="primary" id="save">Save selfcheck.json</button></header>
+<button class="primary" id="save">Save {file}</button></header>
 <main>{"".join(cards_html)}
 </main>
 <script>{script}</script></body></html>
 """
-    path = out / "selfcheck.html"
+    path = out / f"{Path(file).stem}.html"
     path.write_text(page)
     return path
+
+
+def kept_boxes(card: dict) -> list[dict]:
+    """The boxes of an answered card that become labels: a yes keeps every
+    box but the pictures marked wrong; a no with pictures marked wrong keeps
+    the other pictures shown (each looked at), a plain no nothing."""
+    wrong = set(card.get("wrong") or [])
+    if card.get("answer") == "yes":
+        return [b for i, b in enumerate(card["boxes"]) if i not in wrong]
+    if card.get("answer") == "no" and wrong:
+        shown = set(card.get("shown") or []) - wrong
+        return [b for i, b in enumerate(card["boxes"]) if i in shown]
+    return []
+
+
+def wrong_boxes(card: dict) -> list[dict]:
+    """The boxes of an answered card's pictures marked wrong: not its class
+    (what they are, nobody said)."""
+    wrong = set(card.get("wrong") or [])
+    return [b for i, b in enumerate(card["boxes"]) if i in wrong]
+
+
+def labels(answers: list[dict], out: Path, checkpoint: Path) -> list[dict]:
+    """The training frames of the answered cards of saved sheets (``cards``
+    with ``answer`` and ``boxes``; :func:`kept_boxes`, and
+    :func:`wrong_boxes` as negatives), their pictures under ``out``, in the
+    pseudo-boxes' manifest format
+    (:func:`agentzero.detect.pseudo.write_manifest`)."""
+    return frames_of_boxes(
+        [box | {"by": "selfcheck"} for card in answers for box in kept_boxes(card)],
+        out,
+        checkpoint,
+        [box for card in answers for box in wrong_boxes(card)],
+    )
+
+
+@torch.no_grad()
+def frames_of_boxes(
+    boxes: list[dict],
+    out: Path,
+    checkpoint: Path,
+    negatives: list[dict] | None = None,
+) -> list[dict]:
+    """Training frames of labels on store frames (``entry``, ``frame``,
+    ``class``, ``x``, ``y``, ``w``, ``h``, ``by``): each frame decoded once
+    at the source's size under ``out``, its labels, and the other things a
+    detector finds there (``checkpoint``, :data:`IGNORE_SCORE` or more) as
+    ignore regions of their class; frames of held-out sources left out.
+    ``negatives`` (boxes a person said are not their class) make ignore
+    regions of every class but theirs, so their class learns them as
+    background there."""
+    from torchvision.ops import box_iou
+
+    from agentzero.detect.check import one_a_place
+    from agentzero.detect.data import SMALL
+    from agentzero.detect.dense import pictures_720
+    from agentzero.detect.model import Detector
+
+    by_frame: dict[tuple[str, int], list[dict]] = {}
+    for box in boxes:
+        by_frame.setdefault((box["entry"], int(box["frame"])), []).append(box)
+    not_this: dict[tuple[str, int], list[dict]] = {}
+    for box in negatives or []:
+        key = (box["entry"], int(box["frame"]))
+        not_this.setdefault(key, []).append(box)
+        by_frame.setdefault(key, [])
+    keys = sorted(by_frame)
+    rows = list(range(len(keys)))
+    pictures = pictures_720(keys, out / "frames", rows)
+    detector = Detector(checkpoint)
+    detector.load("cuda" if torch.cuda.is_available() else "cpu")
+    held = pseudo.held_out_sources()
+    frames = []
+    for row, (entry, frame) in zip(rows, keys, strict=True):
+        source = (
+            f"session:{entry.split('/')[1]}"
+            if entry.startswith("sessions/")
+            else f"video:{entry.split('/')[0]}"
+        )
+        if source in held:
+            continue
+        image = pictures[row]
+        found = one_a_place(
+            detector.detect(
+                torch.from_numpy(np.asarray(image).copy()).permute(2, 0, 1)[None],
+                IGNORE_SCORE,
+            )[0]
+        )
+
+        def xyxy(b: dict) -> list[float]:
+            return [b["x"], b["y"], b["x"] + b["w"], b["y"] + b["h"]]
+
+        mine = [
+            {k: b[k] for k in ("class", "x", "y", "w", "h", "by")}
+            for b in by_frame[(entry, frame)]
+        ]
+        have = torch.tensor([xyxy(b) for b in mine]).reshape(-1, 4)
+        nots = not_this.get((entry, frame), [])
+        ignore, spare = [], []
+        for box in found:
+            here = torch.tensor([xyxy(box)])
+            if len(have) and box_iou(here, have).max() >= 0.5:
+                continue
+            if any(
+                n["class"] == box["class"]
+                and box_iou(here, torch.tensor([xyxy(n)]))[0, 0] >= 0.5
+                for n in nots
+            ):
+                continue
+            ignore.append([box["x"], box["y"], box["w"], box["h"]])
+            spare.append("small" if box["class"] in SMALL else [box["class"]])
+        for n in nots:
+            ignore.append([n["x"], n["y"], n["w"], n["h"]])
+            spare.append([c for c in detector.classes if c != n["class"]])
+        frames.append(
+            {
+                "entry": entry,
+                "frame": frame,
+                "source": source,
+                "split": "train",
+                "size": list(image.size),
+                "picture": f"frames/{entry}/{frame:05d}.jpg",
+                "boxes": mine,
+                "ignore": ignore,
+                "spare": spare,
+            }
+        )
+    return frames
 
 
 def main() -> None:
@@ -333,23 +554,70 @@ def main() -> None:
         nargs="+",
         default=[W.OUT / "aim-detections.jsonl", W.OUT / "aim-detections-azu.jsonl"],
     )
+    parser.add_argument(
+        "--quota",
+        nargs="+",
+        default=[],
+        help="CLASS=CARDS for each class to show (default: the lesser Salmonids, eggs, players)",
+    )
+    parser.add_argument("--min-score", type=float, default=MIN_SCORE)
+    parser.add_argument(
+        "--exclude",
+        type=Path,
+        nargs="*",
+        default=[],
+        help="answered sheets: no class is shown again in a job where they showed it",
+    )
+    parser.add_argument(
+        "--file", default="selfcheck.json", help="what the page saves (and its name)"
+    )
+    parser.add_argument(
+        "--ticks", action="store_true", help="each picture can be marked wrong"
+    )
+    parser.add_argument(
+        "--answers",
+        type=Path,
+        nargs="+",
+        help="saved sheets (selfcheck.json): write their yes cards as labels",
+    )
+    parser.add_argument(
+        "--checkpoint",
+        type=Path,
+        help="with --answers: the detector whose other boxes are ignore regions",
+    )
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
-    boxes = boxes_of(args.detections)
+    if args.answers:
+        cards = [
+            c for path in args.answers for c in json.loads(path.read_text())["cards"]
+        ]
+        frames = labels(cards, args.out, args.checkpoint)
+        pseudo.write_manifest(frames, args.out / "pseudo.jsonl")
+        count = sum(len(f["boxes"]) for f in frames)
+        print(
+            f"done; {count} labels on {len(frames)} frames: {args.out / 'pseudo.jsonl'}"
+        )
+        return
+    quota = (
+        {c: int(n) for c, n in (q.split("=") for q in args.quota)}
+        if args.quota
+        else QUOTA
+    )
+    boxes = boxes_of(args.detections, quota, args.min_score, answered(args.exclude))
     print(
         "boxes:",
-        {c: sum(1 for b in boxes if b["class"] == c) for c in QUOTA},
+        {c: sum(1 for b in boxes if b["class"] == c) for c in quota},
         file=sys.stderr,
     )
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    cache = args.out / "features.npy"
+    cache = args.out / f"{Path(args.file).stem}-features.npy"
     if cache.is_file() and len(np.load(cache)) == len(boxes):
         tight = np.load(cache)
     else:
         tight = embed(boxes, device)
         np.save(cache, tight)
-    shown = groups(boxes, tight)
-    path = sheet(args.out, boxes, shown)
+    shown = groups(boxes, tight, quota=quota)
+    path = sheet(args.out, boxes, shown, args.file, args.ticks)
     print(f"done; {len(shown)} cards: {path}")
 
 

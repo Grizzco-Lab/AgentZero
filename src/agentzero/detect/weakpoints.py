@@ -545,11 +545,13 @@ def detect_store(
     min_score: float = 0.3,
     step: int = 1,
     name: str = "aim-detections.jsonl",
+    batch: int = 32,
 ) -> Path:
     """The detector on the store frames (448 x 252, 10 Hz; every ``step``-th)
-    of ``entries`` inside their waves: ``<out>/<name>``, a line a frame
-    (``entry``, ``frame``, ``boxes`` at ``min_score`` or more, one a place).
-    Entries already there are skipped, so a stopped run goes on."""
+    of ``entries`` inside their waves, ``batch`` at a time: ``<out>/<name>``,
+    a line a frame (``entry``, ``frame``, ``boxes`` at ``min_score`` or more,
+    one a place). Entries already there are skipped, so a stopped run goes
+    on."""
     from torchcodec.decoders import VideoDecoder
 
     from agentzero.detect.check import one_a_place
@@ -574,9 +576,9 @@ def detect_store(
             for start in range(0, len(frames), 64):
                 chunk = frames[start : start + 64].tolist()
                 pictures = decoder.get_frames_at(chunk).data
-                for part in range(0, len(chunk), 32):
-                    found = detector.detect(pictures[part : part + 32], min_score)
-                    for k, boxes in zip(chunk[part : part + 32], found, strict=True):
+                for part in range(0, len(chunk), batch):
+                    found = detector.detect(pictures[part : part + batch], min_score)
+                    for k, boxes in zip(chunk[part : part + batch], found, strict=True):
                         lines.append(
                             {"entry": name, "frame": k, "boxes": one_a_place(boxes)}
                         )
@@ -1017,6 +1019,9 @@ def main() -> None:
     parser.add_argument("--azu", action="store_true", help="detect: Azu's store jobs")
     parser.add_argument("--step", type=int, default=1, help="detect: every n-th frame")
     parser.add_argument(
+        "--batch", type=int, default=32, help="detect: frames run at a time"
+    )
+    parser.add_argument(
         "--every",
         type=int,
         default=1,
@@ -1044,7 +1049,14 @@ def main() -> None:
                 p.parent for p in (STORE / "sessions").glob("*/*/meta.json")
             )
             name = "aim-detections.jsonl"
-        detect_store(args.checkpoint, args.out, entries, step=args.step, name=name)
+        detect_store(
+            args.checkpoint,
+            args.out,
+            entries,
+            step=args.step,
+            name=name,
+            batch=args.batch,
+        )
         print("done; detections in", args.out / name)
     else:
         found = kills(args.out / "aim-detections.jsonl")

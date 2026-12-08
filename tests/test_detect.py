@@ -160,6 +160,23 @@ def test_average_precision():
     assert plain.ap50 == pytest.approx((51 + 50 * 2 / 3) / 101, abs=0.01)
     ignored = evaluate(dets, gts, ["chum"], [[(0, [50, 50, 60, 60])]])[0]
     assert ignored.ap50 == pytest.approx(1.0) and ignored.detections == 3
+    # Counted from a score: right and wrong boxes, precision and recall
+    at = evaluate(dets, gts, ["chum"], threshold=0.7)[0]
+    assert (at.tp, at.fp) == (1, 1)
+    assert at.precision == pytest.approx(0.5) and at.recall == pytest.approx(0.5)
+    assert evaluate(dets, gts, ["chum"], threshold=0.95)[0].precision != 0.5
+
+
+def test_gate_scores_a_boxed_class_only():
+    from agentzero.detect.data import Box, LabeledFrame
+    from agentzero.detect.gate import boxed_only
+
+    frame = LabeledFrame(
+        "s", "video-01", 3, [Box("stinger", 0.4, 0.2, 0.2, 0.5)], unlabeled=["chum"]
+    )
+    held = boxed_only(frame)
+    assert "stinger" not in held.unlabeled
+    assert {"player", "golden_egg", "chum"} <= set(held.unlabeled)
 
 
 def test_degrade():
@@ -558,3 +575,66 @@ def test_dense_window_and_examples():
     boxes = [{"entry": e} for e in ["a", "a", "a", "b", "c"]]
     # One a job first, then a second
     assert examples({"members": [0, 1, 2, 3, 4]}, boxes)[:3] == [0, 3, 4]
+
+
+def test_selfcheck_kept_boxes():
+    from agentzero.detect.selfcheck import kept_boxes
+
+    boxes = [{"entry": "e", "frame": k, "class": "chum"} for k in range(5)]
+    card = {"boxes": boxes, "shown": [0, 1, 2]}
+    assert kept_boxes(card | {"answer": "yes"}) == boxes
+    assert kept_boxes(card | {"answer": "yes", "wrong": [1]}) == [
+        boxes[0],
+        *boxes[2:],
+    ]
+    # A no keeps only the pictures looked at and not marked wrong
+    assert kept_boxes(card | {"answer": "no", "wrong": [1]}) == [boxes[0], boxes[2]]
+    assert kept_boxes(card | {"answer": "no"}) == []
+    assert kept_boxes(card | {"answer": None}) == []
+
+
+def test_add_named():
+    from agentzero.detect.pseudo import add_named
+
+    frame = {
+        "entry": "e",
+        "frame": 1,
+        "split": "train",
+        "size": [1280, 720],
+        "boxes": [],
+        "ignore": [[0.1, 0.1, 0.05, 0.08], [0.5, 0.5, 0.05, 0.08]],
+        "spare": [["golden_egg"], "small"],
+    }
+    egg = {
+        "class": "golden_egg",
+        "x": 0.09,
+        "y": 0.09,
+        "w": 0.06,
+        "h": 0.1,
+        "score": 0.4,
+    }
+    found = [
+        {
+            "entry": "e",
+            "frame": 1,
+            "boxes": [
+                egg,
+                # over a mask nobody named an egg
+                egg | {"x": 0.49, "y": 0.49},
+                # too low
+                egg | {"score": 0.1},
+                # two eggs wide
+                egg | {"w": 0.12},
+            ],
+        }
+    ]
+    assert add_named([frame], found) == 1
+    assert frame["boxes"] == [egg | {"by": "named"}]
+
+
+def test_selfcheck_wrong_boxes():
+    from agentzero.detect.selfcheck import wrong_boxes
+
+    boxes = [{"entry": "e", "frame": k, "class": "scrapper"} for k in range(4)]
+    assert wrong_boxes({"boxes": boxes, "answer": "no", "wrong": [2]}) == [boxes[2]]
+    assert wrong_boxes({"boxes": boxes, "answer": "yes"}) == []

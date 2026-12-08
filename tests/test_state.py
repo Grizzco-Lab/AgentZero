@@ -614,3 +614,307 @@ def test_hit_soon_from_the_damage_group():
     assert np.isnan(out[20]) and np.isnan(out[40])  # on now
     assert np.isnan(out[60])  # the next pass frame is 4 s away
     assert np.isnan(out[1]) and np.isnan(train.hit_soon(None, 1, 5)).all()
+
+
+def test_waves_names_rotations_and_modes():
+    from datetime import date
+
+    from agentzero.state import waves
+
+    # a name's letters match themselves shifted, not a name of other extent
+    mask = np.zeros((64, 448), np.float32)
+    mask[20:40, 30:150] = 255.0
+    mask[25:35, 60:70] = 0.0
+    shifted = np.roll(mask, 2, axis=1)
+    longer = mask.copy()
+    longer[20:40, 150:260] = 255.0
+    assert waves.name_similarity(shifted, mask) > 0.95
+    assert waves.name_similarity(longer, mask) == 0.0
+    speck = mask.copy()
+    speck[10:16, 400:404] = 255.0  # a light far right of the name
+    assert waves.letters_extent(speck) == waves.letters_extent(mask)
+    # the box reader's wider rule: a low best with a wide lead
+    assert waves.ranked({"a": 0.74, "b": 0.5}, 0.745, 0.03, wide=True)["key"] == "a"
+    assert waves.ranked({"a": 0.74, "b": 0.7}, 0.745, 0.03, wide=True)["key"] is None
+    assert waves.lobby({"retry": 0.95, "matchmaking": 0.1}) == "private"
+    assert waves.lobby({"catalog": 0.9}) == "public"
+    assert waves.lobby({"private": 0.6}) is None
+
+    def job(k, weapons_read, stage=None, mode="normal"):
+        return (
+            {
+                "kind": "corpus",
+                "id": "v",
+                "job": k,
+                "date": "2025-01-01",
+                "waves": [
+                    {"wave": w + 1, "start_s": 100.0 * w, "end_s": 100.0 * w + 90}
+                    for w in range(3)
+                ],
+            },
+            weapons_read,
+            stage,
+            mode,
+        )
+
+    rows = [
+        job(0, ["A", "B", "C"], "Cop_Shakeup"),
+        job(1, ["D", "A"]),
+        job(2, ["B", "C"], "Cop_Shakeup"),
+        job(3, ["C", "D"]),
+        job(4, ["E", "F"]),  # a fifth weapon: the next rotation
+        job(5, ["F", "G"], "Cop_Shakeship"),
+        job(6, ["A", "B"], mode="private"),
+    ]
+    seq = [r[0] for r in rows]
+    info = {
+        "big_runs": [],
+        "weapons": {
+            waves.job_name(j): {str(i + 1): {"key": k} for i, k in enumerate(keys)}
+            for j, keys, _, _ in rows
+        },
+        "stage_read": {waves.job_name(j): s for j, _, s, _ in rows if s},
+    }
+    modes = {waves.job_name(j): {"mode": m} for j, _, _, m in rows}
+    assert waves.rotations(seq, modes, info) == [[0, 1, 2, 3], [4, 5], [6]]
+    copies = waves.copied_stages(seq, modes, info)
+    assert (
+        copies["v/job-01"]["key"] == "Cop_Shakeup"
+        and copies["v/job-01"]["confidence"] == 0.85
+    )
+    assert (
+        copies["v/job-03"]["confidence"] == 0.75
+    )  # one side, its two weapons the window's
+    assert copies["v/job-04"]["key"] == "Cop_Shakeship"
+    assert "v/job-06" not in copies  # a private job takes no stage
+    # modes: five waves, a Big Run stage on its date, the private room
+    stages = {
+        "Cop_Section": {"en": "Barnacle & Dime", "big_run": True},
+        "Cop_Shakeup": {"en": "Spawning Grounds", "big_run": False},
+    }
+    info |= {
+        "stages": stages,
+        "eggstra": [],
+        "public_stages": {},
+        "big_runs": [
+            {
+                "start": date(2025, 12, 13),
+                "end": date(2025, 12, 15),
+                "stage": "Barnacle & Dime",
+            }
+        ],
+    }
+    five = dict(
+        seq[0], waves=[{"wave": w, "start_s": 0.0, "end_s": 1.0} for w in range(1, 6)]
+    )
+    assert waves.job_mode(five, None, {}, info)["mode"] == "eggstra"
+    big = dict(seq[0], date="2025-12-13")
+    assert waves.job_mode(big, "Cop_Section", {}, info)["confidence"] == 0.99
+    assert (
+        waves.job_mode(seq[0], "Cop_Shakeup", {"seen": "private"}, info)["mode"]
+        == "private"
+    )
+    assert (
+        waves.job_mode(seq[0], "Cop_Shakeup", {"seen": "public"}, info)["mode"]
+        == "normal"
+    )
+
+
+def test_intros_tide_slots_and_messages():
+    from agentzero.state import intros
+
+    rng = np.random.default_rng(0)
+
+    def scene() -> np.ndarray:
+        """Blocks of ink, ground and sea colours, at the tide crop's size."""
+        palette = np.array(
+            [(240, 110, 30), (230, 60, 140), (60, 50, 40), (200, 220, 40), (40, 90, 80)]
+        )
+        blocks = palette[rng.integers(0, len(palette), (5, 16))]
+        return np.kron(blocks, np.ones((40, 40, 1)))[:190, :640].astype(np.float32)
+
+    def graphic(level: str) -> np.ndarray:
+        """The tide graphic over a scene: a grey skyline, green water whose
+        wavy line stands at ``level``."""
+        pic = scene()
+        y0 = intros.TIDE_BOX[0]
+        line = (intros.TIDE_LEVELS[level] - y0) / 2
+        rows, cols = np.mgrid[0:190, 0:640]
+        water = rows >= line + 5 * np.sin(cols / 15.5)
+        sky = (rows >= 25 + 10 * (cols // 90 % 3)) & ~water
+        for where, colour, alpha in (
+            (sky, (225, 225, 225), 0.5),
+            (water, (20, 150, 60), 0.55),
+        ):
+            pic[where] = (1 - alpha) * pic[where] + alpha * np.array(colour)
+        return pic.clip(0, 255).astype(np.uint8)
+
+    for level in intros.TIDE_LEVELS:
+        crops = [graphic(level) for _ in range(3)] + [None]
+        read = intros.tide_read(intros.tide_steps(crops))
+        assert read["key"] == level, (level, read)
+    # a scene without the graphic reads no tide
+    assert (
+        intros.tide_read(intros.tide_steps([scene().astype(np.uint8)]))["key"] is None
+    )
+
+    # Grizzco's message: the letters' mask, alike when shifted, unlike another line
+    def message(spots: list[tuple[int, int, int]], dx: int = 0) -> np.ndarray:
+        crop = np.full((180, 800, 3), 35, np.uint8)
+        y0, _, x0, _ = intros.TEXT
+        for y, x, w in spots:
+            crop[y0 + y : y0 + y + 18, x0 + x + dx : x0 + x + dx + w] = (245, 245, 245)
+        return crop
+
+    line_a = [(20, 40 + 40 * i, 24) for i in range(12)] + [
+        (55, 40 + 50 * i, 30) for i in range(8)
+    ]
+    line_b = [(38, 60 + 70 * i, 40) for i in range(7)]
+    k, mask_a = intros.best_message([None, message(line_a[:6]), message(line_a)])
+    assert k == 2  # the frame typed furthest
+    shifted = intros.text_mask(message(line_a, dx=4))
+    mask_b = intros.text_mask(message(line_b))
+    assert intros.message_similarity(shifted, mask_a) > 0.9
+    assert intros.message_similarity(mask_b, mask_a) < 0.5
+    refs = intros.mask_templates([mask_a, mask_b])
+    assert intros.message_read(shifted, ["boss", "mothership"], refs)["key"] == "boss"
+    assert (
+        intros.message_read(mask_b, ["boss", "mothership"], refs)["key"] == "mothership"
+    )
+    blank = intros.text_mask(message([]))
+    assert intros.message_read(blank, ["boss", "mothership"], refs)["key"] is None
+
+    # the crew's icons: three weapons on tiles, one of them twice
+    s = intros.HUD_SIZE
+    icons = []
+    for colour, shape in (
+        ((220, 30, 30), "bar"),
+        ((30, 60, 230), "ell"),
+        ((250, 250, 250), "ring"),
+    ):
+        rgba = np.zeros((s, s, 4), np.uint8)
+        yy, xx = np.mgrid[0:s, 0:s]
+        if shape == "bar":
+            on = np.abs(yy - (s - xx)) < 5
+        elif shape == "ell":
+            on = ((xx > 10) & (xx < 18) & (yy > 6)) | (
+                (yy > 34) & (yy < 42) & (xx > 10)
+            )
+        else:
+            r = np.hypot(yy - s / 2, xx - s / 2)
+            on = (r > 12) & (r < 19)
+        rgba[on] = (*colour, 255)
+        rgba[on & (yy < s // 2)] = (*[c // 3 for c in colour], 255)  # a second tone
+        icons.append(rgba)
+    bank = intros.hud_bank(icons)
+
+    def hud(order: list[int]) -> np.ndarray:
+        h0, h1, x0, x1 = intros.HUD_BOX
+        crop = np.full((h1 - h0, x1 - x0, 3), 25, np.uint8)
+        for slot, weapon in enumerate(order):
+            cx = intros.HUD_CENTERS[slot] - x0
+            cy = intros.HUD_ROW - h0
+            crop[cy - 25 : cy + 25, cx - 21 : cx + 21] = (200, 80, 30)  # the tile
+            icon = icons[weapon].astype(np.float32)
+            alpha = icon[..., 3:] / 255
+            box = crop[cy - s // 2 : cy + s // 2, cx - s // 2 : cx + s // 2]
+            box[:] = (alpha * icon[..., :3] + (1 - alpha) * box).astype(np.uint8)
+        return crop
+
+    first = intros.slot_scores(hud([1, 0, 2, 1]), bank)
+    assert [int(np.argmax(row)) for row in first] == [1, 0, 2, 1]
+    assert intros.holders(first, 1) == {0, 3}  # two players hold it
+    second = intros.slot_scores(hud([2, 1, 1, 0]), bank)
+    # wave 1's banner names weapon 1 (slots 0 and 3), wave 2's weapon 2: slot 0
+    anchor = intros.player_slot({1: first, 2: second}, {1: 1, 2: 2})
+    assert anchor == {"slot": 0, "wave": 1, "candidates": [0]}
+    keys = ["a", "b", "c"]
+    assert intros.slot_wave(second, 0, 2, keys)["agree"] is True
+    third = intros.slot_scores(hud([2, 0, 1, 1]), bank)
+    told = intros.slot_wave(third, 0, 0, keys)  # the banner's weapon is in slot 1
+    assert told["agree"] is False and told["banner_slot"] == 1 and told["key"] == "c"
+    assert intros.slot_wave(third, 0, None, keys)["agree"] is None
+    # a player down: a grey cross on a dark tile, never a disagreement
+    downed = hud([2, 0, 1, 1])
+    h0, _, x0, _ = intros.HUD_BOX
+    cx, cy = intros.HUD_CENTERS[0] - x0, intros.HUD_ROW - h0
+    downed[cy - 25 : cy + 25, cx - 24 : cx + 24] = (45, 45, 48)
+    downed[np.arange(cy - 20, cy + 20), np.arange(cx - 20, cx + 20)] = (150, 150, 150)
+    assert intros.tiles_down(downed) == [True, False, False, False]
+    scores, down = intros.wave_slots(
+        np.stack([downed] * 3), np.array([1.0, 2.0, np.nan]), bank
+    )
+    assert down == [True, False, False, False]
+    told = intros.slot_wave(scores, 0, 0, keys, down)
+    assert told["agree"] is None and told["down"]
+
+    # the labels: the tide checked against the message, the event, the weapon
+    steps = {"high": 40.0, "normal": 1.0, "low": -3.0}
+    assert intros.tide_label(False, {"steps": steps, "t": 1.0}, None)["key"] == "high"
+    low = {"steps": {"high": 1.0, "normal": 2.0, "low": 30.0}, "t": 1.0}
+    assert intros.tide_label(False, low, "low")["confidence"] == 0.99
+    clash = intros.tide_label(False, {"steps": steps, "t": 1.0}, "low")
+    assert clash["key"] == "low" and clash["conflict"]
+    assert intros.tide_label(False, low, "not_low")["conflict"]
+    assert (
+        intros.tide_label(False, {"steps": steps, "t": 1.0}, "not_low")["confidence"]
+        == 0.97
+    )
+    assert intros.message_tide("griller", "normal") == "not_low"
+    assert intros.message_tide("griller", "big_run") is None
+    assert intros.message_tide("cohock_charge", "big_run") == "low"
+    assert intros.tide_label(True, low, None)["key"] is None
+    read = {
+        "key": "mothership",
+        "score": 0.95,
+        "second": "boss",
+        "second_score": 0.4,
+        "t": 9.0,
+    }
+    assert intros.event_label(False, read)["key"] == "CoopEvent_Hakobiya"
+    assert intros.event_label(False, read | {"key": "boss"})["key"] == "none"
+    assert intros.event_label(True, None)["key"] == "none"
+    assert (
+        intros.event_label(False, {"key": None, "score": None, "t": 9.0})["key"] is None
+    )
+    items = {"Shooter_Normal_Coop": {"names": {"en": "Splattershot"}}}
+    slot = {
+        "slot": 2,
+        "key": "Shooter_Normal_Coop",
+        "score": 0.9,
+        "second": "x",
+        "second_score": 0.5,
+        "agree": None,
+        "t": [1.0],
+    }
+    weapon = {"key": None, "class": None, "confidence": 0.0, "source": "unread"}
+    assert intros.weapon_check(weapon, slot, items) == ["weapon from the HUD"]
+    assert weapon["key"] == "Shooter_Normal_Coop" and weapon["confidence"] == 0.8
+    banner = {"key": "Roller_Normal_Coop", "confidence": 0.99, "source": "banner"}
+    assert intros.weapon_check(banner, slot | {"agree": True}, items) == []
+    assert banner["confidence"] == 0.99 and banner["hud"]["agree"] is True
+    assert intros.weapon_check(banner, slot | {"agree": False}, items) == [
+        "slot and banner disagree"
+    ]
+    assert banner["confidence"] == 0.6 and banner["hud"]["slot"] == 2
+    assert intros.clock(65.4) == "1:05" and intros.clock(3725) == "1:02:05"
+
+
+def test_a_wave_read_with_nothing_to_read_keeps_every_array(tmp_path):
+    import subprocess
+
+    from agentzero.state import waves
+
+    video = tmp_path / "v.mp4"
+    subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+         "testsrc2=size=1280x720:rate=30", "-t", "2", "-pix_fmt", "yuv420p", str(video)],
+        check=True,
+    )  # fmt: skip
+    # Its only wave is the extra one, after the video's end: no lead-in, no banner
+    job = {"video": str(video), "waves": [{"wave": 4, "start_s": 50.0, "extra": True}]}
+    arrays = waves.read_job(job, {})
+    assert {"lead_t", "lead_logo", "title", "ban_wave", "box", "box_idx"} <= set(arrays)
+    path = tmp_path / "job.npz"
+    np.savez(path, meta=np.asarray("{}"), **arrays)
+    assert waves.wave_weapons(np.load(path), [], [], {}) == {}

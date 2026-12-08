@@ -224,6 +224,7 @@ class Detector:
         }
 
     @torch.no_grad()
+    @torch.no_grad()
     def detect(self, frames: torch.Tensor, min_score: float) -> list[list[dict]]:
         """Boxes on uint8 ``[B, 3, H, W]`` frames (any size), in float32
         as the network was trained."""

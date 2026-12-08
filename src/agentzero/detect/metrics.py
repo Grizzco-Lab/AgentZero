@@ -29,7 +29,10 @@ OPERATING_PRECISION = 0.8
 @dataclass
 class ClassResult:
     """One class's numbers: ``recall_p80`` is the most recall reached at
-    :data:`OPERATING_PRECISION` or more at IoU 0.5 (NaN without truth)."""
+    :data:`OPERATING_PRECISION` or more at IoU 0.5 (NaN without truth);
+    ``tp`` and ``fp`` count the detections at the score threshold
+    :func:`evaluate` was given, or more, that match a truth at IoU 0.5 and
+    that match none (the spared ones left out)."""
 
     name: str
     truths: int
@@ -37,6 +40,19 @@ class ClassResult:
     ap50: float
     ap: float
     recall_p80: float = float("nan")
+    tp: int = 0
+    fp: int = 0
+
+    @property
+    def precision(self) -> float:
+        """Precision at the threshold (NaN without a detection there)."""
+        found = self.tp + self.fp
+        return self.tp / found if found else float("nan")
+
+    @property
+    def recall(self) -> float:
+        """Recall at the threshold (NaN without truth)."""
+        return self.tp / self.truths if self.truths else float("nan")
 
 
 def covers(boxes: torch.Tensor, regions: torch.Tensor) -> torch.Tensor:
@@ -96,8 +112,9 @@ def evaluate(
     truths: list[list[tuple[int, list[float]]]],
     classes: list[str],
     ignores: list[list[tuple]] | None = None,
+    threshold: float = 0.5,
 ) -> list[ClassResult]:
-    """AP per class over pictures.
+    """AP per class over pictures, and the counts at a score threshold.
 
     Args:
         detections: per picture, ``(class index, score, xyxy)``.
@@ -110,6 +127,8 @@ def evaluate(
             (:func:`covers`, a thing nobody boxed); ``"frame"`` (no box),
             anywhere on the picture (a person said one was missed). A pair
             ``(class index, xyxy)`` is ``"cover"`` for -1, else ``"iou"``.
+        threshold: the score from which :attr:`ClassResult.tp` and
+            :attr:`ClassResult.fp` count a detection.
     """
     if ignores is None:
         ignores = [[] for _ in truths]
@@ -164,8 +183,8 @@ def evaluate(
     for c, name in enumerate(classes):
         truth_count = sum(1 for picture in truths for k, _ in picture if k == c)
         det_count = sum(1 for picture in detections for k, _, _ in picture if k == c)
-        aps, operating = [], float("nan")
-        for threshold in THRESHOLDS:
+        aps, operating, tp, fp = [], float("nan"), 0, 0
+        for iou_threshold in THRESHOLDS:
             scores, matched = [], []
             for per_class in pictures:
                 if c not in per_class:
@@ -177,19 +196,30 @@ def evaluate(
                     for g in range(gt_count):
                         if not taken[g] and ious[d][g] > best_iou:
                             best, best_iou = g, ious[d][g]
-                    hit = best >= 0 and best_iou >= threshold
+                    hit = best >= 0 and best_iou >= iou_threshold
                     if hit:
                         taken[best] = True
-                    elif ig_iou[d] >= threshold or spared[d]:
+                    elif ig_iou[d] >= iou_threshold or spared[d]:
                         continue
                     scores.append(score)
                     matched.append(hit)
             aps.append(_average_precision(scores, matched, truth_count))
-            if threshold == THRESHOLDS[0]:
+            if iou_threshold == THRESHOLDS[0]:
                 operating = recall_at(scores, matched, truth_count, OPERATING_PRECISION)
+                kept = [
+                    m for s, m in zip(scores, matched, strict=True) if s >= threshold
+                ]
+                tp, fp = sum(kept), len(kept) - sum(kept)
         results.append(
             ClassResult(
-                name, truth_count, det_count, aps[0], sum(aps) / len(aps), operating
+                name,
+                truth_count,
+                det_count,
+                aps[0],
+                sum(aps) / len(aps),
+                operating,
+                tp,
+                fp,
             )
         )
     return results

@@ -835,6 +835,50 @@ def write(
     return path
 
 
+TYPICAL = 0.6
+"""Share of a cluster, the most typical first, the naming sheet drew its
+examples from (:func:`agentzero.state.discover.pick_examples`): what a
+name speaks for."""
+
+
+def named_boxes(
+    names: dict, cand: dict[str, np.ndarray], classes: dict[str, str]
+) -> list[dict]:
+    """The candidates of the clusters a saved naming sheet named
+    (``names``: ``{"clusters": {id: {"name", "mixed"}}}``) with a name
+    ``classes`` maps to a class, not mixed, in each cluster's most typical
+    :data:`TYPICAL`: store boxes ``{"entry", "frame", "class", "x", "y",
+    "w", "h", "by": "named"}`` as fractions of the store frame, for
+    :func:`agentzero.detect.selfcheck.frames_of_boxes`."""
+    from agentzero.state.signals import FRAME
+
+    height, width = FRAME
+    found = []
+    for cluster, answer in names["clusters"].items():
+        cls = classes.get(answer.get("name", "").strip().lower())
+        if cls is None or answer.get("mixed"):
+            continue
+        members = np.flatnonzero(cand["label"] == int(cluster))
+        if not len(members):
+            continue
+        cut = np.quantile(cand["similarity"][members], 1 - TYPICAL)
+        for i in members[cand["similarity"][members] >= cut]:
+            x0, y0, x1, y1 = (float(v) for v in cand["box"][i])
+            found.append(
+                {
+                    "entry": str(cand["entry"][i]),
+                    "frame": int(cand["frame"][i]),
+                    "class": cls,
+                    "x": round(x0 / width, 5),
+                    "y": round(y0 / height, 5),
+                    "w": round((x1 - x0) / width, 5),
+                    "h": round((y1 - y0) / height, 5),
+                    "by": "named",
+                }
+            )
+    return found
+
+
 def suggest(group: str) -> tuple[str, ...]:
     return {
         "steelhead": ("Steelhead's bomb",),

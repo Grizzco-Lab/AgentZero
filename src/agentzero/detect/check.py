@@ -190,9 +190,76 @@ def grab(video: Path, t: float, region: dict | None) -> Image.Image | None:
     return Image.open(io.BytesIO(out)).convert("RGB") if out else None
 
 
-def detect(detector: Detector, image: Image.Image, min_score: float) -> list[dict]:
+@torch.no_grad()
+def detect(
+    detector: Detector | list[Detector], image: Image.Image, min_score: float
+) -> list[dict]:
+    """A detector's boxes on a picture, one a place; of several detectors,
+    their boxes together, one a place (the best score keeps a place), each
+    with the detectors that found it (``found_by``, their run folders), so
+    one page checks all of them at once."""
     frame = torch.from_numpy(np.asarray(image).copy()).permute(2, 0, 1)
-    return one_a_place(detector.detect(frame[None], min_score)[0])
+    detectors = detector if isinstance(detector, list) else [detector]
+    boxes = []
+    for d in detectors:
+        name = Path(d.source).parent.name
+        boxes += [b | {"found_by": [name]} for b in d.detect(frame[None], min_score)[0]]
+    kept = one_a_place(boxes)
+    if len(detectors) > 1:
+        for box in kept:
+            here = torch.tensor(
+                [[box["x"], box["y"], box["x"] + box["w"], box["y"] + box["h"]]]
+            )
+            for other in boxes:
+                if other is box or other["class"] != box["class"]:
+                    continue
+                there = torch.tensor(
+                    [
+                        [
+                            other["x"],
+                            other["y"],
+                            other["x"] + other["w"],
+                            other["y"] + other["h"],
+                        ]
+                    ]
+                )
+                if box_iou(here, there)[0, 0] >= 0.5:
+                    box["found_by"] = sorted(
+                        set(box["found_by"]) | set(other["found_by"])
+                    )
+    return kept
+
+
+def load_detectors(checkpoints: list[Path]) -> list[Detector]:
+    """Each checkpoint loaded on the GPU when there is one."""
+    found = []
+    for checkpoint in checkpoints:
+        detector = Detector(checkpoint)
+        detector.load("cuda" if torch.cuda.is_available() else "cpu")
+        found.append(detector)
+    return found
+
+
+def shown_before(paths: list[Path]) -> set[tuple]:
+    """The frames earlier check pages showed (saved checks or the pages
+    themselves): ``(entry, frame)`` or ``("t", source, t)`` each."""
+    import re
+
+    seen = set()
+    for path in paths:
+        text = path.read_text()
+        if path.suffix == ".html":
+            frames = json.loads(
+                re.search(r"const FRAMES = (\[.*?\]);\n", text, re.DOTALL).group(1)
+            )
+        else:
+            frames = json.loads(text)["frames"]
+        for f in frames:
+            if "t" in f:
+                seen.add(("t", f["source"], round(float(f["t"]), 2)))
+            if f.get("entry") is not None:
+                seen.add((f["entry"], int(f["frame"])))
+    return seen
 
 
 def pick(rng: random.Random, frames: list[dict], count: int) -> list[dict]:
@@ -442,20 +509,25 @@ def build(
     min_score: float,
     seed: int,
     per_set: int = PER_SET,
+    also: list[Path] | None = None,
+    exclude: set[tuple] | None = None,
 ) -> list[dict]:
-    """Pick the frames, run the detector on them and write the page."""
+    """Pick the frames, run the detector (and ``also``'s, their boxes
+    together) on them and write the page; frames in ``exclude``
+    (:func:`shown_before`) are never picked."""
     rng = random.Random(seed)
-    detector = Detector(checkpoint)
-    detector.load("cuda" if torch.cuda.is_available() else "cpu")
+    exclude = exclude or set()
+    detector = load_detectors([checkpoint, *(also or [])])
     sets = held_out_frames(folder)
     items = []
     for name in ("sessions", "videos"):
-        frames = sets[name]
+        frames = [f for f in sets[name] if (f["entry"], f["frame"]) not in exclude]
         for f in frames:
             with Image.open(f["path"]) as image:
                 f["boxes"] = detect(detector, image.convert("RGB"), min_score)
         items += pick(rng, frames, per_set)
     video, region, times = test_video_times(rng, per_set * 4)
+    times = [t for t in times if ("t", f"video:{TEST_VIDEO}", t) not in exclude]
     test = []
     for t in times:
         image = grab(video, t, region)
@@ -476,9 +548,18 @@ def build(
         item["size"] = list(image.size)
         item["jpeg"] = jpeg(image)
         item.pop("path", None)
-    run = f"{checkpoint.parent.name}-seed{seed}"
+    names = [checkpoint.parent.name] + [c.parent.name for c in also or []]
+    run = f"{'+'.join(names)}-seed{seed}"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(page(items, str(checkpoint), min_score, run))
+    out.write_text(
+        page(
+            items,
+            " ".join(str(c) for c in [checkpoint, *(also or [])]),
+            min_score,
+            run,
+            out.with_suffix(".json").name if also else "perception-check.json",
+        )
+    )
     return items
 
 
@@ -690,6 +771,20 @@ def main() -> None:
         help="a gate's rows (gate.py --json): pick frames for the classes it cannot measure",
     )
     parser.add_argument("--detections", type=Path, nargs="*", default=[])
+    parser.add_argument(
+        "--also",
+        type=Path,
+        nargs="*",
+        default=[],
+        help="more checkpoints: their boxes join the page's, one a place",
+    )
+    parser.add_argument(
+        "--exclude",
+        type=Path,
+        nargs="*",
+        default=[],
+        help="earlier check pages or saved checks: their frames are not shown again",
+    )
     args = parser.parse_args()
     if args.need:
         items = build_targeted(
@@ -708,6 +803,8 @@ def main() -> None:
             args.min_score,
             args.seed,
             args.per_set,
+            args.also,
+            shown_before(args.exclude),
         )
     boxes = sum(len(i["boxes"]) for i in items)
     print(f"done; {len(items)} frames, {boxes} boxes: {args.out}")

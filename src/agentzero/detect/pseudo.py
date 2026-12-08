@@ -388,6 +388,7 @@ def detect_frames(frames: list[dict], cache: Path, checkpoint: Path) -> list[dic
 
     detector = Detector(checkpoint)
     detector.load("cuda" if torch.cuda.is_available() else "cpu")
+    torch.set_grad_enabled(False)
     found = []
     for frame in frames:
         if frame["split"] != "train":
@@ -440,10 +441,79 @@ def add_detections(frames: list[dict], detections: list[dict]) -> int:
     return added
 
 
+NAMED_CLASSES = ("golden_egg", "basket")
+"""Classes whose detections become labels on a training frame where they
+cover a mask you named so (:func:`add_named`). Checked by eye on 24 random
+crops each of det-b's boxes (score 0.2 or more) on the training frames:
+golden eggs 20 right (the others two eggs in one box, or an egg on a
+back), baskets 22; Chums, Cohocks and players about half (the names of
+rounds 1 to 3 hold their parts, ink and the HUD), so they stay out."""
+
+NAMED_LOW = 0.3
+"""Least score of a detection :func:`add_named` takes."""
+
+EGG_ASPECT = (0.7, 1.4)
+"""A golden egg's box is about square in pixels: wider or taller holds two."""
+
+
+def add_named(
+    frames: list[dict],
+    detections: list[dict],
+    classes: tuple[str, ...] = NAMED_CLASSES,
+    low: float = NAMED_LOW,
+) -> int:
+    """Labels from a detector's boxes on the training frames (``by:
+    named``, its score): a box of ``classes`` at ``low`` or more that covers
+    a mask you named its class (an ignore region sparing that class,
+    :data:`SPARE`), a golden egg only about square (:data:`EGG_ASPECT`),
+    none where a label already lies (IoU 0.5). Returns the labels added."""
+    import torch
+    from torchvision.ops import box_iou
+
+    from agentzero.detect.metrics import covers
+
+    def xyxy(b):
+        return [b[0], b[1], b[0] + b[2], b[1] + b[3]]
+
+    by_key = {(d["entry"], d["frame"]): d["boxes"] for d in detections}
+    added = 0
+    for frame in frames:
+        found = by_key.get((frame["entry"], frame["frame"]))
+        if frame["split"] != "train" or not found:
+            continue
+        width, height = frame["size"]
+        spare = frame.get("spare", [])
+        have = torch.tensor(
+            [xyxy([b["x"], b["y"], b["w"], b["h"]]) for b in frame["boxes"]]
+        ).reshape(-1, 4)
+        for box in found:
+            cls = box["class"]
+            if cls not in classes or box["score"] < low:
+                continue
+            here = torch.tensor([xyxy([box["x"], box["y"], box["w"], box["h"]])])
+            if len(have) and box_iou(here, have).max() >= 0.5:
+                continue
+            aspect = box["w"] * width / max(1e-6, box["h"] * height)
+            if cls == "golden_egg" and not EGG_ASPECT[0] <= aspect <= EGG_ASPECT[1]:
+                continue
+            named = [
+                xyxy(region)
+                for k, region in enumerate(frame["ignore"])
+                if isinstance(spare[k] if k < len(spare) else None, list)
+                and cls in spare[k]
+            ]
+            if not named or not covers(here, torch.tensor(named))[0]:
+                continue
+            frame["boxes"].append({**box, "by": "named"})
+            have = torch.cat([have, here])
+            added += 1
+    return added
+
+
 def main() -> None:
     """Command line entry point."""
     parser = argparse.ArgumentParser(description="Pseudo-boxes from the named masks.")
-    parser.add_argument("command", choices=["manifest", "decode", "detect"])
+    parser.add_argument("command", choices=["manifest", "decode", "detect", "named"])
     parser.add_argument("--out", type=Path, default=OUT)
     parser.add_argument("--min-similarity", type=float, default=MIN_FINE_SIMILARITY)
     parser.add_argument(
@@ -452,8 +522,25 @@ def main() -> None:
         help="detect: the detector whose confident boxes of the lesser Salmonids, eggs "
         "and players join the training frames",
     )
+    parser.add_argument(
+        "--source",
+        type=Path,
+        default=OUT,
+        help="named: the manifest's folder whose frames get the labels",
+    )
     args = parser.parse_args()
     manifest = args.out / "pseudo.jsonl"
+    if args.command == "named":
+        frames = read_manifest(args.source / "pseudo.jsonl")
+        found = detect_frames(frames, args.source, args.checkpoint)
+        added = add_named(frames, found)
+        back = Path("..") / args.source.name
+        for frame in frames:
+            frame["picture"] = (back / frame["picture"]).as_posix()
+        args.out.mkdir(parents=True, exist_ok=True)
+        write_manifest(frames, manifest)
+        print(f"done; {added} labels of {', '.join(NAMED_CLASSES)}: {manifest}")
+        return
     if args.command == "detect":
         frames = read_manifest(manifest)
         found = detect_frames(frames, args.out, args.checkpoint)

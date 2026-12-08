@@ -52,10 +52,9 @@ NOTES = {
 }
 """The player's notes on the check page, read by hand, by the page's run
 and frame number (1 = the first): the classes a frame's note says were
-missed ("missed a drizzler", "a whole bunch of golden eggs", "the other
-player", "mudmouth", "missed one scrapper") and boxes the note gives
-another class ("6 is drizzler": box 6, ticked wrong as a Scrapper, is a
-Drizzler)."""
+missed (a Drizzler, golden eggs, the other player, a Mudmouth, a Scrapper)
+and boxes the note gives another class (box 6, ticked wrong as a Scrapper,
+is a Drizzler)."""
 
 
 def test_picture(out: Path, t: float) -> Path:

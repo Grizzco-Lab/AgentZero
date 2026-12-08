@@ -71,7 +71,8 @@ def add_data_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--pseudo",
         type=Path,
-        help="a folder of pseudo-boxes (pseudo.jsonl and its pictures) to add",
+        nargs="+",
+        help="folders of pseudo-boxes (pseudo.jsonl and its pictures) to add",
     )
     parser.add_argument(
         "--verified",
@@ -103,8 +104,8 @@ def prepare_frames(
     args,
 ) -> tuple[list[str], list[data.LabeledFrame], list[data.LabeledFrame], str]:
     """Classes, training and held-out frames (cached) and the split mode;
-    with ``--pseudo``, the pseudo-boxes' frames join both, split by their
-    manifest (:func:`agentzero.detect.data.pseudo_frames`)."""
+    with ``--pseudo``, each folder's pseudo-boxes' frames join both, split by
+    their manifest (:func:`agentzero.detect.data.pseudo_frames`)."""
     classes = data.read_classes(args.annotations)
     frames = data.labeled_frames(args.annotations)
     if not frames:
@@ -116,11 +117,11 @@ def prepare_frames(
         print(f"cached {decoded} new frame(s) in {args.cache}", file=sys.stderr)
     held_out = [] if getattr(args, "all", False) else args.val_sessions
     train, val, mode = data.split_frames(frames, held_out)
-    if getattr(args, "pseudo", None):
-        pseudo_train, pseudo_val = data.pseudo_frames(args.pseudo)
+    for folder in getattr(args, "pseudo", None) or []:
+        pseudo_train, pseudo_val = data.pseudo_frames(folder)
         train = train + pseudo_train
         val = val + ([] if getattr(args, "all", False) else pseudo_val)
-        mode += "+pseudo"
+        mode += f"+{folder.name}"
     if getattr(args, "verified", None):
         val = val + data.verified_frames(args.verified)
         mode += "+verified"
@@ -150,6 +151,29 @@ def run_eval(
     """AP per class of ``model`` over ``loader``'s frames, their unreviewed
     model boxes and ignore regions ignored; with ``subsets`` (each frame's,
     in the loader's order), also per subset."""
+    detections, truths, ignores = detect_all(model, loader, classes, device, min_score)
+    results = evaluate(detections, truths, classes, ignores)
+    if subsets is None:
+        return results
+    parts = {}
+    for name in sorted(set(subsets)):
+        keep = [i for i, s in enumerate(subsets) if s == name]
+        parts[name] = evaluate(
+            [detections[i] for i in keep],
+            [truths[i] for i in keep],
+            classes,
+            [ignores[i] for i in keep],
+        )
+    return results, parts
+
+
+@torch.no_grad()
+def detect_all(
+    model, loader: DataLoader, classes: list[str], device: str, min_score: float
+) -> tuple[list, list, list]:
+    """``model``'s detections over ``loader``'s frames with the frames'
+    truths and ignored regions, as :func:`agentzero.detect.metrics.evaluate`
+    takes them."""
     model.eval()
     index = {name: i for i, name in enumerate(classes)}
     detections, truths, ignores = [], [], []
@@ -181,19 +205,7 @@ def run_eval(
                     )
                 ]
             )
-    results = evaluate(detections, truths, classes, ignores)
-    if subsets is None:
-        return results
-    parts = {}
-    for name in sorted(set(subsets)):
-        keep = [i for i, s in enumerate(subsets) if s == name]
-        parts[name] = evaluate(
-            [detections[i] for i in keep],
-            [truths[i] for i in keep],
-            classes,
-            [ignores[i] for i in keep],
-        )
-    return results, parts
+    return detections, truths, ignores
 
 
 def make_loader(
@@ -297,7 +309,13 @@ def train(args) -> None:
     metrics_path = out / "metrics.jsonl"
     metrics_path.write_text("")
     arguments = {
-        k: str(v) if isinstance(v, Path) else v
+        k: (
+            str(v)
+            if isinstance(v, Path)
+            else [str(x) for x in v]
+            if isinstance(v, list) and any(isinstance(x, Path) for x in v)
+            else v
+        )
         for k, v in vars(args).items()
         if k != "func"
     }
