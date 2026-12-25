@@ -2,9 +2,10 @@
 
 This page covers the policies that read the frames through an image encoder of
 their own, trained end to end with ev11's sixty-frame loss: ev12, then ev13
-with its dense trunk, motion, weapon experts and committed plans, up to the
-live test of 12 October 2026 and the changes after it. Most of the RL runs
-built on ev13 ([rl.md](rl.md)).
+with its dense trunk, motion, weapon experts and committed plans, the live
+test of 12 October 2026 and the changes after it, and what had really stilled
+ev13 there, found on 25 December ([below](#why-ev13-stood-still-25-december)).
+Most of the RL runs built on ev13 ([rl.md](rl.md)).
 
 ## The pixel policy (ev12)
 
@@ -256,3 +257,80 @@ uv run python -m agentzero.policy.chunk_eval --events runs/policy/ev12-motion/be
     --weak runs/policy/ev12-motion/epoch1.pt --modes study --val-waves runs/chunks/val-waves.json \
     --features runs/events/features/v6 runs/events/features/v6-others --out runs/scores/chunks/commit-study
 ```
+
+## Why ev13 stood still (25 December)
+
+The freeze of 12 October was read as the copycat problem: the policy sees
+itself stand and goes on standing. That is the smallest of three causes. Each
+was found by changing one thing and nothing else.
+
+**The place had no HUD.** The live tests, and the six recordings of them that
+every epoch was judged on since, were in the game's practice mode, which
+shows no clock, no egg count and no weapons. In the training videos a picture
+without them is one in which nobody can move yet: the flight in, the results.
+Epochs 12 and 15 alike, the chance of a push at the plan's first frame:
+
+| pictures | the window as it was | its newest frame, still |
+| --- | --- | --- |
+| the six practice plays | 0.25 | 0.30 |
+| the same, a wave's HUD pasted on their corners | 0.63 | 0.79 |
+| a player's wave | 0.91 | 0.87 |
+| the same, its HUD wiped | 0.83 | 0.31 to 0.37 |
+| a bot standing in a real wave | 0.50 | 0.65 |
+| the same, its HUD wiped | 0.06 | 0.08 |
+
+What copying there is lies between the two columns.
+
+**The draws.** `agentzero-play` turned the chances into keys by odds set on the
+frame policies, whose chances near a push are 0.9 and more. A plan policy's
+0.5 pushed the stick 11% of the frames, 0.7 32% and 0.8 51%. `FairDraws` and
+`FairStick` (`policy/actions.py`, a plan policy's default since) hold a key as
+often as its chance says, and push the stick all the way along the plan.
+Epoch 15 in the emulator's real waves, ten solo jobs each, the same seeds:
+
+| draws | reads | moved | turn, degrees/s | alive, s | drowned |
+| --- | --- | --- | --- | --- | --- |
+| the frame policies' odds | the 8 s window | 32% | 24 | 16.4 | 6 of 10 |
+| fair | the 8 s window | 59% | 25 | 9.6 | 9 of 10 |
+| fair | the newest frame, still | 53% | 6 | 6.0 | 9 of 10 |
+| fair | that without the player's figure | 55% | 7 | 3.9 | 9 of 10 |
+
+It now goes somewhere, and that is into the sea: ten jobs, two kills and no
+eggs. The window reads better than the newest frame alone, copying and all.
+
+**The copying** that is left (0.50 against 0.65 on the bot standing in a real
+wave) is what the still windows of training are for.
+
+Two more parts were broken in training, and no loss had shown either:
+
+- **The reader read nothing.** ev13's 32 reader tokens, its only close look at
+  the newest frame's cells, were one vector for every picture from its first
+  epoch (99.6% of their energy common to all; another game's in their place
+  moved the plan's stick by 0.00003). Normed queries and keys, a layer norm
+  and open gates did not keep a new one alive: put into epoch 12, it was
+  constant again after 200 steps. Tokens that are noise to a policy which has
+  learnt the rest are soonest silenced. What did: a norm over the pictures
+  by running statistics (`RunningNorm`: what all share cannot be said) and
+  still windows that have nothing but these tokens (`--still-blind`). After 500
+  steps another picture's tokens cost such a window 1.0 of its loss.
+- **A third of the data was left out.** ev12 and ev13 were given the token
+  cache of the player's own archive (712 labelled jobs, 62 h) without its
+  corpus folder, and jobs that no index lists were dropped without a word:
+  144 h trained on, not 206. `pixel_train` now refuses such a cache.
+
+The recipe since (`pixel_train`'s flags):
+
+- `--hud-hide 0.3`: that share of the clips with the scene beside each corner
+  of the HUD reflected over it, so that a policy acts by the scene;
+- `--mirror 0.5 --tint`: clips mirrored left to right, the stick's and the
+  camera's x with them and the HUD as it was, each clip in a light of its own;
+  ev13's validation loss was least at epoch 12 and rose after it;
+- `--freeze-whole 0.4 --still-grad 1 --still-hide 0.5 --still-blind 0.5`: the
+  still windows teach the encoder (ev13's took no gradient), half of them
+  without the player's figure, half with the reader's tokens alone;
+- `--average 0.9995`: an epoch is the weights' running average, since single
+  steps' weights differed more from epoch to epoch than most changes did;
+- each epoch's `codes` rows (`policy/codes.py`): how much of each part's
+  output all pictures share, its effective rank, and what the reader's tokens
+  are worth. A part that says the same of everything shows there at once and
+  in no loss.

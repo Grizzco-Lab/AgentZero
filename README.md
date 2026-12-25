@@ -122,7 +122,7 @@ along the way:
 | [State encoder](doc/state-encoder.md) | The game's state learnt from what the screen shows, and every wave's stage, weapon, mode, tide and event |
 | [Playing](doc/playing.md) | `agentzero-play`, and how a policy's probabilities become presses and stick pushes |
 | [Event policy](doc/event-policy.md) | ev1, which predicts when shooting and moving start and stop, and the lessons of VPT and the Counter-Strike agent |
-| [Pixel policies](doc/pixel-policy.md) | ev12 and ev13, which read the frames through an encoder of their own, and why they froze live |
+| [Pixel policies](doc/pixel-policy.md) | ev12 and ev13, which read the frames through an encoder of their own, and why ev13 stood still live |
 | [Rewards](doc/rewards.md) | Each job's events and rewards read off the HUD, checked against the results screens |
 | [RL](doc/rl.md) | Reinforcement learning on the real game in a software console |
 | [Queue](doc/queue.md) | The experiment queue, Pause and Start, the storage guard and the Windows GPU's runner |
