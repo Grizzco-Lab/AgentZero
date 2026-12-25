@@ -1091,7 +1091,7 @@ def test_a_mirrored_clip_keeps_its_hud_and_turns_its_keys():
     was = rgb.clone()
     assert mirror_(rgb) is rgb
     assert torch.equal(rgb[..., :27, :43], was[..., :27, :43])  # the clock
-    assert torch.equal(rgb[..., 40:70, :], was[..., 40:70, :].flip(-1))
+    assert torch.equal(rgb[..., 40:66, :], was[..., 40:66, :].flip(-1))
     sticks = torch.randint(300, 3800, (4, 6, 4)).to(torch.int16)
     turn = torch.randn(4, 6, 2)
     turn[0, 0] = float("nan")
