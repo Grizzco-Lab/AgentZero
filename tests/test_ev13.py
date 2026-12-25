@@ -1229,3 +1229,25 @@ def test_a_live_view_of_the_newest_frame_alone_forgets_the_rest():
                 out = live.step(frame, index=k)
             got.append(out["direct"])
         assert torch.allclose(*got, atol=1e-5) == same, view
+
+
+def test_the_average_is_shown_and_the_weights_come_back():
+    from agentzero.policy.pixel_train import Average
+
+    model = ev13_model(pixel_reader_normed=True)
+    average = Average(model, 0.9)
+    weight = model.frame_encoder.reader.queries
+    first = weight.detach().clone()
+    for _ in range(300):
+        with torch.no_grad():
+            weight += 0.01
+        average.see()
+    now = weight.detach().clone()
+    with average.shown():
+        behind = (now - weight).mean()
+        assert 0.05 < behind < 0.15  # some ten steps' worth
+    assert torch.equal(weight, now) and not torch.equal(weight, first)
+    again = Average(model, 0.9, average.state())
+    assert again.steps == 300
+    name = "frame_encoder.reader.queries"
+    assert torch.equal(again.mean[name], average.mean[name])

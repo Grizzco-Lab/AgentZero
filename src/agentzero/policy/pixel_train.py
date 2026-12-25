@@ -81,6 +81,7 @@ Usage::
 """
 
 import argparse
+import contextlib
 import json
 import random
 import subprocess
@@ -987,6 +988,56 @@ class GpuSampler:
                 self.rows.append((float(busy), float(used)))
 
 
+class Average:
+    """The weights' running average over the steps (``--average``), which each
+    epoch is scored and kept as; the training goes on from its own weights.
+    ev13's epochs, each the weights of one step at a high rate, moved more
+    from one to the next on the bot's footage (moving 11%, 28%, 9% of the
+    frames) than most changes to it did."""
+
+    def __init__(self, model: EventPolicy, keep: float, saved: dict | None = None):
+        self.keep = keep
+        self.now = {n: p for n, p in model.named_parameters() if p.requires_grad}
+        self.now |= {
+            n: b
+            for n, b in model.named_buffers()
+            if n.startswith("reader_norm.") and b.dim()
+        }
+        self.mean = {n: p.detach().clone() for n, p in self.now.items()}
+        self.steps = 0
+        if saved is not None:
+            self.steps = saved["steps"]
+            for n, mean in self.mean.items():
+                mean.copy_(saved["mean"][n])
+
+    @torch.no_grad()
+    def see(self) -> None:
+        """The average with the weights after another step."""
+        self.steps += 1
+        keep = min(self.keep, (1 + self.steps) / (10 + self.steps))
+        torch._foreach_lerp_(
+            list(self.mean.values()), list(self.now.values()), 1 - keep
+        )
+
+    @contextlib.contextmanager
+    def shown(self):
+        """The model with the averaged weights for a while."""
+        with torch.no_grad():
+            own = {n: p.detach().clone() for n, p in self.now.items()}
+            for n, p in self.now.items():
+                p.copy_(self.mean[n])
+        try:
+            yield
+        finally:
+            with torch.no_grad():
+                for n, p in self.now.items():
+                    p.copy_(own[n])
+
+    def state(self) -> dict:
+        """What :meth:`__init__` takes as ``saved``."""
+        return {"steps": self.steps, "mean": self.mean}
+
+
 class Thermometer:
     """The training GPU's temperature, read every two seconds in a thread
     (``--cool``: win11's card at full load is at its limit of 90 degrees and
@@ -1693,6 +1744,13 @@ def main() -> None:
         "activations a layer at a time: ev13-30hz's 364 windows a step)",
     )
     parser.add_argument(
+        "--average",
+        type=float,
+        default=0.0,
+        help="score and keep each epoch as the weights' running average, this much "
+        "of it kept a step (0.9995: the last two thousand steps; 0: the weights)",
+    )
+    parser.add_argument(
         "--compile",
         action="store_true",
         help="the encoder's trunk compiled (torch.compile; a minute at the start)",
@@ -1877,6 +1935,7 @@ def main() -> None:
         "still_from": 0 if args.freeze_whole else None,
     }
     resume = args.out / RESUME
+    averaged = None
     if args.resume and resume.exists():
         saved = torch.load(resume, map_location="cpu", weights_only=False)
         missing, unexpected = model.load_state_dict(saved["model"], strict=False)
@@ -1902,6 +1961,7 @@ def main() -> None:
             stills.set_state(saved["stills"])
         if "views" in saved:
             views.set_state(saved["views"])
+        averaged = saved.get("average")
         state = {k: saved.get(k, state[k]) for k in state}
         if gained:  # the motion head from here (ev13 from 10-12)
             state["motion_from"] = state["step"]
@@ -1986,7 +2046,8 @@ def main() -> None:
                 "stills": stills.get_state(),
                 "views": views.get_state(),
                 "motion_scale": args.motion_scale,
-            },
+            }
+            | ({"average": average.state()} if average is not None else {}),
         )
         write_resume_info(
             args.out / RESUME_INFO,
@@ -2015,6 +2076,7 @@ def main() -> None:
         )
         last_saved = time.time()
 
+    average = Average(model, args.average, averaged) if args.average else None
     measured: list[tuple[float, float]] = []
     thermometer = Thermometer(args.cool) if args.cool else None
     sampler = GpuSampler() if args.bench and device.type == "cuda" else None
@@ -2127,6 +2189,8 @@ def main() -> None:
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             optimizer.step()
             optimizer.zero_grad(set_to_none=True)  # freed before the next frames
+            if average is not None:
+                average.see()
             if thermometer is not None:
                 thermometer.wait()
             state["done"] += args.clips
@@ -2196,9 +2260,12 @@ def main() -> None:
         # the epoch's end: kept (its state first, so that a failed scoring costs
         # no training: a resumed run scores it again), validated and scored, the stop rule
         name = f"epoch{epoch}"
-        save_weights(args.out / f"{name}.pt", model, step, 0.0, args)
+        shown = average.shown if average is not None else contextlib.nullcontext
+        with shown():
+            save_weights(args.out / f"{name}.pt", model, step, 0.0, args)
         checkpoint("epoch end, before its scoring", len(plan))
-        losses, rows = score_epoch(model, name, vdata, sources, vvideos, args)
+        with shown():
+            losses, rows = score_epoch(model, name, vdata, sources, vvideos, args)
         for split, metrics in losses.items():
             log.write(
                 json.dumps({"step": step, "epoch": epoch, "split": split} | metrics)
@@ -2226,7 +2293,10 @@ def main() -> None:
         best = min(state["scores"], key=lambda k: (state["scores"][k], int(k)))
         improved = best == str(epoch)
         if improved:
-            save_weights(args.out / "best.pt", model, step, score, args, epoch=epoch)
+            with shown():
+                save_weights(
+                    args.out / "best.pt", model, step, score, args, epoch=epoch
+                )
         state["best"] = int(best)
         print(
             f"  {name}: stop score {score:.4f} (buttons {rows[name]['rt_forward_buttons']:.3f}, "
