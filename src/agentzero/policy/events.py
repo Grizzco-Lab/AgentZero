@@ -631,6 +631,10 @@ class EventConfig(PolicyConfig):
     the cells of a window's newest frame
     (:class:`~agentzero.policy.pixels.CellReader`), which join the window at
     its newest position; 0: none."""
+    pixel_reader_normed: bool = False
+    """The reader with its queries, keys and tokens normed, its gates open a
+    little from the start (:data:`READER_GATE`); False: ev13's own, which
+    says the same of every picture (:class:`~agentzero.policy.pixels.CellReader`)."""
     pixel_position: bool = False
     """A learned 2D position embedding on the pixel encoder's cells (ev13)."""
     pixel_motion_scale: float = 1.0
@@ -657,6 +661,9 @@ class EventConfig(PolicyConfig):
     tokens carry the motion its stem sees; the policy's outputs do not read
     it."""
 
+
+READER_GATE = 0.1
+"""Where the gates of a normed reader's tokens start (``EventConfig.pixel_reader_normed``)."""
 
 AHEAD_PARTS = (
     ("hazards", (len(HAZARDS),)),
@@ -932,6 +939,7 @@ class EventPolicy(Policy):
                 reader=c.pixel_reader,
                 position=c.pixel_position,
                 motion_scale=c.pixel_motion_scale,
+                reader_normed=c.pixel_reader_normed,
             )
             if c.idm_input:  # the IDM's tokens of the frames each position stands for
                 width = c.pixel_every * c.d_model
@@ -956,11 +964,13 @@ class EventPolicy(Policy):
             self.prefix_embed = nn.Embedding(c.prefix + 1, c.d_model)
         self.extra_gates = None
         if c.pixel_reader or c.prefix:  # their attention gated, from zero
-            self.extra_gates = nn.Parameter(torch.zeros(c.layers, c.heads))
+            start = READER_GATE if c.pixel_reader_normed else 0.0
+            self.extra_gates = nn.Parameter(torch.full((c.layers, c.heads), start))
             """Each layer's and head's gate on the window's attention to its
             extra tokens (the newest frame's reader tokens and the prefix
-            token): zero at first, so that a window reads as without them
-            (a warm start from ev12's reads as ev12), then learnt."""
+            token), learnt: zero at first in ev13, so that a window read as
+            without them; a normed reader's (:data:`READER_GATE`) open a
+            little, for no gradient comes through a gate that is shut."""
         if c.banded:  # each frame reads the last context frames, as live
             self.transformer.span = c.context
         if c.window:  # the window read at once, both ways

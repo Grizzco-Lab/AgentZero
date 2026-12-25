@@ -203,18 +203,37 @@ class EvenOddToken(nn.Module):
         return self.even_out(x[:, self.even]) + self.odd_out(x[:, self.odd])
 
 
+def rms_normed(x: torch.Tensor) -> torch.Tensor:
+    """``x`` with a root mean square of 1 over its last dimension."""
+    return x / x.square().mean(-1, keepdim=True).clamp(min=1e-6).sqrt()
+
+
 class CellReader(nn.Module):
     """``queries`` learned queries reading a frame's cells (``[N, channels,
     rows, cols]``, their position embedded) by cross-attention, each cell
     projected to ``width`` first (a layer norm and a linear map), then a
     feed-forward block: ``[N, queries, width]`` (ev13's newest-frame
-    tokens)."""
+    tokens).
+
+    ``normed``: the queries and keys at unit root mean square, so that no
+    logit is over the root of a head's width (8) and the attention cannot
+    narrow until no gradient comes through it, and a layer norm on the
+    tokens. ev13's own had neither (kept for its checkpoints): behind gates
+    that start at zero Adam's steps grew it on next to no gradient, and by
+    its first epoch each query was on one of the 920 cells, the tokens 7,000
+    long and 99.9% the same for every picture, for good."""
 
     def __init__(
-        self, channels: int, width: int, queries: int, heads: int = READER_HEADS
+        self,
+        channels: int,
+        width: int,
+        queries: int,
+        heads: int = READER_HEADS,
+        normed: bool = False,
     ):
         super().__init__()
         self.heads = heads
+        self.normed = normed
         self.project = nn.Sequential(nn.LayerNorm(channels), nn.Linear(channels, width))
         self.queries = nn.Parameter(torch.randn(queries, width) * 0.02)
         self.norm = nn.LayerNorm(width)
@@ -227,16 +246,28 @@ class CellReader(nn.Module):
             nn.GELU(),
             nn.Linear(4 * width, width),
         )
+        self.last = nn.LayerNorm(width) if normed else nn.Identity()
 
-    def forward(self, cells: torch.Tensor) -> torch.Tensor:
-        n = cells.shape[0]
+    def parts(self, cells: torch.Tensor) -> tuple[torch.Tensor, ...]:
+        """The attention's queries ``[N, heads, queries, d]``, and its keys
+        and values ``[N, heads, cells, d]``."""
         kv = self.kv(self.project(cells.flatten(2).transpose(1, 2)))
         k, v = kv.unflatten(-1, (2, self.heads, -1)).permute(2, 0, 3, 1, 4)
         q = self.q(self.norm(self.queries)).unflatten(-1, (self.heads, -1))
-        q = q.transpose(0, 1)[None].expand(n, -1, -1, -1).to(k.dtype)
-        a = F.scaled_dot_product_attention(q, k, v)  # [N, heads, queries, d]
+        q = q.transpose(0, 1)[None].expand(cells.shape[0], -1, -1, -1).to(k.dtype)
+        if self.normed:
+            q, k = rms_normed(q), rms_normed(k)
+        return q, k, v
+
+    def weights(self, cells: torch.Tensor) -> torch.Tensor:
+        """float ``[N, heads, queries, cells]``: where each query looks."""
+        q, k, _ = self.parts(cells)
+        return torch.softmax((q @ k.mT).float() / k.shape[-1] ** 0.5, -1)
+
+    def forward(self, cells: torch.Tensor) -> torch.Tensor:
+        a = F.scaled_dot_product_attention(*self.parts(cells))
         x = self.queries + self.out(a.transpose(1, 2).flatten(2))
-        return x + self.mlp(x)
+        return self.last(x + self.mlp(x))
 
 
 def _half_resnet18() -> nn.Module:
@@ -286,6 +317,7 @@ class FrameEncoder(nn.Module):
         reader: int = 0,
         position: bool = False,
         motion_scale: float = 1.0,
+        reader_normed: bool = False,
     ):
         super().__init__()
         self.size = tuple(size)
@@ -322,7 +354,9 @@ class FrameEncoder(nn.Module):
                 nn.LayerNorm(CELL_CHANNELS * cells),
                 nn.Linear(CELL_CHANNELS * cells, width),
             )
-        self.reader = CellReader(channels, width, reader) if reader else None
+        self.reader = None
+        if reader:
+            self.reader = CellReader(channels, width, reader, normed=reader_normed)
         self.register_buffer("mean", torch.tensor(MEAN).view(1, 3, 1, 1) * 255)
         self.register_buffer("std", torch.tensor(STD).view(1, 3, 1, 1) * 255)
 
@@ -372,6 +406,16 @@ class FrameEncoder(nn.Module):
             return token
         newest = self.reader(x).to(token.dtype)
         return torch.cat([token[:, None], newest], 1).flatten(1)
+
+    @torch.no_grad()
+    def looks(self, frames: torch.Tensor) -> torch.Tensor:
+        """float ``[N, heads, queries, cells]``: where the reader's queries
+        look on frames as :meth:`encode` takes them."""
+        x = self.stem_input(frames).contiguous(memory_format=torch.channels_last)
+        x = self.trunk(x)
+        if self.position is not None:
+            x = x + self.position.to(x.dtype)
+        return self.reader.weights(x)
 
     def forward(
         self, frames: torch.Tensor, grad: torch.Tensor | None = None

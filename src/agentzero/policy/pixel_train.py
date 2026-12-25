@@ -98,6 +98,7 @@ from agentzero.idm.actions import BUTTON_NAMES, STICK_RANGE
 from agentzero.idm.model import load_checkpoint
 from agentzero.idm.split import read_splits
 from agentzero.idm.train import GIB, lr_factor, yield_to_desktop
+from agentzero.policy.codes import attended, common_share, effective_rank
 from agentzero.policy.commit import SWITCH_FROM
 from agentzero.policy.corpus import CACHE, CORPUS
 from agentzero.policy.event_train import (
@@ -194,6 +195,24 @@ BUTTON_ZR = BUTTON_NAMES.index("zr")
 STARTS_FROM = 0.5
 """The chance at which a policy's chunk counts as a start: its stick pushed,
 or ZR held, at some frame of its first second."""
+
+CODES_EVERY = 500
+"""Steps between the training's rows on its codes (:func:`step_codes`)."""
+
+CODES_FRAMES = 48
+"""Frames of a step they are read on."""
+
+CODES_APART = 900
+"""Frames between those of the validation waves an epoch's codes are read on
+(half a minute)."""
+
+GRAD_PARTS = {
+    "trunk": "frame_encoder.trunk.",
+    "token_map": ("frame_encoder.cells.", "frame_encoder.out."),
+    "reader": "frame_encoder.reader.",
+    "transformer": "transformer.",
+}
+"""The parts whose gradients a training's codes row gives the length of."""
 
 MOTION_UNITS = (3.0, 3.0, 0.5, 0.5)
 """Where the motion head's Huber loss turns linear for each of its parts
@@ -453,6 +472,7 @@ def forward_clips(
     delay: torch.Tensor | None = None,
     route: torch.Tensor | None = None,
     still: torch.Tensor | None = None,
+    still_grad: float = 0.0,
 ) -> tuple[dict, torch.Tensor | None]:
     """A step's forward pass: the clips' tokens, every ``stride``-th window's
     newest state and its outputs (``[B * W, 1, ...]`` each, as the running
@@ -460,9 +480,10 @@ def forward_clips(
     L, classes]``); ev13's windows with their newest frame's reader tokens,
     their ``prefix`` and ``delay`` (``[B * W, ...]``, none: no frame given)
     and their experts by ``route`` (long ``[B * W]``); the windows ``still``
-    (bool ``[B * W]``) made still (:func:`still_windows`); with a motion
-    head, its outputs of each position among the outputs (``motion``, ``[B,
-    L, lags, parts]``)."""
+    (bool ``[B * W]``) made still (:func:`still_windows`), the encodings of
+    ``still_grad`` of them with gradients; with a motion head, its outputs of
+    each position among the outputs (``motion``, ``[B, L, lags, parts]``),
+    and with a reader the newest frames' tokens (``newest``, detached)."""
     c = model.config
     tokens, newest = model.pixel_parts(rgb, idm, grad)
     weapon = (
@@ -477,7 +498,7 @@ def forward_clips(
         newest = newest[:, c.context - 1 :: stride][:, :count].flatten(0, 1)
     if still is not None:  # the bot's view once it has stood a while
         windows, newest = still_windows(
-            model, rgb, windows, newest, still, count, stride
+            model, rgb, windows, newest, still, count, stride, still_grad
         )
     states = model.window_read(windows, newest, prefix, delay, route)
     outputs = model.direct_outputs(states[:, None])
@@ -508,15 +529,21 @@ def still_windows(
     still: torch.Tensor,
     count: int,
     stride: int,
+    share: float = 0.0,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
     """``windows`` (``[N, context, d]``, ``count`` a clip) and their
     ``newest`` reader tokens (``[N, reader, d]``) with the windows ``still``
     (bool ``[N]``) made still windows, ev6-still8's recipe for a pixel
     policy: each position the window's newest frame shown still (the frame
     repeated into the motion stem, so that its differences are zero, as on
-    the bot's own screen when it stands), its reader tokens that view's,
-    encoded without gradients (as ev6's still tokens were its frozen parts');
-    the targets stay the window's, the player's next frames."""
+    the bot's own screen when it stands), its reader tokens that view's; the
+    targets stay the window's, the player's next frames.
+
+    ``share`` of them, the first (they are drawn at random), are encoded with
+    gradients. ev6's still tokens were its frozen parts' and ev13's took none,
+    so that the windows with nothing but the scene to go by, no motion and no
+    history of the player's own keys, never taught the encoder what to
+    see in it."""
     c = model.config
     index = torch.nonzero(still.to(windows.device))[:, 0]
     clip = index // count
@@ -524,14 +551,44 @@ def still_windows(
     frame = rgb[clip, position] if c.pixel_frames == 1 else rgb[clip, position, -1]
     if c.pixel_frames > 1:
         frame = frame[:, None].expand(-1, c.pixel_frames, *frame.shape[1:])
-    with torch.no_grad():
-        token, reader = model.pixel_parts(frame)
+    taking = torch.arange(len(index), device=frame.device) < round(share * len(index))
+    with torch.set_grad_enabled(torch.is_grad_enabled() and bool(taking.any())):
+        token, reader = model.pixel_parts(frame, grad=taking)
         token = model.fuse(token[None], {})[0]
     view = token[:, None].expand(-1, windows.shape[1], -1).to(windows.dtype)
     windows = windows.index_put((index,), view)
     if newest is not None:
         newest = newest.index_put((index,), reader.to(newest.dtype))
     return windows, newest
+
+
+@torch.no_grad()
+def step_codes(model: EventPolicy, rgb: torch.Tensor) -> dict[str, float]:
+    """What the codes of some of a step's frames have in common
+    (:mod:`agentzero.policy.codes`; the token's and, with a reader, its
+    tokens'), how many cells its queries spread over, and the length of the
+    loss's gradient at each of :data:`GRAD_PARTS` (before it is clipped)."""
+    b, length = rgb.shape[:2]
+    pick = torch.linspace(0, b * length - 1, CODES_FRAMES, device=rgb.device).long()
+    frames = rgb[pick // length, pick % length]
+    with torch.autocast(rgb.device.type, torch.bfloat16):
+        token, newest = model.pixel_parts(frames)
+    out = {"common_token": common_share(token)}
+    if newest is not None:
+        out["common_reader"] = common_share(newest.flatten(1))
+        out["reader_length"] = float(newest.float().norm(dim=-1).mean())
+        with torch.autocast(rgb.device.type, torch.bfloat16):
+            out["reader_cells"] = attended(model.frame_encoder.looks(frames[:8]))
+        out["reader_gates"] = float(model.extra_gates.abs().mean())
+    for part, names in GRAD_PARTS.items():
+        grads = [
+            p.grad.float().norm()
+            for n, p in model.named_parameters()
+            if n.startswith(names) and p.grad is not None
+        ]
+        if grads:
+            out[f"grad_{part}"] = float(torch.stack(grads).norm())
+    return out
 
 
 def grad_frames(
@@ -825,20 +882,40 @@ def report_bench(
     print(line, flush=True)
 
 
+READER_PARTS = ("frame_encoder.reader.", "extra_gates")
+"""The parameters ``--reader-lr`` sets apart: the newest frame's reader and
+the gates its tokens come through."""
+
+
 def make_optimizer(
-    model: EventPolicy, lr: float, encoder_lr: float, weight_decay: float
+    model: EventPolicy,
+    lr: float,
+    encoder_lr: float,
+    weight_decay: float,
+    reader_lr: float | None = None,
 ):
     """AdamW: the frame encoder's trunk at ``encoder_lr``, the rest at
-    ``lr``; weight decay on matrices only; frozen parameters left out. A
+    ``lr``, with ``reader_lr`` the reader's at that (:data:`READER_PARTS`: a
+    new one in a run that has learnt the rest); weight decay on matrices
+    only; frozen parameters left out. A
     motion head's parameters come last, groups of their own, so that a run
     that gains one goes on with the optimizer's state it had
     (:func:`load_optimizer`)."""
     trunk = {id(p) for p in model.frame_encoder.trunk.parameters()}
-    head = set()
+    head, reader = set(), set()
     if model.motion_head is not None:
         head = {id(p) for p in model.motion_head.parameters()}
+    if reader_lr is not None:
+        named = model.named_parameters()
+        reader = {id(p) for n, p in named if n.startswith(READER_PARTS)}
     groups = []
-    for part, rate in (("trunk", encoder_lr), ("rest", lr), ("motion", lr)):
+    rates = (
+        ("trunk", encoder_lr),
+        ("rest", lr),
+        ("reader", reader_lr),
+        ("motion", lr),
+    )
+    for part, rate in rates:
         for decay in (True, False):
             params = [
                 p
@@ -847,7 +924,13 @@ def make_optimizer(
                 and (p.ndim >= 2) == decay
                 and part
                 == (
-                    "motion" if id(p) in head else "trunk" if id(p) in trunk else "rest"
+                    "motion"
+                    if id(p) in head
+                    else "trunk"
+                    if id(p) in trunk
+                    else "reader"
+                    if id(p) in reader
+                    else "rest"
                 )
             ]
             if params:
@@ -901,7 +984,8 @@ def adapt_state(model: EventPolicy, saved: dict) -> tuple[dict, dict[str, list]]
     mine = model.state_dict()
     out: dict = {}
     report: dict[str, list] = {"loaded": [], "adapted": [], "dropped": []}
-    split = "frame_encoder.out.even_out.0.weight" in mine
+    even = "frame_encoder.out.even_out.0.weight"
+    split = even in mine and even not in saved
     for name, value in saved.items():
         target = name
         if split and name.startswith("frame_encoder.out."):
@@ -931,14 +1015,18 @@ def adapt_state(model: EventPolicy, saved: dict) -> tuple[dict, dict[str, list]]
     return out, report
 
 
-def warm_start(model: EventPolicy, optimizer, path: Path) -> str:
+def warm_start(
+    model: EventPolicy, optimizer, path: Path, fresh: tuple[str, ...] = ()
+) -> str:
     """The weights of another pixel run's checkpoint (``--init``: a
     ``resume.pt`` or an ``epochK.pt``), the parts it lacks
     (:data:`NEW_PARTS`) as they start; with a ``resume.pt``, also its
     optimizer's state, matched parameter by parameter (by name, the same
     groups as :func:`make_optimizer`'s), the new parameters' left fresh.
     Into ev13 (a reader, a prefix or experts: :func:`adapt_state`), the
-    weights alone, a fresh optimizer. Returns what was taken."""
+    weights alone, a fresh optimizer; of another ev13 the parts named by
+    ``fresh`` (the beginnings of their names) start as new ones do. Returns
+    what was taken."""
     from agentzero.policy.events import CHECKPOINT_PICKLE
 
     saved = torch.load(  # win11's checkpoints too (their WindowsPath arguments)
@@ -946,9 +1034,12 @@ def warm_start(model: EventPolicy, optimizer, path: Path) -> str:
     )
     c = model.config
     if c.pixel_reader or c.prefix or c.experts or c.pixel_frames > 1:
-        state, report = adapt_state(model, saved["model"])
+        weights = {
+            k: v for k, v in saved["model"].items() if not k.startswith(tuple(fresh))
+        }
+        state, report = adapt_state(model, weights)
         model.load_state_dict(state, strict=False)
-        unknown = [k for k in report["new"] if not k.startswith(EV13_NEW)]
+        unknown = [k for k in report["new"] if not k.startswith((*EV13_NEW, *fresh))]
         if unknown:  # a part ev13 shares with ev12 that did not load
             raise ValueError(f"--init {path}: no weights for {unknown}")
         dropped = sorted({k.split(".")[0] for k in report["dropped"]})
@@ -1072,7 +1163,9 @@ def score_epoch(
     group of tracks at a time for a reader policy (``--score-group``), with
     the committed plans' rows of a policy with plans, and for a policy
     without the IDM's tokens the start-from-stillness test
-    (:func:`still_starts`, the losses' ``starts``)."""
+    (:func:`still_starts`, the losses' ``starts``); what its codes have in
+    common and in how many directions the rest goes (``codes``,
+    :mod:`agentzero.policy.codes`)."""
     from agentzero.policy.chunk_eval import SetScore, commit_rows, score_set, table
     from agentzero.policy.commit import Mode
 
@@ -1087,6 +1180,7 @@ def score_epoch(
         modes.append(Mode("closed", delay=args.closed_delay, closed=True))
     scored = SimpleNamespace(frames=c.direct, span=0, batch=16)
     into, tiles, committed, rows, counts = SetScore(), {}, {}, {}, {}
+    codes: dict[str, list] = {"token": [], "reader": []}
     frames, starts = 0, None
     still_every = STILL_EVERY if model.idm_proj is None and c.plans else 0
     for group in groups:
@@ -1102,6 +1196,9 @@ def score_epoch(
         )
         encoded += time.time() - start
         frames += len(tokens.tokens)
+        codes["token"].append(tokens.tokens[::CODES_APART].float())
+        if tokens.newest is not None:
+            codes["reader"].append(tokens.newest[::CODES_APART].flatten(1).float())
         losses = tile_loss(model, vdata, tokens, sources, args, tiles)
         if still_every:
             starts = still_starts(model, vdata, tokens, counts)
@@ -1142,6 +1239,16 @@ def score_epoch(
     )
     if starts is not None:
         losses["starts"] = starts
+    losses["codes"] = {}
+    for part, found in codes.items():
+        if found:
+            code = torch.cat(found)
+            losses["codes"][f"common_{part}"] = common_share(code)
+            losses["codes"][f"rank_{part}"] = effective_rank(code)
+    print(
+        "  codes: " + ", ".join(f"{k} {v:.4g}" for k, v in losses["codes"].items()),
+        flush=True,
+    )
     return losses, rows
 
 
@@ -1214,6 +1321,19 @@ def main() -> None:
         help="the newest frame's reader tokens a window (ev13: 32; 0 none)",
     )
     parser.add_argument(
+        "--reader-normed",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="the reader's queries, keys and tokens normed and its gates open a "
+        "little from the start (--no-reader-normed: ev13's own, which says the "
+        "same of every picture)",
+    )
+    parser.add_argument(
+        "--reader-lr",
+        type=float,
+        help="the reader's own learning rate (default: --lr)",
+    )
+    parser.add_argument(
         "--position",
         action="store_true",
         help="a learned 2D position embedding on the encoder's cells (ev13)",
@@ -1253,6 +1373,13 @@ def main() -> None:
         help=f"the share of the training windows made still (ev6-still8's "
         f"{FREEZE_WHOLE:g}): every position the window's newest frame shown still, "
         "no differences in the motion stem, the player's next frames its targets",
+    )
+    parser.add_argument(
+        "--still-grad",
+        type=float,
+        default=0.0,
+        help="the share of the still windows whose frame's encoding takes "
+        "gradients (ev13: none)",
     )
     parser.add_argument(
         "--closed-delay",
@@ -1322,6 +1449,13 @@ def main() -> None:
         "optimizer's state, by parameter) or epochK.pt (its weights), the parts it "
         "lacks (the IDM's input map, which starts at zero) as they start; ignored "
         "once the run has a resume.pt of its own",
+    )
+    parser.add_argument(
+        "--fresh",
+        nargs="*",
+        default=[],
+        help="with --init of another ev13: the parts to start anew, by the "
+        "beginnings of their names (frame_encoder.reader. extra_gates)",
     )
     parser.add_argument(
         "--resume-minutes",
@@ -1447,6 +1581,7 @@ def main() -> None:
         idm_input=args.idm_input,
         pixel_frames=args.motion_frames,
         pixel_reader=args.reader,
+        pixel_reader_normed=args.reader > 0 and args.reader_normed,
         pixel_position=args.position,
         pixel_motion_scale=args.motion_scale,
         prefix=args.prefix,
@@ -1497,7 +1632,9 @@ def main() -> None:
         "train_jobs": train.names,
     }
     (args.out / "args.json").write_text(json.dumps(record, indent=1, default=str))
-    optimizer = make_optimizer(model, args.lr, args.encoder_lr, args.weight_decay)
+    optimizer = make_optimizer(
+        model, args.lr, args.encoder_lr, args.weight_decay, args.reader_lr
+    )
     grads = torch.Generator().manual_seed(args.seed + 3)
     delays = torch.Generator().manual_seed(args.seed + 4)  # the prefixes' (ev13)
     stills = torch.Generator().manual_seed(args.seed + 5)  # the still windows'
@@ -1566,7 +1703,8 @@ def main() -> None:
         )
         del saved
     elif args.init:  # another run's weights, its anchors among them
-        print(f"warm start from {warm_start(model, optimizer, args.init)}", flush=True)
+        took = warm_start(model, optimizer, args.init, tuple(args.fresh))
+        print(f"warm start from {took}", flush=True)
     else:  # each plan's anchor: a way the chunks go (as ev11's)
         sample = np.array(
             [
@@ -1706,6 +1844,7 @@ def main() -> None:
                     delay,
                     route,
                     still,
+                    args.still_grad,
                 )
             losses = step_totals(outputs, labels)
             losses["total"] = losses["totals"]
@@ -1720,6 +1859,15 @@ def main() -> None:
                 )
                 losses["total"] = losses["total"] + args.motion_aux * losses["motion"]
             losses["total"].backward()
+            if not args.bench and (step % CODES_EVERY == 0 or step in (1, 50, 200)):
+                row = step_codes(model, rgb)
+                about = {"step": step, "epoch": epoch, "split": "codes_train"}
+                log.write(json.dumps(about | row) + "\n")
+                print(
+                    f"  codes at step {step}: "
+                    + ", ".join(f"{k} {v:.3g}" for k, v in row.items()),
+                    flush=True,
+                )
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             optimizer.step()
             optimizer.zero_grad(set_to_none=True)  # freed before the next frames

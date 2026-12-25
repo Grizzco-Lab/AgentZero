@@ -11,6 +11,7 @@ import pytest
 import torch
 from test_pixels import SIZE, make_video, toy_data
 
+from agentzero.policy.codes import attended, common_share, effective_rank
 from agentzero.policy.commit import (
     Mode,
     bid_costs,
@@ -20,6 +21,7 @@ from agentzero.policy.commit import (
     switch_distance,
 )
 from agentzero.policy.events import (
+    READER_GATE,
     WEAPON_CLASSES,
     EventConfig,
     EventPolicy,
@@ -27,6 +29,7 @@ from agentzero.policy.events import (
     load_event_policy,
 )
 from agentzero.policy.pixels import (
+    CellReader,
     Clip,
     ClipReader,
     FrameEncoder,
@@ -944,3 +947,99 @@ def test_the_start_from_stillness_test_reads_real_and_still_windows(tmp_path):
     for kind in ("move", "stay", "zr"):
         for view in ("real", "still"):
             assert 0.0 <= out[f"start_{kind}_{view}"] <= 1.0
+
+
+def test_a_normed_reader_cannot_narrow_to_a_cell_nor_run_off():
+    """With weights a hundred times as large ev13's reader looks at one cell
+    and its tokens are that much longer; the normed one's are as before."""
+    torch.manual_seed(0)
+    cells = torch.randn(6, 32, 12, 20)
+    for normed in (False, True):
+        reader = CellReader(32, 64, 4, heads=8, normed=normed)
+        with torch.no_grad():
+            before = reader(cells).norm(dim=-1).mean()
+            for part in (reader.q, reader.kv, reader.out):
+                part.weight *= 100
+            spread = attended(reader.weights(cells))
+            out = reader(cells)
+            q, k, _ = reader.parts(cells)
+        assert out.shape == (6, 4, 64)
+        grown = out.norm(dim=-1).mean() / before
+        most = (q @ k.mT).abs().max()  # of the logits, times a head's root (8)
+        if normed:
+            assert spread > 20 and most <= 8 + 1e-3 and grown < 1.5
+        else:
+            assert spread < 1.5 and most > 1000 and grown > 100
+
+
+def test_a_normed_readers_gates_are_open_from_the_start():
+    old = ev13_model()
+    new = ev13_model(pixel_reader_normed=True)
+    assert not old.extra_gates.any()
+    assert (new.extra_gates == READER_GATE).all()
+    windows = torch.randn(2, EV13.context, EV13.d_model)
+    newest = torch.randn(2, EV13.pixel_reader, EV13.d_model, requires_grad=True)
+    new.window_read(windows, newest).square().sum().backward()
+    assert newest.grad.abs().sum() > 0  # and so something reaches the reader
+
+
+def test_still_windows_teach_the_encoder_their_share():
+    from agentzero.policy.pixel_train import still_windows
+
+    model = ev13_model(pixel_reader_normed=True).train()
+    rgb = torch.randint(0, 255, (1, 11, 3, 3, *SIZE), dtype=torch.uint8)
+    windows = torch.randn(4, EV13.context, EV13.d_model)
+    newest = torch.randn(4, EV13.pixel_reader, EV13.d_model)
+    still = torch.tensor([True, False, True, False])
+    for share, learns in ((0.0, False), (0.5, True)):
+        model.zero_grad(set_to_none=True)
+        made, reader = still_windows(model, rgb, windows, newest, still, 4, 1, share)
+        assert torch.equal(made[1], windows[1]) and torch.equal(reader[3], newest[3])
+        assert made.requires_grad == learns
+        if learns:
+            (made.sum() + reader.sum()).backward()
+            assert model.frame_encoder.trunk[0].weight.grad.abs().sum() > 0
+
+
+def test_another_ev13_warm_starts_with_a_new_reader(tmp_path):
+    from agentzero.policy.pixel_train import make_optimizer, warm_start
+
+    old = ev13_model()
+    path = tmp_path / "epoch12.pt"
+    torch.save({"model": old.state_dict(), "step": 7}, path)
+    torch.manual_seed(1)
+    new = EventPolicy(EventConfig(**(EV13.to_dict() | {"pixel_reader_normed": True})))
+    fresh = ("frame_encoder.reader.", "extra_gates")
+    queries = new.frame_encoder.reader.queries.detach().clone()
+    optimizer = make_optimizer(new, 1e-4, 5e-5, 0.05, reader_lr=3e-4)
+    said = warm_start(new, optimizer, path, fresh)
+    assert "step 7" in said and "reader" in said
+    mine, theirs = new.state_dict(), old.state_dict()
+    for name, value in theirs.items():
+        if name.startswith(fresh):
+            continue
+        assert torch.allclose(mine[name], value, equal_nan=True), name
+    assert torch.equal(new.frame_encoder.reader.queries, queries)
+    assert (new.extra_gates == READER_GATE).all()
+    rates = {id(p): g["lr"] for g in optimizer.param_groups for p in g["params"]}
+    assert len(rates) == sum(p.requires_grad for p in new.parameters())
+    for name, p in new.named_parameters():
+        want = 1e-4
+        if name.startswith("frame_encoder.trunk."):
+            want = 5e-5
+        elif name.startswith(fresh):
+            want = 3e-4
+        assert rates[id(p)] == want, name
+
+
+def test_codes_tell_one_vector_from_many():
+    torch.manual_seed(0)
+    alike = torch.ones(40, 16) * 3 + 0.01 * torch.randn(40, 16)
+    apart = torch.randn(400, 16)
+    assert common_share(alike) > 0.999 and common_share(apart) < 0.01
+    assert common_share(torch.zeros(4, 3)) == 1.0
+    assert 14 < effective_rank(apart) <= 16
+    line = torch.randn(400, 1) @ torch.randn(1, 16) + 5  # one direction
+    assert abs(effective_rank(line) - 1) < 1e-3
+    even, one = torch.full((2, 50), 1 / 50), torch.eye(50)[:2]
+    assert abs(attended(even) - 50) < 1e-3 and abs(attended(one) - 1) < 1e-3
