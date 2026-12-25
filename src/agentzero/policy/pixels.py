@@ -1217,6 +1217,13 @@ class PixelLive:
     indexed = True
     """:meth:`step` takes each frame's number in its source (``index``)."""
 
+    view = "window"
+    """What it reads: ``window``, the frames as they came; ``still``, the
+    newest frame alone, at every position and without motion, as the still
+    windows of training have it (what the player was just doing does not
+    show); ``bare``, that without the player's own figure
+    (:func:`without_figure`)."""
+
     def __init__(self, model, mode=None):
         from agentzero.policy.commit import Committer
         from agentzero.policy.model import HISTORY
@@ -1277,6 +1284,9 @@ class PixelLive:
             ) + before
             frames = torch.stack([*before, frame])[None]
             self.before.append(frame)
+        if self.view != "window":
+            one = without_figure(frame[None])[0] if self.view == "bare" else frame
+            frames = one.expand(1, *((count,) if count > 1 else ()), *one.shape)
         token, newest = model.pixel_parts(frames, idm)
         fused = model.fuse(token[None], {})[0]
         if self.tokens is None:
@@ -1285,6 +1295,8 @@ class PixelLive:
         self.seen = min(self.seen + 1, self.keep)
         positions = -(-self.seen // c.pixel_every)
         window = self.tokens.flip(0)[:: c.pixel_every][:positions].flip(0)
+        if self.view != "window":
+            window = fused.to(self.tokens.dtype).expand(c.context, -1)
         route = None
         if model.experts is not None:
             if self.weapon is not None:

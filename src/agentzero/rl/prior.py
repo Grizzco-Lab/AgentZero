@@ -13,14 +13,16 @@ import numpy as np
 import torch
 
 from agentzero.data.controller import BUTTON_NAMES
-from agentzero.idm.actions import decode_probabilities
+from agentzero.idm.actions import STICK_REST_BINS, decode_probabilities, stick_rest
 from agentzero.policy.actions import (
     SAMPLE_TEMPERATURE,
     STICK_SMOOTH,
+    FairDraws,
     StickSampler,
     StickSmoother,
     camera_as_gyro,
     joint_stick,
+    pushed_along,
 )
 from agentzero.policy.chunks import direct_probs
 from agentzero.policy.commit import Mode
@@ -38,7 +40,10 @@ the pink noise), overrules ev13 on that button."""
 
 
 class Driver:
-    def __init__(self, checkpoint, device: str, noise: float, rng: np.random.Generator):
+    def __init__(self, checkpoint, device: str, noise: float, rng: np.random.Generator,
+                 view: str = "window", fair: bool = False):
+        self.view = view  # PixelLive.view
+        self.fair = fair  # FairDraws in place of the frame policies' odds
         self.device = device
         self.noise = noise
         self.rng = rng
@@ -68,6 +73,8 @@ class Driver:
         self.buttons = button_sampler(self.model, SAMPLE_TEMPERATURE, self.rng)
         self.smoother = StickSmoother(STICK_SMOOTH)
         self.pushes = StickSampler(temperature=SAMPLE_TEMPERATURE, rng=self.rng)
+        self.stream.view = self.view
+        self.holds = FairDraws(1 + len(BUTTON_NAMES), self.rng)
         self.probs = None
         self.last_index = None
 
@@ -92,8 +99,15 @@ class Driver:
         decoded = decode_probabilities(probs, self.thresholds, self.bias, aim="mean", rng=self.rng)
         if turn_px is not None:
             decoded["turn"] = np.asarray(turn_px, np.float32)
-        pressed = self.buttons.step(probs["buttons"], self.gap)
-        decoded["sticks"][:2] = self.pushes.step(joint_stick(probs), self.gap)
+        if self.fair:
+            joint = joint_stick(probs)
+            pushed = 1 - joint[STICK_REST_BINS[0], STICK_REST_BINS[1]]
+            held = self.holds.step(np.append(pushed, probs["buttons"]), self.gap)
+            pressed = held[1:]
+            decoded["sticks"][:2] = pushed_along(joint) if held[0] else stick_rest()
+        else:
+            pressed = self.buttons.step(probs["buttons"], self.gap)
+            decoded["sticks"][:2] = self.pushes.step(joint_stick(probs), self.gap)
         sticks = self.smoother.step(decoded["sticks"])
         gyro, sticks = camera_as_gyro(decoded["turn"], sticks, self.coef, self.bias)
         self.pressed = pressed[self.indices].astype(bool)

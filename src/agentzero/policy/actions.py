@@ -122,6 +122,7 @@ from agentzero.idm.actions import (
     STICK,
     STICK_BINS,
     STICK_CENTER,
+    STICK_LENGTHS,
     STICK_REST_BINS,
     stick_class_grid,
     stick_rest,
@@ -543,6 +544,61 @@ policy gives them; 0.25 to 1 change the agreement with the player's
 direction by 0.01 at most (the push mass's direction is uncertain itself:
 its most likely sector's cosine to the player's is 0.62, the per-axis
 argmax's 0.68)."""
+
+
+FAIR_FRAMES = 10.0
+"""Frames :class:`FairDraws` takes to change its mind where a chance is even
+(a third of a second)."""
+
+
+class FairDraws:
+    """Held states that hold as often as their chances say: a state let go is
+    taken up in a frame with ``p / d``, a held one let go with ``(1 - p) /
+    d``, so that at a steady chance ``p`` it is held ``p`` of the frames,
+    for ``d / (1 - p)`` of them on end. ``d`` is :data:`FAIR_FRAMES` at an
+    even chance and falls to 1 as the chance nears 0 or 1: what is sure is
+    done at once.
+
+    :class:`ButtonSampler`'s odds follow the chance twice, in taking up and
+    in letting go, and were set on policies whose chances near a push are 0.9
+    and more. A plan policy's are the chances themselves (a cross-entropy's),
+    and those draws took a push of 0.5 for 11% of the frames, 0.7 for 32%
+    and 0.8 for 51%: ev13 stood in the emulator's real waves for 71% of the
+    time."""
+
+    def __init__(self, count: int, rng: np.random.Generator | None = None):
+        self.rng = np.random.default_rng() if rng is None else rng
+        self.held = np.zeros(count, bool)
+
+    def reset(self) -> None:
+        """Everything let go, as at the start of play."""
+        self.held[:] = False
+
+    def step(self, probs: np.ndarray, frames: int = 1) -> np.ndarray:
+        """bool ``[n]``: what is held at this frame, given its chances
+        ``[n]``; ``frames`` as :meth:`ButtonSampler.step`'s."""
+        p = np.clip(np.asarray(probs, np.float64), 0.0, 1.0)
+        d = np.maximum(4 * p * (1 - p) * FAIR_FRAMES, 1.0)
+        change = np.where(self.held, 1 - p, p) / d
+        change = 1 - (1 - change) ** frames
+        self.held = self.held ^ (self.rng.random(len(p)) < change)
+        return self.held.copy()
+
+
+def pushed_along(joint: np.ndarray) -> np.ndarray:
+    """float ``[2]``: the left stick (lx, ly raw) pushed all the way where the
+    joint stick's mass off rest (:func:`joint_stick`) points on the whole;
+    rest where it has none."""
+    rest, centers = stick_rest(), STICK.centers().astype(np.float64)
+    mass = np.array(joint, np.float64)
+    mass[STICK_REST_BINS[0], STICK_REST_BINS[1]] = 0
+    way = np.array(
+        (mass.sum(1) @ (centers - rest[0]), mass.sum(0) @ (centers - rest[1]))
+    )
+    length = np.hypot(*way)
+    if length < 1e-9:
+        return rest.astype(np.float64)
+    return rest + way / length * STICK_LENGTHS[-1]
 
 
 class StickSampler:

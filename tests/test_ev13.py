@@ -1192,3 +1192,40 @@ def test_a_clip_without_its_hud_goes_on_over_the_corners():
     assert not torch.equal(rgb[..., 28:34, :43], was[..., 28:34, :43])  # it fades
     other = mirror_(was.clone(), hud=False)
     assert torch.equal(other, rgb.flip(-1))  # no corner of either side is left
+
+
+def test_fair_draws_hold_as_often_as_their_chances():
+    from agentzero.idm.actions import stick_class_grid, stick_rest
+    from agentzero.policy.actions import FairDraws, StickSampler, pushed_along
+    from agentzero.policy.chunks import plan_stick
+
+    chances = np.array([0.02, 0.3, 0.5, 0.7, 0.95])
+    draws = FairDraws(5, np.random.default_rng(0))
+    held = np.array([draws.step(chances) for _ in range(40000)])
+    assert np.abs(held.mean(0) - chances).max() < 0.03
+    longest = [np.diff(np.flatnonzero(np.diff(held[:, k].astype(int)))) for k in (2, 4)]
+    assert longest[0].mean() > 10  # no flicker
+    joint = np.einsum(
+        "c,cxy->xy", plan_stick(np.array([0.0, 0.3]), 0.5), stick_class_grid()
+    )
+    old = StickSampler(temperature=1.0, rng=np.random.default_rng(0))
+    pushes = [np.hypot(*(old.step(joint) - stick_rest())) > 300 for _ in range(5000)]
+    assert np.mean(pushes) < 0.2  # what stood still at an even chance
+    way = pushed_along(joint) - stick_rest()
+    assert abs(way[0]) < 60 and way[1] > 1200
+
+
+def test_a_live_view_of_the_newest_frame_alone_forgets_the_rest():
+    from agentzero.policy.pixels import PixelLive
+
+    model = ev13_model(pixel_reader_normed=True).eval()
+    frames = torch.randint(0, 255, (9, 3, *SIZE), dtype=torch.uint8)
+    for view, same in (("window", False), ("still", True), ("bare", True)):
+        got = []
+        for seen in (frames, frames[-1:].expand(9, -1, -1, -1)):
+            live = PixelLive(model)
+            live.view = view
+            for k, frame in enumerate(seen):
+                out = live.step(frame, index=k)
+            got.append(out["direct"])
+        assert torch.allclose(*got, atol=1e-5) == same, view
