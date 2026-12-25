@@ -162,20 +162,30 @@ never reaches the win11 runner. Anything else is refused (`outside`), so a copy
 whose run folders link to the real ones shows them but never stops or starts a
 real run.
 
-## Storage: the pool never fills again
+## Storage: the pool must not fill
 
 Both VMs' disks are thin zvols on the Proxmox host's ZFS pool (`rpool` on
-`pve`), and what a VM deletes stays on the pool while snapshots keep it (7 days
+`pve`), and what a VM deletes stays on the pool while snapshots keep it (3 days
 on ZFS, 31 days in this VM's btrfs snapshots); a full pool hangs every VM at
-once. `src/agentzero/space.py` reads the pool over ssh (`zpool list -Hp -o
-free,cap rpool`) and this host's free space for `runs/`, and the queue follows
-it:
+once. `src/agentzero/space.py` reads over ssh what the pool can still take
+(`zfs get available rpool`) and this host's free space for `runs/`, and the
+queue follows it:
 
-| level | when (either disk) | what happens |
+| level | when | what happens |
 | --- | --- | --- |
-| `hold` | under 300 GB free, or 85 % used or more | `next` hands out nothing: why on stderr, **exit 75** (1 still means nothing to run); the win11 runner starts nothing |
-| `critical` | under 150 GB free | also: the guard `SIGSTOP`s this host's running entries' process groups |
+| `hold` | the pool under 100 GB usable; this host under 300 GB free or 85 % used | `next` hands out nothing: why on stderr, **exit 75** (1 still means nothing to run); the win11 runner starts nothing |
+| `critical` | the pool under 50 GB usable; this host under 150 GB free | also: the guard `SIGSTOP`s this host's running entries' process groups, has the entries running on win11 saved and paused, and stops the user units `stop_units` names |
 | `unknown` | the host did not answer | allowed, with a warning on stderr every time |
+
+**What went wrong on 25 December.** The pool filled at 07:23 and both VMs
+hung until they were restarted at 10:43. The guard had counted `zpool list`'s
+free space, of which ZFS keeps a thirty-second to itself: it was full with
+133 GB "free". It froze the training here, but win11's went on for an hour,
+and its videos came through a cache on this VM's disk. That cache was small
+beside the videos, so it threw out and fetched again all night, up to 1.2 GB
+a minute, and every byte was new to a pool whose snapshots keep the old ones.
+So: a cache smaller than what is read at random is a leak, not a bound, and a
+long run reads its data from where no snapshot is taken.
 
 ```bash
 agentzero-queue space            # the readings and the level (exit 75 while held); --json
@@ -193,15 +203,20 @@ and a note), keeps them stopped while any reading holds, and resumes them
 it did not stop: a group whose processes are all stopped already is the
 recording watchdog's and left alone, and nothing resumes while the studio
 records (a `session.json` without `stopped_at_unix_ms` under `recordings`),
-since that watchdog counts on its group staying frozen. Remote entries
-(`host`) are never touched. The win11 runner checks before taking each entry
+since that watchdog counts on its group staying frozen. An entry running on
+win11 it has stopped once, as `agentzero-queue stop` does by hand; it stays
+paused until somebody launches it. At every look it writes
+`runs/space-state.json`: the level, what the pool can take, how fast that has
+fallen over the last hour and the hours left at that rate, and what is
+stopped, for whoever tells people. The win11 runner checks before taking each entry
 and again before pushing its data (an entry taken meanwhile goes back to
 `queued`), and holds too while the VM's `C:` has under 50 GB (`disk` in
 `runs/win11/gpu.json`). Settings in `runs/space.json`, every key optional:
 
 ```json
-{"host": "pve", "pool": "rpool", "hold_free_gb": 300, "hold_percent": 85,
- "critical_free_gb": 150, "vm_hold_free_gb": 50,
+{"host": "pve", "pool": "rpool", "pool_hold_gb": 100, "pool_critical_gb": 50,
+ "hold_free_gb": 300, "hold_percent": 85, "critical_free_gb": 150,
+ "vm_hold_free_gb": 50, "stop_units": [],
  "recordings": "/home/<user>/DropboxRemote/SalmonRun/Dataset"}
 ```
 

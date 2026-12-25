@@ -462,10 +462,20 @@ def vm_disk_line(path: Path, config: space.Settings) -> str | None:
     )
 
 
+def run_beside(command: list[str]) -> None:
+    """``command`` started on its own; ours (``agentzero-...``) from beside
+    this interpreter, the unit's ``PATH`` may not have it."""
+    program = Path(sys.executable).parent / command[0]
+    if program.exists():
+        command = [str(program), *command[1:]]
+    subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=True)
+
+
 def run_guard(path: Path, every: float, once: bool) -> None:
     """The storage watchdog (:func:`agentzero.space.guard_tick`), one look
-    every ``every`` seconds; what it does goes to stdout."""
-    last = None
+    every ``every`` seconds; what it does goes to stdout, what it sees to
+    ``space-state.json`` beside the queue."""
+    last, trend, asked = None, space.Trend(), set()
     while True:
         found = space.check(path)
         said = found.reason()
@@ -478,6 +488,18 @@ def run_guard(path: Path, every: float, once: bool) -> None:
             done = space.guard_tick(doc, now(), found)
             if json.dumps(doc, sort_keys=True) != before:
                 save(path, doc)
+        if found.level == "critical":  # each saves for minutes: not waited for
+            for command in space.others_writing(doc, found.config, asked):
+                done.append("stops what else writes: " + " ".join(command))
+                run_beside(command)
+        elif found.level == "ok":
+            asked.clear()
+        pool = next((r for r in found.readings if r.pool), None)
+        trend.see(time.monotonic(), pool.free if pool else None)
+        state = space.state_doc(found, trend, doc, now())
+        part = path.parent / (space.STATE + ".part")
+        part.write_text(json.dumps(state, indent=1) + "\n")
+        part.replace(path.parent / space.STATE)
         for line in done:
             print(f"{now()} {line}", flush=True)
         if once:

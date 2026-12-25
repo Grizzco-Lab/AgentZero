@@ -12,13 +12,13 @@ GB = space.GB
 
 
 def zpool(free_gb, cap, code=0, stderr=""):
-    """A fake ``subprocess.run`` answering ``zpool list -Hp -o free,cap``."""
+    """A fake ``subprocess.run`` answering for a pool that can take ``free_gb``."""
 
     def run(command, **_):
         assert command[:5] == ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
-        assert command[-6:-1] == ["zpool", "list", "-Hp", "-o", "free,cap"]
+        assert "zfs get -Hp -o value available rpool" in command[-1]
         return subprocess.CompletedProcess(
-            command, code, f"{int(free_gb * GB)}\t{cap}\n", stderr
+            command, code, f"{int(free_gb * GB)}\n{cap}\n", stderr
         )
 
     return run
@@ -37,12 +37,49 @@ def a_check(pool_free_gb, cap=50, local_free_gb=900, local_percent=50):
 
 def test_levels_from_the_pool():
     assert a_check(844, 78).level == "ok"
-    assert a_check(299, 50).level == "hold"
-    assert a_check(800, 85).level == "hold"
-    assert a_check(149, 90).level == "critical"
+    assert a_check(101, 95).level == "ok"  # what it can take, not the share used
+    assert a_check(99, 50).level == "hold"
+    assert a_check(49, 90).level == "critical"
     # The worst reading decides: this host low, the pool fine
     assert a_check(800, 50, local_free_gb=100).level == "critical"
-    assert "critical" in a_check(100).reason()
+    assert a_check(800, 50, local_percent=85).level == "hold"
+    assert "critical" in a_check(10).reason() and "usable" in a_check(10).reason()
+
+
+def test_what_else_writes_is_stopped_once():
+    config = space.Settings(stop_units=("a-mount",))
+    doc = {
+        "entries": [
+            {"id": "here", "status": "running", "pgid": 7},
+            {"id": "there", "status": "running", "host": "win11"},
+            {"id": "waits", "status": "paused", "host": "win11"},
+        ]
+    }
+    asked = set()
+    assert space.others_writing(doc, config, asked) == [
+        ["agentzero-queue", "stop", "there"],
+        ["systemctl", "--user", "stop", "a-mount"],
+    ]
+    assert space.others_writing(doc, config, asked) == []
+
+
+def test_the_trend_sees_a_leak_and_not_a_copy():
+    trend = space.Trend()
+    for minute in range(20):
+        trend.see(minute * 60, (300 - minute) * GB)
+    assert trend.hours_left is None  # too short a past
+    for minute in range(20, 120):
+        trend.see(minute * 60, (300 - minute) * GB)
+    assert trend.falling / GB == pytest.approx(60)
+    assert trend.hours_left == pytest.approx(181 / 60, abs=0.01)
+    for minute in range(120, 240):  # it stopped, and an hour went by
+        trend.see(minute * 60, 181 * GB)
+    assert trend.hours_left is None
+    found = a_check(181)
+    entries = {"entries": [{"id": "x", "space_stopped": "now"}, {"id": "y"}]}
+    state = space.state_doc(found, trend, entries, "then")
+    assert state["usable_gb"] == 181 and state["stopped"] == ["x"]
+    assert state["level"] == "ok" and state["hours_left"] is None
 
 
 def test_an_unreachable_host_is_unknown_and_allowed():
@@ -87,13 +124,13 @@ def test_next_hands_out_nothing_while_held(tmp_path, monkeypatch, capsys):
     def pool(free_gb, cap=50, code=0):
         monkeypatch.setattr(subprocess, "run", zpool(free_gb, cap, code))
 
-    pool(200)
+    pool(80)
     for args in (["next"], ["next", "--take"], ["space"]):
         with pytest.raises(SystemExit) as out:
             queue.main(["--file", str(path), *args])
         assert out.value.code == space.HELD_EXIT
     err = capsys.readouterr().err
-    assert "held: storage hold" in err and "rpool on pve: 200 GB free" in err
+    assert "held: storage hold" in err and "rpool on pve: 80 GB usable" in err
     assert queue.load(path)["entries"][0]["status"] == "queued"
     # An unreachable pool: allowed, loudly
     pool(0, code=255)
@@ -148,9 +185,9 @@ def test_the_guard_stops_and_resumes_only_its_own():
     }
     groups = Groups(g100="RS", g200="TT", g300="R", g400="R")
     # Held but not critical: nothing stops
-    assert tick(doc, a_check(250), groups) == [] and groups.sent == []
+    assert tick(doc, a_check(80), groups) == [] and groups.sent == []
     # Critical: this host's running group that runs stops, and is marked
-    assert tick(doc, a_check(100), groups) == ["stopped mine (group 100)"]
+    assert tick(doc, a_check(40), groups) == ["stopped mine (group 100)"]
     assert groups.sent == [(100, signal.SIGSTOP)]
     mine, frozen = doc["entries"][:2]
     assert (
@@ -159,7 +196,7 @@ def test_the_guard_stops_and_resumes_only_its_own():
     assert "space_stopped" not in frozen
     # The recording watchdog lets it go while the pool is still low: stopped again
     groups.states[100] = "RR"
-    assert tick(doc, a_check(250), groups) == ["stopped mine again (group 100)"]
+    assert tick(doc, a_check(80), groups) == ["stopped mine again (group 100)"]
     # Back above the hold threshold, but a recording runs: it waits
     groups.sent.clear()
     lines = tick(doc, a_check(800), groups, recording="2026-09-30_12-00-00")
@@ -173,14 +210,14 @@ def test_the_guard_stops_and_resumes_only_its_own():
     assert groups.sent == [(100, signal.SIGCONT)] and "space_stopped" not in mine
     assert groups.states[200] == "TT"
     # One it stopped stays its own when its entry is closed meanwhile
-    tick(doc, a_check(100), groups)
+    tick(doc, a_check(40), groups)
     mine["status"] = "failed"
     assert tick(doc, a_check(800), groups) == ["resumed mine (group 100)"]
     mine["status"] = "running"
     # A group that ended while stopped loses the mark
     mine["space_stopped"] = "t"
     del groups.states[100]
-    tick(doc, a_check(100), groups)
+    tick(doc, a_check(40), groups)
     assert "space_stopped" not in mine and "is gone" in mine["notes"][-1]["text"]
 
 

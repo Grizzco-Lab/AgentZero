@@ -4,20 +4,28 @@ ones frozen before the Proxmox host's pool fills up.
 Both VMs' disks are thin zvols on the Proxmox host's ZFS pool (``rpool`` on
 ``pve``): what a VM frees stays taken on the pool while its snapshots keep
 it (7 days on ZFS, 31 days in this VM's btrfs snapshots), and a full pool
-hangs every VM at once. So the pool's own free space is what counts, read
-with ``ssh pve zpool list -Hp -o free,cap rpool`` (:func:`pool_reading`),
-beside this host's free space for the runs folder (:func:`local_reading`).
+hangs every VM at once. So what the pool can still take is what counts, read
+with ``ssh pve zfs get available rpool`` (:func:`pool_reading`), beside this
+host's free space for the runs folder (:func:`local_reading`). Not ``zpool
+list``'s free space: ZFS keeps a thirty-second of the pool to itself, and on
+25 December it was full with 133 GB "free".
 
 Levels (:func:`level`), the worst reading deciding:
 
 - ``ok``;
-- ``hold``: under :data:`HOLD_FREE` free, or at :data:`HOLD_PERCENT` % used
-  or more: ``agentzero-queue next`` hands out nothing (exit
-  :data:`HELD_EXIT`) and ``agentzero-win11 run`` starts nothing;
-- ``critical``: under :data:`CRITICAL_FREE` free: the guard
-  (``agentzero-queue guard``, :func:`guard_tick`) also stops the process
-  groups of this host's running entries with ``SIGSTOP`` and lets them go
-  on (``SIGCONT``) once every reading is back to ``ok``;
+- ``hold``: the pool under :data:`POOL_HOLD` usable, or this host under
+  :data:`HOLD_FREE` free or at :data:`HOLD_PERCENT` % used or more:
+  ``agentzero-queue next`` hands out nothing (exit :data:`HELD_EXIT`) and
+  ``agentzero-win11 run`` starts nothing;
+- ``critical``: the pool under :data:`POOL_CRITICAL`, or this host under
+  :data:`CRITICAL_FREE`: the guard (``agentzero-queue guard``,
+  :func:`guard_tick`) also stops the process groups of this host's running
+  entries with ``SIGSTOP`` and lets them go on (``SIGCONT``) once every
+  reading is back to ``ok``; and what else writes to the pool
+  (:func:`others_writing`): the entries running on the other VM, saved and
+  paused as by hand (they do not go on by themselves), and the user units
+  ``stop_units`` names. On 25 December the run here was frozen for an hour
+  while win11's went on filling a cache here;
 - ``unknown``: a reading that failed (the host unreachable): it holds
   nothing, but every report says so loudly.
 
@@ -26,12 +34,20 @@ runner under :data:`VM_HOLD_FREE` (:func:`vm_disk_reason`).
 
 Settings: ``runs/space.json`` beside the queue file (every key optional)::
 
-    {"host": "pve", "pool": "rpool", "hold_free_gb": 300,
-     "hold_percent": 85, "critical_free_gb": 150, "vm_hold_free_gb": 50,
+    {"host": "pve", "pool": "rpool", "pool_hold_gb": 100,
+     "pool_critical_gb": 50, "hold_free_gb": 300, "hold_percent": 85,
+     "critical_free_gb": 150, "vm_hold_free_gb": 50, "stop_units": [],
      "recordings": "/home/cjr/DropboxRemote/SalmonRun/Dataset"}
 
 ``AGENTZERO_SPACE_HOST`` and ``AGENTZERO_SPACE_POOL`` override the host and
 the pool.
+
+**Before it is critical.** The guard keeps the pool's last hour
+(:class:`Trend`) and writes what it sees to ``space-state.json`` beside the
+queue at every look (:func:`state_doc`): the level, what the pool can take,
+how fast that falls and the hours left at that rate, and what is stopped. A
+notifier reads it there; one older than a few minutes says that nobody
+guards.
 
 **The guard and the recording watchdog.** The studio's recording watchdog
 (the runners start one per job) freezes a job's group while the user
@@ -56,8 +72,22 @@ from pathlib import Path
 
 GB = 1_000_000_000
 
+POOL_HOLD = 100 * GB
+"""Bytes the pool can take under which nothing new starts."""
+
+POOL_CRITICAL = 50 * GB
+"""Bytes the pool can take under which everything that writes is stopped (the
+night of 25 December took 1.2 GB a minute: forty minutes)."""
+
+TREND_S = 3600.0
+"""Seconds of the pool's past the guard judges its fall by: a copy of some
+gigabytes is over within it, a leak is not."""
+
+STATE = "space-state.json"
+"""What the guard last saw, beside the queue file (:func:`state_doc`)."""
+
 HOLD_FREE = 300 * GB
-"""Bytes free under which nothing new starts."""
+"""Bytes free on this host under which nothing new starts."""
 
 HOLD_PERCENT = 85
 """Percent used at which nothing new starts."""
@@ -85,6 +115,9 @@ class Settings:
 
     host: str = "pve"
     pool: str = "rpool"
+    pool_hold: int = POOL_HOLD
+    pool_critical: int = POOL_CRITICAL
+    stop_units: tuple[str, ...] = ()
     hold_free: int = HOLD_FREE
     hold_percent: float = HOLD_PERCENT
     critical_free: int = CRITICAL_FREE
@@ -105,9 +138,17 @@ def settings(queue_file: Path) -> Settings:
     for key in ("host", "pool"):
         if doc.get(key):
             setattr(found, key, str(doc[key]))
-    for key in ("hold_free", "critical_free", "vm_hold_free"):
+    for key in (
+        "pool_hold",
+        "pool_critical",
+        "hold_free",
+        "critical_free",
+        "vm_hold_free",
+    ):
         if isinstance(doc.get(f"{key}_gb"), (int, float)):
             setattr(found, key, int(doc[f"{key}_gb"] * GB))
+    if isinstance(doc.get("stop_units"), list):
+        found.stop_units = tuple(str(u) for u in doc["stop_units"])
     if isinstance(doc.get("hold_percent"), (int, float)):
         found.hold_percent = doc["hold_percent"]
     if "recordings" in doc:
@@ -119,18 +160,20 @@ def settings(queue_file: Path) -> Settings:
 
 @dataclass
 class Reading:
-    """One disk's space: ``free`` bytes and ``percent`` used, or the
-    ``error`` that kept it from being read."""
+    """One disk's space: ``free`` bytes (of a ``pool``, those it can still
+    take) and ``percent`` used, or the ``error`` that kept it from being
+    read."""
 
     name: str
     free: int | None = None
     percent: float | None = None
     error: str | None = None
+    pool: bool = False
 
 
 def pool_reading(config: Settings, run=None) -> Reading:
-    """The ZFS pool's free bytes and capacity, over ssh (``run``:
-    ``subprocess.run``, or a fake)."""
+    """The bytes the ZFS pool can still take and its capacity, over ssh
+    (``run``: ``subprocess.run``, or a fake)."""
     run = run or subprocess.run
     name = f"{config.pool} on {config.host}"
     command = [
@@ -140,12 +183,10 @@ def pool_reading(config: Settings, run=None) -> Reading:
         "-o",
         "ConnectTimeout=10",
         config.host,
-        "zpool",
-        "list",
-        "-Hp",
-        "-o",
-        "free,cap",
-        config.pool,
+        (
+            f"zfs get -Hp -o value available {config.pool} && "
+            f"zpool list -Hp -o cap {config.pool}"
+        ),
     ]
     try:
         result = run(command, capture_output=True, text=True, timeout=30, check=False)
@@ -159,10 +200,10 @@ def pool_reading(config: Settings, run=None) -> Reading:
 
 
 def parse_pool(name: str, output: str) -> Reading:
-    """``zpool list -Hp -o free,cap``'s line: bytes free, percent used."""
+    """The pool's two lines: the bytes it can take, the percent used."""
     fields = output.split()
     try:
-        return Reading(name, free=int(fields[0]), percent=float(fields[1].rstrip("%")))
+        return Reading(name, int(fields[0]), float(fields[1].rstrip("%")), pool=True)
     except IndexError, ValueError:
         return Reading(name, error=f"unexpected output: {output.strip()[:200]!r}")
 
@@ -181,6 +222,10 @@ def level(reading: Reading, config: Settings) -> str:
     """A reading's level (see the module docs)."""
     if reading.error is not None or reading.free is None:
         return "unknown"
+    if reading.pool:
+        if reading.free < config.pool_critical:
+            return "critical"
+        return "hold" if reading.free < config.pool_hold else "ok"
     if reading.free < config.critical_free:
         return "critical"
     if reading.free < config.hold_free or (reading.percent or 0) >= config.hold_percent:
@@ -194,8 +239,8 @@ def describe(reading: Reading, config: Settings) -> str:
     if lvl == "unknown":
         return f"UNKNOWN  {reading.name}: could not read it ({reading.error})"
     return (
-        f"{lvl:<8} {reading.name}: {reading.free / GB:.0f} GB free, "
-        f"{reading.percent:.0f} % used"
+        f"{lvl:<8} {reading.name}: {reading.free / GB:.0f} GB "
+        f"{'usable' if reading.pool else 'free'}, {reading.percent:.0f} % used"
     )
 
 
@@ -240,8 +285,9 @@ class Check:
         c = self.config
         lines = [describe(r, c) for r in self.readings]
         lines.append(
-            f"hold under {c.hold_free / GB:.0f} GB free or at {c.hold_percent:g} % "
-            f"used; critical under {c.critical_free / GB:.0f} GB: "
+            f"hold: the pool under {c.pool_hold / GB:.0f} GB usable, this host "
+            f"under {c.hold_free / GB:.0f} GB free or at {c.hold_percent:g} % used; "
+            f"critical: {c.pool_critical / GB:.0f} and {c.critical_free / GB:.0f} GB: "
             f"{self.level.upper()}"
             + (" (unknown readings allowed, look at them)" if self.unknown else "")
         )
@@ -372,6 +418,70 @@ def guard_tick(
     if resume_blocked:
         done.append(f"resuming waits: the studio records {resume_blocked}")
     return done
+
+
+def others_writing(doc: dict, config: Settings, asked: set[str]) -> list[list[str]]:
+    """What else to stop while critical, each a command, once a spell
+    (``asked`` keeps what was): the entries running on another host through
+    ``agentzero-queue stop`` (saved, then left paused) and the user units
+    ``stop_units`` names."""
+    commands = []
+    for entry in doc["entries"]:
+        running = str(entry.get("status", "")).lower() == "running"
+        name = str(entry.get("id"))
+        if entry.get("host") and running and name not in asked:
+            asked.add(name)
+            commands.append(["agentzero-queue", "stop", name])
+    for unit in config.stop_units:
+        if unit not in asked:
+            asked.add(unit)
+            commands.append(["systemctl", "--user", "stop", unit])
+    return commands
+
+
+class Trend:
+    """How fast the pool fills, over its last hour (:data:`TREND_S`)."""
+
+    def __init__(self):
+        self.seen: list[tuple[float, int]] = []
+
+    def see(self, at: float, free: int | None) -> None:
+        """Another look: ``free`` bytes at ``at`` (seconds)."""
+        if free is not None:
+            self.seen.append((at, free))
+        self.seen = [s for s in self.seen if at - s[0] <= TREND_S]
+
+    @property
+    def falling(self) -> float:
+        """Bytes an hour the pool loses; 0 while it gains, or before half an
+        hour of it was seen."""
+        if not self.seen or self.seen[-1][0] - self.seen[0][0] < TREND_S / 2:
+            return 0.0
+        (began, first), (ended, last) = self.seen[0], self.seen[-1]
+        return max(0.0, (first - last) / (ended - began) * 3600)
+
+    @property
+    def hours_left(self) -> float | None:
+        """Hours until the pool can take nothing at that rate; None while it
+        does not fall by a gigabyte an hour."""
+        if self.falling < GB:
+            return None
+        return self.seen[-1][1] / self.falling
+
+
+def state_doc(found: Check, trend: Trend, doc: dict, now_text: str) -> dict:
+    """:data:`STATE`: what the guard sees now."""
+    pool = next((r for r in found.readings if r.pool), None)
+    left = trend.hours_left
+    return {
+        "at": now_text,
+        "level": found.level,
+        "reason": found.reason(),
+        "usable_gb": round(pool.free / GB, 1) if pool and pool.free else None,
+        "falling_gb_h": round(trend.falling / GB, 1),
+        "hours_left": None if left is None else round(left, 1),
+        "stopped": [e.get("id") for e in doc["entries"] if e.get("space_stopped")],
+    }
 
 
 def note(entry: dict, at: str, text: str) -> None:
