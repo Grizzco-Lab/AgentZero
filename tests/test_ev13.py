@@ -40,6 +40,7 @@ from agentzero.policy.pixels import (
     stretch_groups,
     val_stretches,
     wave_tokens,
+    without_figure,
 )
 
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
@@ -1043,3 +1044,34 @@ def test_codes_tell_one_vector_from_many():
     assert abs(effective_rank(line) - 1) < 1e-3
     even, one = torch.full((2, 50), 1 / 50), torch.eye(50)[:2]
     assert abs(attended(even) - 50) < 1e-3 and abs(attended(one) - 1) < 1e-3
+
+
+def test_the_players_figure_goes_and_the_scene_stays():
+    torch.manual_seed(0)
+    h, w = 90, 160
+    frames = torch.full((2, 1, 3, h, w), 90, dtype=torch.uint8)
+    frames[..., 40:75, 70:90] = 250  # the figure
+    frames[..., :20, :40] = 10  # the clock and the weapons
+    out = without_figure(frames)
+    assert out.shape == frames.shape and out.dtype == torch.uint8
+    assert (out[..., 45:70, 74:86].float() - 90).abs().max() <= 2
+    assert torch.equal(out[..., :20, :], frames[..., :20, :])
+    assert torch.equal(out[..., :50], frames[..., :50])
+
+
+def test_a_share_of_the_still_windows_hides_the_figure(monkeypatch):
+    from agentzero.policy import pixel_train
+
+    seen = []
+    monkeypatch.setattr(
+        pixel_train, "without_figure", lambda x: seen.append(len(x)) or x
+    )
+    model = ev13_model(pixel_reader_normed=True).train()
+    rgb = torch.randint(0, 255, (1, 11, 3, 3, *SIZE), dtype=torch.uint8)
+    windows = torch.randn(4, EV13.context, EV13.d_model)
+    newest = torch.randn(4, EV13.pixel_reader, EV13.d_model)
+    still = torch.ones(4, dtype=torch.bool)
+    for hide, count in ((0.0, None), (0.5, 2), (1.0, 4)):
+        seen.clear()
+        pixel_train.still_windows(model, rgb, windows, newest, still, 4, 1, 0.0, hide)
+        assert seen == ([] if count is None else [count])

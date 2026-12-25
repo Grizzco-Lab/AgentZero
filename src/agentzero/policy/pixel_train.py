@@ -146,6 +146,7 @@ from agentzero.policy.pixels import (
     val_stretches,
     wave_tokens,
     wave_window_read,
+    without_figure,
 )
 from agentzero.policy.totals import (
     TOTAL_BUTTONS,
@@ -473,6 +474,7 @@ def forward_clips(
     route: torch.Tensor | None = None,
     still: torch.Tensor | None = None,
     still_grad: float = 0.0,
+    still_hide: float = 0.0,
 ) -> tuple[dict, torch.Tensor | None]:
     """A step's forward pass: the clips' tokens, every ``stride``-th window's
     newest state and its outputs (``[B * W, 1, ...]`` each, as the running
@@ -481,9 +483,9 @@ def forward_clips(
     their ``prefix`` and ``delay`` (``[B * W, ...]``, none: no frame given)
     and their experts by ``route`` (long ``[B * W]``); the windows ``still``
     (bool ``[B * W]``) made still (:func:`still_windows`), the encodings of
-    ``still_grad`` of them with gradients; with a motion head, its outputs of
-    each position among the outputs (``motion``, ``[B, L, lags, parts]``),
-    and with a reader the newest frames' tokens (``newest``, detached)."""
+    ``still_grad`` of them with gradients and ``still_hide`` of them without
+    the player's figure; with a motion head, its outputs of each position
+    among the outputs (``motion``, ``[B, L, lags, parts]``)."""
     c = model.config
     tokens, newest = model.pixel_parts(rgb, idm, grad)
     weapon = (
@@ -498,7 +500,15 @@ def forward_clips(
         newest = newest[:, c.context - 1 :: stride][:, :count].flatten(0, 1)
     if still is not None:  # the bot's view once it has stood a while
         windows, newest = still_windows(
-            model, rgb, windows, newest, still, count, stride, still_grad
+            model,
+            rgb,
+            windows,
+            newest,
+            still,
+            count,
+            stride,
+            still_grad,
+            still_hide,
         )
     states = model.window_read(windows, newest, prefix, delay, route)
     outputs = model.direct_outputs(states[:, None])
@@ -530,6 +540,7 @@ def still_windows(
     count: int,
     stride: int,
     share: float = 0.0,
+    hide: float = 0.0,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
     """``windows`` (``[N, context, d]``, ``count`` a clip) and their
     ``newest`` reader tokens (``[N, reader, d]``) with the windows ``still``
@@ -543,12 +554,20 @@ def still_windows(
     gradients. ev6's still tokens were its frozen parts' and ev13's took none,
     so that the windows with nothing but the scene to go by, no motion and no
     history of the player's own keys, never taught the encoder what to
-    see in it."""
+    see in it. ``hide`` of them, every so many, are shown without the
+    player's own figure (:func:`~agentzero.policy.pixels.without_figure`):
+    its pose is the last thing in a still frame that tells what the player is
+    at, and on the bot's screen it is at nothing."""
     c = model.config
     index = torch.nonzero(still.to(windows.device))[:, 0]
     clip = index // count
     position = c.context - 1 + (index % count) * stride
     frame = rgb[clip, position] if c.pixel_frames == 1 else rgb[clip, position, -1]
+    if hide > 0:
+        turn = torch.arange(len(index), device=frame.device)
+        hidden = ((turn + 1) * hide).floor() > (turn * hide).floor()
+        frame = frame.clone()
+        frame[hidden] = without_figure(frame[hidden])
     if c.pixel_frames > 1:
         frame = frame[:, None].expand(-1, c.pixel_frames, *frame.shape[1:])
     taking = torch.arange(len(index), device=frame.device) < round(share * len(index))
@@ -1382,6 +1401,13 @@ def main() -> None:
         "gradients (ev13: none)",
     )
     parser.add_argument(
+        "--still-hide",
+        type=float,
+        default=0.0,
+        help="the share of the still windows shown without the player's own "
+        "figure (ev13: none)",
+    )
+    parser.add_argument(
         "--closed-delay",
         type=int,
         default=4,
@@ -1845,6 +1871,7 @@ def main() -> None:
                     route,
                     still,
                     args.still_grad,
+                    args.still_hide,
                 )
             losses = step_totals(outputs, labels)
             losses["total"] = losses["totals"]

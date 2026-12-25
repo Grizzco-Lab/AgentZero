@@ -489,6 +489,35 @@ class FrameEncoder(nn.Module):
         )
 
 
+FIGURE = (0.5, 0.63, 0.1, 0.24)
+"""Where the player's own figure is in a frame: its middle and its half
+width and height, of the frame's (the camera keeps it there)."""
+
+
+def without_figure(frames: torch.Tensor) -> torch.Tensor:
+    """Frames (uint8 ``[..., 3, H, W]``) with the player's own figure gone
+    (:data:`FIGURE`): the place filled from what is round it, blurred past
+    telling, its edge soft. The figure's pose says what the player is doing,
+    and what the player is doing says most of what comes next."""
+    x = frames.flatten(0, -4).float()
+    h, w = x.shape[-2:]
+    ys = torch.linspace(0, 1, h, device=x.device)[:, None]
+    xs = torch.linspace(0, 1, w, device=x.device)[None]
+    cx, cy, rx, ry = FIGURE
+    off = (((xs - cx) / rx) ** 2 + ((ys - cy) / ry) ** 2).sqrt()
+    gone = ((1.15 - off) / 0.15).clamp(0, 1)[None, None]
+    # the mean of what is round it within a fifth of the frame's height, the
+    # figure left out, at a quarter of the size
+    seen = F.interpolate((gone == 0).float(), size=(h // 4, w // 4), mode="area")
+    small = F.interpolate(x * (gone == 0), size=(h // 4, w // 4), mode="area")
+    k = h // 20 * 2 + 1
+    mean = [F.avg_pool2d(v, k, 1, k // 2) for v in (small, seen)]
+    mean = [F.avg_pool2d(v, k, 1, k // 2) for v in mean]
+    fill = F.interpolate(mean[0] / mean[1].clamp(min=1e-3), (h, w), mode="bilinear")
+    out = x * (1 - gone) + fill * gone
+    return out.round().clamp(0, 255).to(torch.uint8).view(frames.shape)
+
+
 def clip_windows(tokens: torch.Tensor, length: int, stride: int = 1) -> torch.Tensor:
     """A clip's tokens ``[B, L, width]`` as its windows ``[B, W, length,
     width]``, the ``W = (L - length) // stride + 1`` windows of ``length``
