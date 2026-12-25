@@ -573,19 +573,58 @@ HUD_CORNERS = (
 height): the clock, the eggs and the weapons; the special; the signals."""
 
 
-def mirror_(rgb: torch.Tensor) -> torch.Tensor:
-    """Frames (uint8 ``[N, 3, H, W]``) mirrored left to right in place, the
-    HUD (:data:`HUD_CORNERS`) as it was: its words and the weapons' icons
-    read as ever, the stage and everybody on it the other way round. The
-    keys that go with them have the stick's and the camera's x the other way
-    (:func:`agentzero.policy.pixel_train.mirror_labels`)."""
-    h, w = rgb.shape[-2:]
-    boxes = [
+def corner_boxes(h: int, w: int) -> list[tuple[slice, slice]]:
+    """:data:`HUD_CORNERS` as rows and columns of a frame of ``h`` x ``w``."""
+    return [
         (slice(round(t * h), round(b * h)), slice(round(a * w), round(c * w)))
         for a, t, c, b in HUD_CORNERS
     ]
+
+
+def without_hud_(rgb: torch.Tensor) -> torch.Tensor:
+    """Frames (uint8 ``[N, 3, H, W]``) without a HUD, in place: each of its
+    corners (:data:`HUD_CORNERS`) covered by the scene beside it, the other
+    way round, so that the picture goes on across the edge as if nothing had
+    been there.
+
+    The game's practice mode shows no clock, no eggs and no weapons, and in
+    the top players' videos a picture without them is one in which nobody can
+    move yet. ev13 stood still there and was taken for a copycat: on the six
+    practice plays of 10-12 its chance of a push was 0.25, and 0.63 with a
+    wave's corners pasted on the same pictures; on a player's wave, still,
+    0.87 and with its corners wiped 0.31."""
+    h, w = rgb.shape[-2:]
+    soft = h // 15
+    fade = torch.linspace(1, 0, soft + 2, device=rgb.device)[1:-1, None]
+    for ys, xs in corner_boxes(h, w):
+        n = xs.stop - xs.start
+        beside = (
+            slice(xs.stop, xs.stop + n) if xs.start == 0 else slice(w - 2 * n, w - n)
+        )
+        top = ys.start == 0  # its open edge fades into the scene: no seam to know it by
+        edge = (
+            slice(ys.stop, ys.stop + soft) if top else slice(ys.start - soft, ys.start)
+        )
+        share = fade if top else fade.flip(0)
+        for part in rgb.split(256):
+            part[..., ys, xs] = part[..., ys, beside].flip(-1)
+            over = part[..., edge, beside].flip(-1) * share
+            over += part[..., edge, xs] * (1 - share)
+            part[..., edge, xs] = over.round().to(torch.uint8)
+    return rgb
+
+
+def mirror_(rgb: torch.Tensor, hud: bool = True) -> torch.Tensor:
+    """Frames (uint8 ``[N, 3, H, W]``) mirrored left to right in place, the
+    HUD (:data:`HUD_CORNERS`) as it was: its words and the weapons' icons
+    read as ever, the stage and everybody on it the other way round; without
+    ``hud``, none (:func:`without_hud_`). The keys that go with them have the
+    stick's and the camera's x the other way
+    (:func:`agentzero.policy.pixel_train.mirror_labels`)."""
+    boxes = corner_boxes(*rgb.shape[-2:])
     for part in rgb.split(64):  # a piece at a time: a clip is 400 MB
-        kept = [part[..., ys, xs].clone() for ys, xs in boxes]
+        kept = [part[..., ys, xs].clone() for ys, xs in boxes] if hud else []
+        without_hud_(part)  # else its mirror image shows beside the corners
         part.copy_(part.flip(-1))
         for (ys, xs), was in zip(boxes, kept):
             part[..., ys, xs] = was

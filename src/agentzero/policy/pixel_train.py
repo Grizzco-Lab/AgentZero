@@ -149,6 +149,7 @@ from agentzero.policy.pixels import (
     wave_tokens,
     wave_window_read,
     without_figure,
+    without_hud_,
 )
 from agentzero.policy.totals import (
     TOTAL_BUTTONS,
@@ -481,6 +482,7 @@ def clip_inputs(
     device: torch.device,
     mirrored: torch.Tensor | None = None,
     tints: torch.Generator | None = None,
+    bare: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
     """A step's frames as RGB on ``device`` (``[B, L, 3, H, W]``; with
     ``pixel_frames`` above 1, each position's frames ``[B, L, pixel_frames,
@@ -489,8 +491,9 @@ def clip_inputs(
     (``[B, L, 3 * d_model]``). Each clip goes to the device on its own (no
     copy of the step's frames on the host), made RGB there in place, those
     ``mirrored`` (bool ``[B]``) mirrored
-    (:func:`~agentzero.policy.pixels.mirror_`), and with ``tints`` each in a
-    light of its own (:func:`~agentzero.policy.pixels.tint_`)."""
+    (:func:`~agentzero.policy.pixels.mirror_`), those ``bare`` without their
+    HUD (:func:`~agentzero.policy.pixels.without_hud_`), and with ``tints``
+    each in a light of its own (:func:`~agentzero.policy.pixels.tint_`)."""
     planes = torch.empty(
         (len(frames), *frames[0].shape), dtype=torch.uint8, device=device
     )
@@ -498,8 +501,11 @@ def clip_inputs(
         planes[k].copy_(torch.from_numpy(f))
     rgb = rgb_frames(planes, inplace=True)
     for k in range(len(rgb)):
+        plain = bare is not None and bool(bare[k])
         if mirrored is not None and mirrored[k]:
-            mirror_(rgb[k])
+            mirror_(rgb[k], hud=not plain)
+        elif plain:
+            without_hud_(rgb[k])
         if tints is not None:
             tint_(rgb[k], tints)
     count = model.config.pixel_frames
@@ -979,6 +985,37 @@ class GpuSampler:
             if out.strip():
                 busy, used = out.splitlines()[0].split(",")
                 self.rows.append((float(busy), float(used)))
+
+
+class Thermometer:
+    """The training GPU's temperature, read every two seconds in a thread
+    (``--cool``: win11's card at full load is at its limit of 90 degrees and
+    slows itself down there, its fan at its fastest)."""
+
+    LONGEST = 60.0
+    """The most seconds a step is waited after."""
+
+    def __init__(self, limit: int):
+        self.limit = limit
+        self.degrees = 0.0
+        self.waited = 0.0
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self) -> None:
+        query = ["nvidia-smi", "--query-gpu=temperature.gpu"]
+        query += ["--format=csv,noheader,nounits"]
+        while True:
+            out = subprocess.run(query, capture_output=True, text=True, check=False)
+            found = out.stdout.split()
+            self.degrees = float(found[0]) if found else 0.0
+            time.sleep(2.0)
+
+    def wait(self) -> None:
+        """Until the GPU is no hotter than the limit."""
+        began = time.time()
+        while self.degrees > self.limit and time.time() - began < self.LONGEST:
+            time.sleep(0.25)
+        self.waited += time.time() - began
 
 
 def report_bench(
@@ -1536,6 +1573,20 @@ def main() -> None:
         "as it was, the stick's and the camera's x with them",
     )
     parser.add_argument(
+        "--hud-hide",
+        type=float,
+        default=0.0,
+        help="the share of the training clips without their HUD (practice shows "
+        "none; ev13, which never saw such play, stood still there)",
+    )
+    parser.add_argument(
+        "--cool",
+        type=int,
+        default=0,
+        help="wait after a step while the GPU is hotter than this many degrees "
+        "(0: never)",
+    )
+    parser.add_argument(
         "--tint",
         action="store_true",
         help="each training clip in a light of its own (hue, saturation, "
@@ -1965,6 +2016,7 @@ def main() -> None:
         last_saved = time.time()
 
     measured: list[tuple[float, float]] = []
+    thermometer = Thermometer(args.cool) if args.cool else None
     sampler = GpuSampler() if args.bench and device.type == "cuda" else None
     log = (args.out / "metrics.jsonl").open("a")
     model.train()
@@ -1999,6 +2051,9 @@ def main() -> None:
             if args.mirror:
                 mirrored = torch.rand(len(clips), generator=views) < args.mirror
                 mirror_labels(labels, mirrored)
+            bare = None
+            if args.hud_hide:
+                bare = torch.rand(len(clips), generator=views) < args.hud_hide
             rgb, idm_in = clip_inputs(
                 train,
                 clips,
@@ -2007,6 +2062,7 @@ def main() -> None:
                 device,
                 mirrored,
                 views if args.tint else None,
+                bare,
             )
             grad = grad_frames(rgb.shape[:2], args.grad_share, grads)
             if grad is not None:
@@ -2071,6 +2127,8 @@ def main() -> None:
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             optimizer.step()
             optimizer.zero_grad(set_to_none=True)  # freed before the next frames
+            if thermometer is not None:
+                thermometer.wait()
             state["done"] += args.clips
             state["step"] = step
             timed += 1

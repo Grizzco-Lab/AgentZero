@@ -45,6 +45,7 @@ from agentzero.policy.pixels import (
     val_stretches,
     wave_tokens,
     without_figure,
+    without_hud_,
 )
 
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
@@ -1177,3 +1178,17 @@ def test_a_cache_without_its_corpus_is_named(tmp_path):
     (cache / "empty").mkdir()
     assert unlisted_videos([cache], [top]) == ["own-1"]
     assert unlisted_videos([cache], [top, own]) == []
+
+
+def test_a_clip_without_its_hud_goes_on_over_the_corners():
+    torch.manual_seed(0)
+    rgb = torch.randint(0, 255, (3, 3, 90, 160), dtype=torch.uint8)
+    was = rgb.clone()
+    assert without_hud_(rgb) is rgb
+    assert torch.equal(rgb[..., :28, :43], was[..., :28, 43:86].flip(-1))
+    assert torch.equal(rgb[..., :24, 128:], was[..., :24, 96:128].flip(-1))
+    assert torch.equal(rgb[..., 74:, :19], was[..., 74:, 19:38].flip(-1))
+    assert torch.equal(rgb[..., 34:68, :], was[..., 34:68, :])
+    assert not torch.equal(rgb[..., 28:34, :43], was[..., 28:34, :43])  # it fades
+    other = mirror_(was.clone(), hud=False)
+    assert torch.equal(other, rgb.flip(-1))  # no corner of either side is left
