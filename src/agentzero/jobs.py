@@ -109,10 +109,17 @@ UNIT_PROPERTIES = (
     "CPUSchedulingPolicy=idle",
     "IOSchedulingClass=idle",
     "OOMScoreAdjust=800",
+    "MemoryMax=70%",
+    "MemorySwapMax=0",
+    "OOMPolicy=continue",
 )
 """ev13's unit (the user's word of 10-19): other agents' work comes first
 (only the cores nobody else wants, idle I/O), and the kernel kills it
-first when memory runs out (its ``resume.pt`` keeps its place)."""
+first when memory runs out (its ``resume.pt`` keeps its place). A job that
+grows is killed at 70 % of the machine's memory, before the desktop feels
+it, and that process alone: systemd's own way (``OOMPolicy=stop``) took the
+unit down with the restarts it was to make (25 December: ev13r3 lay dead for
+23 minutes with three restarts left)."""
 
 STOP_WAIT = 300.0
 """Seconds a job may take to save and exit on its ``STOP`` before it is
