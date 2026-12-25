@@ -632,9 +632,12 @@ class EventConfig(PolicyConfig):
     (:class:`~agentzero.policy.pixels.CellReader`), which join the window at
     its newest position; 0: none."""
     pixel_reader_normed: bool = False
-    """The reader with its queries, keys and tokens normed, its gates open a
-    little from the start (:data:`READER_GATE`); False: ev13's own, which
-    says the same of every picture (:class:`~agentzero.policy.pixels.CellReader`)."""
+    """The reader with its queries, keys and tokens normed, the tokens over
+    the pictures too (:class:`~agentzero.policy.pixels.RunningNorm`), its
+    gates open from the start (:data:`READER_GATE`), and a token for the
+    windows that have nothing else to go by (``blank``); False: ev13's own,
+    which says the same of every picture
+    (:class:`~agentzero.policy.pixels.CellReader`)."""
     pixel_position: bool = False
     """A learned 2D position embedding on the pixel encoder's cells (ev13)."""
     pixel_motion_scale: float = 1.0
@@ -662,7 +665,7 @@ class EventConfig(PolicyConfig):
     it."""
 
 
-READER_GATE = 0.1
+READER_GATE = 0.5
 """Where the gates of a normed reader's tokens start (``EventConfig.pixel_reader_normed``)."""
 
 AHEAD_PARTS = (
@@ -962,15 +965,23 @@ class EventPolicy(Policy):
                 nn.Linear(c.d_model, c.d_model),
             )
             self.prefix_embed = nn.Embedding(c.prefix + 1, c.d_model)
-        self.extra_gates = None
-        if c.pixel_reader or c.prefix:  # their attention gated, from zero
+        self.extra_gates = self.reader_norm = self.blank = None
+        if c.pixel_reader or c.prefix:  # their attention gated
             start = READER_GATE if c.pixel_reader_normed else 0.0
             self.extra_gates = nn.Parameter(torch.full((c.layers, c.heads), start))
             """Each layer's and head's gate on the window's attention to its
             extra tokens (the newest frame's reader tokens and the prefix
             token), learnt: zero at first in ev13, so that a window read as
-            without them; a normed reader's (:data:`READER_GATE`) open a
-            little, for no gradient comes through a gate that is shut."""
+            without them; a normed reader's (:data:`READER_GATE`) open, for
+            no gradient comes through a gate that is shut."""
+        if c.pixel_reader and c.pixel_reader_normed:
+            from agentzero.policy.pixels import RunningNorm
+
+            self.reader_norm = RunningNorm(c.pixel_reader, c.d_model)
+            self.blank = nn.Parameter(torch.zeros(c.d_model))
+            """The token of a position that is not shown: a window of them has
+            its newest frame's reader tokens alone to go by
+            (:func:`agentzero.policy.pixel_train.still_windows`)."""
         if c.banded:  # each frame reads the last context frames, as live
             self.transformer.span = c.context
         if c.window:  # the window read at once, both ways
@@ -1047,12 +1058,15 @@ class EventPolicy(Policy):
         with ``idm_input`` the IDM's tokens of the frames each stands for
         (``idm`` ``[..., pixel_every * d_model]``, oldest first) through
         ``idm_proj``; and with a reader (``pixel_reader``) each position's
-        newest-frame tokens ``[..., pixel_reader, d_model]`` (else None)."""
+        newest-frame tokens ``[..., pixel_reader, d_model]`` (else None),
+        normed over the pictures (``pixel_reader_normed``)."""
         x = self.frame_encoder(frames, grad)
         newest = None
         if self.frame_encoder.reader is not None:
             x = x.unflatten(-1, (-1, self.config.d_model))
             x, newest = x[..., 0, :], x[..., 1:, :]
+            if self.reader_norm is not None:
+                newest = self.reader_norm(newest).to(x.dtype)
         if self.idm_proj is not None:
             if idm is None:
                 raise ValueError("this pixel policy reads the IDM's tokens")

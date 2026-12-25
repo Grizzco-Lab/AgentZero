@@ -503,6 +503,7 @@ def forward_clips(
     still: torch.Tensor | None = None,
     still_grad: float = 0.0,
     still_hide: float = 0.0,
+    still_blind: float = 0.0,
 ) -> tuple[dict, torch.Tensor | None]:
     """A step's forward pass: the clips' tokens, every ``stride``-th window's
     newest state and its outputs (``[B * W, 1, ...]`` each, as the running
@@ -511,9 +512,10 @@ def forward_clips(
     their ``prefix`` and ``delay`` (``[B * W, ...]``, none: no frame given)
     and their experts by ``route`` (long ``[B * W]``); the windows ``still``
     (bool ``[B * W]``) made still (:func:`still_windows`), the encodings of
-    ``still_grad`` of them with gradients and ``still_hide`` of them without
-    the player's figure; with a motion head, its outputs of each position
-    among the outputs (``motion``, ``[B, L, lags, parts]``)."""
+    ``still_grad`` of them with gradients, ``still_hide`` of them without
+    the player's figure and ``still_blind`` of them with the reader's tokens
+    alone; with a motion head, its outputs of each position among the outputs
+    (``motion``, ``[B, L, lags, parts]``)."""
     c = model.config
     tokens, newest = model.pixel_parts(rgb, idm, grad)
     weapon = (
@@ -537,6 +539,7 @@ def forward_clips(
             stride,
             still_grad,
             still_hide,
+            still_blind,
         )
     states = model.window_read(windows, newest, prefix, delay, route)
     outputs = model.direct_outputs(states[:, None])
@@ -569,6 +572,7 @@ def still_windows(
     stride: int,
     share: float = 0.0,
     hide: float = 0.0,
+    blind: float = 0.0,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
     """``windows`` (``[N, context, d]``, ``count`` a clip) and their
     ``newest`` reader tokens (``[N, reader, d]``) with the windows ``still``
@@ -585,15 +589,24 @@ def still_windows(
     see in it. ``hide`` of them, every so many, are shown without the
     player's own figure (:func:`~agentzero.policy.pixels.without_figure`):
     its pose is the last thing in a still frame that tells what the player is
-    at, and on the bot's screen it is at nothing."""
+    at, and on the bot's screen it is at nothing. ``blind`` of them have
+    nothing at their positions (the policy's ``blank``) and the newest
+    frame's reader tokens alone: beside a frame's own token, which has had
+    epochs to learn, a new reader is never needed, and what is not needed is
+    not learnt."""
     c = model.config
     index = torch.nonzero(still.to(windows.device))[:, 0]
+
+    def every(share: float, first: int = 0) -> torch.Tensor:
+        """bool: ``share`` of them, spread evenly from the ``first``."""
+        k = torch.arange(len(index), device=windows.device) + first
+        return ((k + 1) * share).floor() > (k * share).floor()
+
     clip = index // count
     position = c.context - 1 + (index % count) * stride
     frame = rgb[clip, position] if c.pixel_frames == 1 else rgb[clip, position, -1]
     if hide > 0:
-        turn = torch.arange(len(index), device=frame.device)
-        hidden = ((turn + 1) * hide).floor() > (turn * hide).floor()
+        hidden = every(hide).to(frame.device)
         frame = frame.clone()
         frame[hidden] = without_figure(frame[hidden])
     if c.pixel_frames > 1:
@@ -603,6 +616,10 @@ def still_windows(
         token, reader = model.pixel_parts(frame, grad=taking)
         token = model.fuse(token[None], {})[0]
     view = token[:, None].expand(-1, windows.shape[1], -1).to(windows.dtype)
+    if blind > 0 and newest is not None:  # two of one kind, then two of the other
+        k = torch.arange(len(index), device=windows.device) // 2
+        dark = ((k + 1) * blind).floor() > (k * blind).floor()
+        view = torch.where(dark[:, None, None], model.blank.to(view.dtype), view)
     windows = windows.index_put((index,), view)
     if newest is not None:
         newest = newest.index_put((index,), reader.to(newest.dtype))
@@ -622,8 +639,10 @@ def step_codes(model: EventPolicy, rgb: torch.Tensor) -> dict[str, float]:
         token, newest = model.pixel_parts(frames)
     out = {"common_token": common_share(token)}
     if newest is not None:
-        out["common_reader"] = common_share(newest.flatten(1))
-        out["reader_length"] = float(newest.float().norm(dim=-1).mean())
+        out["rank_reader"] = effective_rank(newest.flatten(1))
+        with torch.autocast(rgb.device.type, torch.bfloat16):  # as it comes out
+            raw = model.frame_encoder(frames)[:, model.config.d_model :]
+        out["common_reader"] = common_share(raw)
         with torch.autocast(rgb.device.type, torch.bfloat16):
             out["reader_cells"] = attended(model.frame_encoder.looks(frames[:8]))
         out["reader_gates"] = float(model.extra_gates.abs().mean())
@@ -636,6 +655,45 @@ def step_codes(model: EventPolicy, rgb: torch.Tensor) -> dict[str, float]:
         if grads:
             out[f"grad_{part}"] = float(torch.stack(grads).norm())
     return out
+
+
+@torch.no_grad()
+def reader_worth(
+    model: EventPolicy, rgb: torch.Tensor, labels: dict, stride: int, loss
+) -> dict[str, float]:
+    """What the newest frames' reader tokens are worth to a step's windows:
+    how much their loss (``loss(outputs, labels)``'s total) rises with other
+    windows' tokens in their place (``worth_reader``), and in windows that
+    have them alone, how much under other windows' (``worth_alone``) and
+    what it is (``loss_alone``)."""
+    c = model.config
+    was = model.training
+    model.eval()
+    with torch.autocast(rgb.device.type, torch.bfloat16):
+        tokens, newest = model.pixel_parts(rgb)
+        windows = clip_windows(model.fuse(tokens, {}), c.context, stride)
+        count = windows.shape[1]
+        windows = windows.flatten(0, 1)
+        newest = newest[:, c.context - 1 :: stride][:, :count].flatten(0, 1)
+        others = newest.roll(len(newest) // 2 + 1, 0)  # another clip's
+        blank = model.blank.to(windows.dtype).expand_as(windows)
+        got = []
+        for read, looks in (
+            (windows, newest),
+            (windows, others),
+            (blank, newest),
+            (blank, others),
+        ):
+            route = labels["window_weapon"] if c.experts else None
+            states = model.window_read(read, looks, weapon=route)
+            got.append(float(loss(model.direct_outputs(states[:, None]), labels)))
+    model.train(was)
+    return {
+        "worth_reader": got[1] - got[0],
+        "worth_alone": got[3] - got[2],
+        "loss_alone": got[2],
+        "loss_real": got[0],
+    }
 
 
 def grad_frames(
@@ -929,9 +987,10 @@ def report_bench(
     print(line, flush=True)
 
 
-READER_PARTS = ("frame_encoder.reader.", "extra_gates")
-"""The parameters ``--reader-lr`` sets apart: the newest frame's reader and
-the gates its tokens come through."""
+READER_PARTS = ("frame_encoder.reader.", "extra_gates", "blank")
+"""The parameters ``--reader-lr`` sets apart: the newest frame's reader, the
+gates its tokens come through and the token of the windows that have only
+them."""
 
 
 def make_optimizer(
@@ -1007,6 +1066,8 @@ EV13_NEW = (
     "prefix_mlp.",
     "prefix_embed.",
     "extra_gates",
+    "reader_norm.",
+    "blank",
     "motion_head.",
 )
 """The parts of ev13 a stride-32 pixel policy (ev12's) has nothing of: the
@@ -1434,6 +1495,13 @@ def main() -> None:
         default=0.0,
         help="the share of the still windows shown without the player's own "
         "figure (ev13: none)",
+    )
+    parser.add_argument(
+        "--still-blind",
+        type=float,
+        default=0.0,
+        help="the share of the still windows with the newest frame's reader "
+        "tokens alone, their positions blank (ev13: none)",
     )
     parser.add_argument(
         "--mirror",
@@ -1929,6 +1997,7 @@ def main() -> None:
                     still,
                     args.still_grad,
                     args.still_hide,
+                    args.still_blind,
                 )
             losses = step_totals(outputs, labels)
             losses["total"] = losses["totals"]
@@ -1945,6 +2014,14 @@ def main() -> None:
             losses["total"].backward()
             if not args.bench and (step % CODES_EVERY == 0 or step in (1, 50, 200)):
                 row = step_codes(model, rgb)
+                if model.blank is not None:
+                    row |= reader_worth(
+                        model,
+                        rgb,
+                        labels,
+                        args.window_stride,
+                        lambda o, b: totals_loss(o, b, *loss_args)["totals"],
+                    )
                 about = {"step": step, "epoch": epoch, "split": "codes_train"}
                 log.write(json.dumps(about | row) + "\n")
                 print(

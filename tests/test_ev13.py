@@ -33,6 +33,7 @@ from agentzero.policy.pixels import (
     Clip,
     ClipReader,
     FrameEncoder,
+    RunningNorm,
     clip_source,
     decode,
     make_trunk,
@@ -1030,7 +1031,7 @@ def test_another_ev13_warm_starts_with_a_new_reader(tmp_path):
         want = 1e-4
         if name.startswith("frame_encoder.trunk."):
             want = 5e-5
-        elif name.startswith(fresh):
+        elif name.startswith((*fresh, "blank")):
             want = 3e-4
         assert rates[id(p)] == want, name
 
@@ -1118,3 +1119,41 @@ def test_a_tint_is_one_light_for_the_whole_clip():
     assert (out.amax(1) - out.amin(1)).max() <= 1  # grey stays grey
     seen = {tuple(tint_(rgb[:1].clone(), gen)[0, :, 0, 0].tolist()) for _ in range(5)}
     assert len(seen) == 5
+
+
+def test_a_running_norm_takes_off_what_all_pictures_share():
+    torch.manual_seed(0)
+    norm = RunningNorm(3, 8).train()
+    constant = 50 * torch.randn(3, 8)
+    for _ in range(300):
+        x = constant + 0.1 * torch.randn(64, 3, 8, requires_grad=True)
+        y = norm(x)
+    assert common_share(x.detach().flatten(1)) > 0.99999
+    assert common_share(y.detach().flatten(1)) < 0.05
+    assert 0.9 < y.std() < 1.1
+    norm.eval()
+    mean = norm.mean.clone()
+    assert torch.allclose(norm(x), (x - mean) / (norm.var + 1e-6).sqrt())
+    with torch.no_grad():
+        norm.train()(x + 9)  # looking on changes nothing
+    assert torch.equal(norm.mean, mean)
+
+
+def test_blind_still_windows_have_the_reader_alone():
+    from agentzero.policy.pixel_train import still_windows
+
+    model = ev13_model(pixel_reader_normed=True).train()
+    rgb = torch.randint(0, 255, (1, 15, 3, 3, *SIZE), dtype=torch.uint8)
+    windows = torch.randn(8, EV13.context, EV13.d_model)
+    newest = torch.randn(8, EV13.pixel_reader, EV13.d_model)
+    still = torch.ones(8, dtype=torch.bool)
+    made, reader = still_windows(
+        model, rgb, windows, newest, still, 8, 1, 1.0, 0.0, 0.5
+    )
+    blank = (made == model.blank).all(-1).all(-1)
+    assert blank.tolist() == [False, False, True, True] * 2
+    assert not torch.allclose(reader[2], newest[2])  # their own frame's
+    states = model.window_read(made, reader)
+    states[blank].square().sum().backward()
+    assert model.blank.grad.abs().sum() > 0
+    assert model.frame_encoder.reader.queries.grad.abs().sum() > 0

@@ -217,11 +217,11 @@ class CellReader(nn.Module):
 
     ``normed``: the queries and keys at unit root mean square, so that no
     logit is over the root of a head's width (8) and the attention cannot
-    narrow until no gradient comes through it, and a layer norm on the
-    tokens. ev13's own had neither (kept for its checkpoints): behind gates
-    that start at zero Adam's steps grew it on next to no gradient, and by
-    its first epoch each query was on one of the 920 cells, the tokens 7,000
-    long and 99.9% the same for every picture, for good."""
+    narrow until no gradient comes through it, a layer norm on the tokens,
+    and all of it in single precision. ev13's own had none of it (kept for
+    its checkpoints): by its first epoch each query was on one of the 920
+    cells, the tokens 7,000 long and 99.9% the same for every picture, for
+    good. That alone does not keep a reader alive: see :class:`RunningNorm`."""
 
     def __init__(
         self,
@@ -265,9 +265,55 @@ class CellReader(nn.Module):
         return torch.softmax((q @ k.mT).float() / k.shape[-1] ** 0.5, -1)
 
     def forward(self, cells: torch.Tensor) -> torch.Tensor:
+        if not self.normed:
+            return self.read(cells)
+        with torch.autocast(cells.device.type, enabled=False):
+            return self.read(cells.float())
+
+    def read(self, cells: torch.Tensor) -> torch.Tensor:
         a = F.scaled_dot_product_attention(*self.parts(cells))
         x = self.queries + self.out(a.transpose(1, 2).flatten(2))
         return self.last(x + self.mlp(x))
+
+
+class RunningNorm(nn.Module):
+    """Codes ``[..., *shape]`` with the mean of all pictures taken off each of
+    their numbers and at unit variance over the pictures, by running
+    statistics (no gradient through them; the same in training and in play).
+
+    A new reader's tokens are noise to a policy that has learnt the rest, and
+    the shortest way down for its loss is to have them say the same of every
+    picture: with its attention and its length held (:class:`CellReader`,
+    ``normed``) ev13's was one vector again 200 steps after it was put in
+    (common share 0.83, 0.95, 0.996; its gradient a seventh). What is taken
+    off here cannot be got rid of so: the policy can only learn to use it or
+    not to look."""
+
+    KEEP = 0.98
+    """What the statistics keep of themselves a step, once they have seen
+    some."""
+
+    def __init__(self, *shape: int):
+        super().__init__()
+        self.register_buffer("mean", torch.zeros(shape))
+        self.register_buffer("var", torch.ones(shape))
+        self.register_buffer("seen", torch.zeros(()))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        with torch.autocast(x.device.type, enabled=False):
+            x = x.float()
+            if self.training and torch.is_grad_enabled():
+                self.see(x.detach().flatten(0, -1 - self.mean.dim()))
+            return (x - self.mean) / (self.var + 1e-6).sqrt()
+
+    @torch.no_grad()
+    def see(self, x: torch.Tensor) -> None:
+        """The statistics with another batch ``[N, *shape]``."""
+        keep = torch.clamp(self.seen / (self.seen + 1), max=self.KEEP)
+        mean = x.mean(0)
+        self.mean.lerp_(mean, 1 - keep)
+        self.var.lerp_((x - self.mean).square().mean(0), 1 - keep)
+        self.seen += 1
 
 
 def _half_resnet18() -> nn.Module:
