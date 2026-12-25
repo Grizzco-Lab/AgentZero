@@ -264,9 +264,9 @@ The freeze of 12 October was read as the copycat problem: the policy sees
 itself stand and goes on standing. That is the smallest of three causes. Each
 was found by changing one thing and nothing else.
 
-**The place had no HUD.** The live tests, and the six recordings of them that
-every epoch was judged on since, were in the game's practice mode, which
-shows no clock, no egg count and no weapons. In the training videos a picture
+**The place had no HUD.** Of the 21 live tests recorded since 30 September, 17
+were in the game's practice mode, among them all six of 12 October, on which
+every epoch was judged since. It shows no clock, no egg count and no weapons. In the training videos a picture
 without them is one in which nobody can move yet: the flight in, the results.
 Epochs 12 and 15 alike, the chance of a push at the plan's first frame:
 
