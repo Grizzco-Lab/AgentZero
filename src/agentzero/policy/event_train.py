@@ -257,12 +257,26 @@ def holder(where, name: str) -> Path | None:
     return None
 
 
+PR_SET_THP_DISABLE, PR_THP_DISABLE_EXCEPT_ADVISED = 41, 2
+"""``prctl``'s call for a process's transparent huge pages, and its flag that
+leaves them to the memory a program asks them for (Linux 6.18 on)."""
+
+
 def give_back() -> None:
     """Return the memory freed so far to the system (glibc keeps freed
     arrays of a megabyte or so in its heap once its threshold for mapping
-    them grew; Linux only, nothing elsewhere)."""
+    them grew; Linux only, nothing elsewhere), and keep it returned: where
+    transparent huge pages are ``always``, the kernel fills the holes this
+    leaves in the heap again, 2 MB for each page still in use beside them
+    (khugepaged, for hours: a trainer grew by 3 GB an hour with no more in
+    use), so from here on this process and those it starts have huge pages
+    only where they ask for them, as numpy does for arrays of 4 MB and more
+    (nowhere on a kernel without that flag)."""
     try:
-        ctypes.CDLL("libc.so.6").malloc_trim(0)
+        libc = ctypes.CDLL("libc.so.6")
+        if libc.prctl(PR_SET_THP_DISABLE, 1, PR_THP_DISABLE_EXCEPT_ADVISED, 0, 0):
+            libc.prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0)
+        libc.malloc_trim(0)
     except OSError, AttributeError:
         pass
 

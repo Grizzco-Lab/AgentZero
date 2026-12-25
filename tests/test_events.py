@@ -1,8 +1,11 @@
 """The event policy's pieces on synthetic data: no GPU, no dataset."""
 
+import subprocess
+import sys
 from dataclasses import replace
 
 import numpy as np
+import pytest
 import torch
 
 from agentzero.data.controller import BUTTON_NAMES
@@ -529,3 +532,29 @@ def test_checkpoint_unpickler_reads_windows_paths():
     assert _CheckpointUnpickler(io.BytesIO(data)).load() == pathlib.PureWindowsPath(
         r"C:\runs\policy"
     )
+
+
+GIVEN_BACK = """
+import mmap
+from agentzero.policy.event_train import give_back
+
+def resident():
+    with open("/proc/self/statm") as f:
+        return int(f.read().split()[1]) * mmap.PAGESIZE
+
+give_back()
+memory = mmap.mmap(-1, 128 << 20, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+before = resident()
+for at in range(0, len(memory), 2 << 20):  # a page in every 2 MB
+    memory[at] = 1
+print((resident() - before) >> 20)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux's huge pages")
+def test_memory_given_back_is_not_filled_with_huge_pages():
+    """One page touched in every 2 MB costs that page, not the 2 MB (128 MB
+    here where transparent huge pages are ``always``)."""
+    run = [sys.executable, "-c", GIVEN_BACK]
+    grown = subprocess.run(run, capture_output=True, text=True, check=True).stdout
+    assert int(grown) < 16
