@@ -79,6 +79,13 @@ the soft mask scored best but, with a decision every frame, lags the play
 about 0.7 s; ``--select argmax`` plays the best scored plan afresh each
 step, as before.
 
+Its buttons and its stick are drawn fairly
+(:class:`~agentzero.policy.actions.FairDraws`,
+:class:`~agentzero.policy.actions.FairStick`): held as often as their
+chances say. The frame policies' odds, which it was played with until 12-25,
+turned a push's chance of 0.5 into 11% of the frames: in the emulator's real
+waves ev13 moved 32% of the time by them and 59% fairly drawn.
+
 An **event policy** (:mod:`agentzero.policy.events`) runs through its own
 stream (:class:`~agentzero.policy.events.EventLive`: the state encoder on
 every third frame, the object slots, its own last actions fed back), and
@@ -186,6 +193,8 @@ from agentzero.policy.actions import (
     SAMPLE_TEMPERATURE,
     STICK_SMOOTH,
     VIDEO_DELAY_MS,
+    FairDraws,
+    FairStick,
     StickSampler,
     StickSmoother,
     camera_as_gyro,
@@ -210,15 +219,20 @@ from agentzero.policy.model import (
     chunk_probabilities,
 )
 
-BUTTON_MODES = ("sample", "latch")
+BUTTON_MODES = ("fair", "sample", "latch")
 """How ``--buttons`` turns the buttons' probabilities into presses: held
-states drawn from them (the default), or the checkpoint's latch (live, a
-policy whose probabilities stay under the press thresholds where nothing
-moves never presses there; the draws still do, now and then)."""
+states that hold as often as their chances say (a plan policy's default,
+:class:`~agentzero.policy.actions.FairDraws`), held states drawn by the odds
+calibrated on the frame policies (the others' default), or the checkpoint's
+latch (live, a policy whose probabilities stay under the press thresholds
+where nothing moves never presses there; the draws still do, now and
+then)."""
 
-STICK_MODES = ("sample", "mode")
-"""How ``--stick`` reads the left stick's bins: a held push drawn from the
-push mass with a direction kept while the policy backs it (the default,
+STICK_MODES = ("fair", "sample", "mode")
+"""How ``--stick`` reads the left stick's bins: pushed as often as its chance
+says, all the way along the plan (a plan policy's default,
+:class:`~agentzero.policy.actions.FairStick`), a held push drawn from the
+push mass with a direction kept while the policy backs it (the others',
 :class:`~agentzero.policy.actions.StickSampler`), or each frame's most
 likely bin per axis (the joint head's most likely pair), which rests the
 stick wherever the policy spreads its push over directions."""
@@ -836,11 +850,11 @@ def run(
     log=None,
     aim: str = "mean",
     stream=None,
-    button_mode: str = "sample",
+    button_mode: str | None = None,
     temperature: float = SAMPLE_TEMPERATURE,
     stick_smooth: float = STICK_SMOOTH,
     seed: int | None = None,
-    stick_mode: str = "sample",
+    stick_mode: str | None = None,
     stick_temperature: float = SAMPLE_TEMPERATURE,
 ) -> dict[str, list[float]]:
     """Feed frames through the policy and send, print or record each
@@ -854,13 +868,16 @@ def run(
     gets each frame's ``action`` line (``--json``), ``log`` the lines for
     people (stdout by default). ``aim`` reads the camera turn and gyro bins
     by their mean, mode or a draw (:data:`~agentzero.idm.actions.AIMS`).
-    ``button_mode`` ``sample`` draws each button's presses and releases at
+    ``button_mode`` ``fair`` (a plan policy's unless given) holds each button
+    as often as its chance says (:class:`~agentzero.policy.actions.FairDraws`),
+    ``sample`` (the others') draws each button's presses and releases at
     ``temperature`` (:class:`~agentzero.policy.actions.ButtonSampler`, over
     the frames since the last one seen), ``latch`` uses the checkpoint's
     latch (:data:`BUTTON_MODES`). ``stick_smooth``, the newest frame's
     weight in the left stick's moving average
     (:class:`~agentzero.policy.actions.StickSmoother`; 0 for none).
-    ``stick_mode`` ``sample`` draws the left stick's pushes
+    ``stick_mode`` ``fair`` pushes it as often as its chance says
+    (:class:`~agentzero.policy.actions.FairStick`), ``sample`` draws its pushes
     (:class:`~agentzero.policy.actions.StickSampler`, over the frames since
     the last one seen) at ``stick_temperature``, ``mode`` takes its most
     likely bins (:data:`STICK_MODES`). ``seed`` seeds the draws (buttons, the stick,
@@ -880,13 +897,20 @@ def run(
     as_gyro = camera == "gyro" and model.config.turn and not np.isnan(coef).any()
     lead = model.config.lead
     rng = np.random.default_rng(seed)
-    sampled = button_mode == "sample"
-    buttons = (
-        button_sampler(model, temperature, rng) if sampled else button_latch(model)
-    )
+    usual = "fair" if getattr(model.config, "plans", 0) else "sample"
+    button_mode, stick_mode = button_mode or usual, stick_mode or usual
+    sampled = button_mode != "latch"
+    if button_mode == "fair":
+        buttons = FairDraws(len(thresholds), rng)
+    elif sampled:
+        buttons = button_sampler(model, temperature, rng)
+    else:
+        buttons = button_latch(model)
     smoother = StickSmoother(stick_smooth)
     pushes = None
-    if stick_mode == "sample":
+    if stick_mode == "fair":
+        pushes = FairStick(rng)
+    elif stick_mode == "sample":
         pushes = StickSampler(temperature=stick_temperature, rng=rng)
     held = None
     direct = isinstance(model, EventPolicy) and bool(model.config.direct)
@@ -1104,9 +1128,10 @@ def main() -> None:
     parser.add_argument(
         "--buttons",
         choices=BUTTON_MODES,
-        default="sample",
-        help="draw each button's presses and releases from its probability "
-        "(default) or press through the checkpoint's latch",
+        help="hold each button as often as its chance says (fair: a plan "
+        "policy's default), draw its presses and releases by the frame "
+        "policies' odds (sample: the others') or press through the "
+        "checkpoint's latch",
     )
     parser.add_argument(
         "--button-temperature",
@@ -1120,9 +1145,10 @@ def main() -> None:
     parser.add_argument(
         "--stick",
         choices=STICK_MODES,
-        default="sample",
-        help="draw the left stick's pushes, held, from the push mass (default) "
-        "or take each frame's most likely bins",
+        help="push the left stick as often as its chance says (fair: a plan "
+        "policy's default), draw its pushes, held, from the push mass by the "
+        "frame policies' odds (sample: the others') or take each frame's most "
+        "likely bins",
     )
     parser.add_argument(
         "--stick-temperature",

@@ -585,6 +585,28 @@ class FairDraws:
         return self.held.copy()
 
 
+class FairStick:
+    """The left stick of a plan policy, frame by frame: pushed as often as its
+    chance says (:class:`FairDraws`), all the way along its plan
+    (:func:`pushed_along`). A plan's own length is the mean of the futures
+    it stands for, some of them at rest, and too short to walk by."""
+
+    def __init__(self, rng: np.random.Generator | None = None):
+        self.held = FairDraws(1, rng)
+
+    def reset(self) -> None:
+        """At rest, as at the start of play."""
+        self.held.reset()
+
+    def step(self, joint: np.ndarray, frames: int = 1) -> np.ndarray:
+        """float ``[2]``: the left stick (lx, ly raw) at this frame, given its
+        pairs' probabilities as :meth:`StickSampler.step`'s."""
+        pushed = 1 - joint[STICK_REST_BINS[0], STICK_REST_BINS[1]]
+        if self.held.step([pushed], frames)[0]:
+            return pushed_along(joint)
+        return stick_rest().astype(np.float64)
+
+
 def pushed_along(joint: np.ndarray) -> np.ndarray:
     """float ``[2]``: the left stick (lx, ly raw) pushed all the way where the
     joint stick's mass off rest (:func:`joint_stick`) points on the whole;

@@ -1196,7 +1196,12 @@ def test_a_clip_without_its_hud_goes_on_over_the_corners():
 
 def test_fair_draws_hold_as_often_as_their_chances():
     from agentzero.idm.actions import stick_class_grid, stick_rest
-    from agentzero.policy.actions import FairDraws, StickSampler, pushed_along
+    from agentzero.policy.actions import (
+        FairDraws,
+        FairStick,
+        StickSampler,
+        pushed_along,
+    )
     from agentzero.policy.chunks import plan_stick
 
     chances = np.array([0.02, 0.3, 0.5, 0.7, 0.95])
@@ -1213,6 +1218,9 @@ def test_fair_draws_hold_as_often_as_their_chances():
     assert np.mean(pushes) < 0.2  # what stood still at an even chance
     way = pushed_along(joint) - stick_rest()
     assert abs(way[0]) < 60 and way[1] > 1200
+    fair = FairStick(np.random.default_rng(0))
+    pushes = [np.hypot(*(fair.step(joint) - stick_rest())) > 1200 for _ in range(20000)]
+    assert abs(np.mean(pushes) - 0.5) < 0.05
 
 
 def test_a_live_view_of_the_newest_frame_alone_forgets_the_rest():
