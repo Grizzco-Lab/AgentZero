@@ -256,6 +256,31 @@ def train_jobs(corpus_dirs: list[Path], features: list[Path]) -> set[str]:
     return {n for n in names if holder(features, f"{n}.npz") is not None}
 
 
+def unlisted_videos(caches: list[Path], corpus_dirs: list[Path]) -> list[str]:
+    """The videos (cache folders with a job in them) that none of the
+    corpora's indexes lists: their jobs are not trained on. ev12 and ev13
+    were given the cache of the player's own archive without its corpus, and
+    712 labelled jobs, a third of the data, were left out without a word."""
+    from agentzero.corpus.store import read_segments
+
+    listed = {
+        row["id"]
+        for corpus in corpus_dirs
+        for row in read_segments(Path(corpus) / "segments.jsonl", dives=True)
+    }
+    return sorted(
+        {
+            folder.name
+            for cache in caches
+            for folder in Path(cache).iterdir()
+            if folder.is_dir()
+            and not folder.name.startswith(".")
+            and folder.name not in listed
+            and next(folder.glob("job-*.npz"), None) is not None
+        }
+    )
+
+
 def stop_score(row: dict) -> float:
     """An epoch's stop rule score from its scorer row (:data:`STOP_WEIGHTS`)."""
     return sum(w * row[k] for k, w in STOP_WEIGHTS.items())
@@ -1617,6 +1642,11 @@ def main() -> None:
         "activations a layer at a time: ev13-30hz's 364 windows a step)",
     )
     parser.add_argument(
+        "--compile",
+        action="store_true",
+        help="the encoder's trunk compiled (torch.compile; a minute at the start)",
+    )
+    parser.add_argument(
         "--gpu-cap-gib",
         type=float,
         default=0.0,
@@ -1679,6 +1709,13 @@ def main() -> None:
         if args.train_features
         else None,
     )
+    unlisted = unlisted_videos(args.cache, args.corpus_dir)
+    if unlisted:
+        raise SystemExit(
+            f"{len(unlisted)} videos of --cache ({unlisted[0]}, ...) are in no "
+            "--corpus-dir's index and would not be trained on: name their corpus "
+            "too, or leave their cache out"
+        )
     train, _, _, coef, bias, _ = load_data(loading, device)
     videos = track_videos(train.names, args.corpus_dir, root, args.video_url)
     missing = [
@@ -1728,6 +1765,8 @@ def main() -> None:
     )
     model = build_event_policy(config, idm, pretrained=args.imagenet)
     model.transformer.recompute = args.recompute_layers
+    if args.compile:  # in place: the weights keep their names
+        model.frame_encoder.trunk.compile()
     model.gyro_bias.copy_(torch.from_numpy(bias))
     model.turn_coef.copy_(torch.from_numpy(coef))
     model.to(device)

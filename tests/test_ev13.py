@@ -3,6 +3,7 @@ differences, the cells' positions and the reader, the experts, the prefix
 and its loss, and the committed plans (selection, the soft mask, the
 chains). No GPU, no dataset."""
 
+import json
 import shutil
 from types import SimpleNamespace
 
@@ -1157,3 +1158,22 @@ def test_blind_still_windows_have_the_reader_alone():
     states[blank].square().sum().backward()
     assert model.blank.grad.abs().sum() > 0
     assert model.frame_encoder.reader.queries.grad.abs().sum() > 0
+
+
+def test_a_cache_without_its_corpus_is_named(tmp_path):
+    from agentzero.policy.pixel_train import unlisted_videos
+
+    top, own = tmp_path / "top", tmp_path / "own"
+    for corpus, ids in ((top, ["a", "b"]), (own, ["own-1"])):
+        corpus.mkdir()
+        rows = [{"id": i, "job": 0, "video": f"{i}.mp4", "start_s": 0} for i in ids]
+        rows[0]["dive"] = True  # left out on purpose: no mistake
+        text = "".join(json.dumps(r) + "\n" for r in rows)
+        (corpus / "segments.jsonl").write_text(text)
+    cache = tmp_path / "cache"
+    for name in ("a", "b", "own-1", ".b.v1"):
+        (cache / name).mkdir(parents=True)
+        (cache / name / "job-00.npz").touch()
+    (cache / "empty").mkdir()
+    assert unlisted_videos([cache], [top]) == ["own-1"]
+    assert unlisted_videos([cache], [top, own]) == []
