@@ -139,9 +139,11 @@ from agentzero.policy.pixels import (
     clip_windows,
     epoch_clips,
     idm_tokens,
+    mirror_,
     position_frames,
     rgb_frames,
     stretch_groups,
+    tint_,
     track_videos,
     val_stretches,
     wave_tokens,
@@ -151,6 +153,7 @@ from agentzero.policy.pixels import (
 from agentzero.policy.totals import (
     TOTAL_BUTTONS,
     GraphedTotals,
+    on_device,
     stick_vectors,
     totals_loss,
 )
@@ -408,6 +411,21 @@ def clip_labels(
     return batch
 
 
+def mirror_labels(labels: dict, mirrored: torch.Tensor) -> None:
+    """A step's labels (:func:`clip_labels`, in place) of the clips
+    ``mirrored`` (bool ``[B]``) as their mirrored frames have them: the left
+    stick's and the camera's x the other way."""
+    rows = len(labels["mask"])
+    windows = mirrored.repeat_interleave(rows // len(mirrored))
+    windows = windows.to(labels["ahead_sticks"].device)
+    sticks, turn = labels["ahead_sticks"].clone(), labels["ahead_turn"].clone()
+    middle = on_device("rest", sticks.device)[0]
+    flipped = (2 * middle - sticks[windows][..., 0].float()).round()
+    sticks[windows, :, 0] = flipped.to(sticks.dtype)
+    turn[windows, :, 0] = -turn[windows, :, 0]
+    labels["ahead_sticks"], labels["ahead_turn"] = sticks, turn
+
+
 def sample_delays(
     count: int, most: int, zero: float, gen: torch.Generator
 ) -> torch.Tensor:
@@ -436,19 +454,29 @@ def clip_inputs(
     frames: list[np.ndarray],
     model: EventPolicy,
     device: torch.device,
+    mirrored: torch.Tensor | None = None,
+    tints: torch.Generator | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
     """A step's frames as RGB on ``device`` (``[B, L, 3, H, W]``; with
     ``pixel_frames`` above 1, each position's frames ``[B, L, pixel_frames,
     3, H, W]``, from every frame the reader decoded) and, for a policy that
     reads them, the IDM's tokens of the frames each position stands for
     (``[B, L, 3 * d_model]``). Each clip goes to the device on its own (no
-    copy of the step's frames on the host), made RGB there in place."""
+    copy of the step's frames on the host), made RGB there in place, those
+    ``mirrored`` (bool ``[B]``) mirrored
+    (:func:`~agentzero.policy.pixels.mirror_`), and with ``tints`` each in a
+    light of its own (:func:`~agentzero.policy.pixels.tint_`)."""
     planes = torch.empty(
         (len(frames), *frames[0].shape), dtype=torch.uint8, device=device
     )
     for k, f in enumerate(frames):
         planes[k].copy_(torch.from_numpy(f))
     rgb = rgb_frames(planes, inplace=True)
+    for k in range(len(rgb)):
+        if mirrored is not None and mirrored[k]:
+            mirror_(rgb[k])
+        if tints is not None:
+            tint_(rgb[k], tints)
     count = model.config.pixel_frames
     if count > 1:
         rgb = position_frames(rgb, clips[0].every, count)
@@ -1408,6 +1436,19 @@ def main() -> None:
         "figure (ev13: none)",
     )
     parser.add_argument(
+        "--mirror",
+        type=float,
+        default=0.0,
+        help="the share of the training clips mirrored left to right, their HUD "
+        "as it was, the stick's and the camera's x with them",
+    )
+    parser.add_argument(
+        "--tint",
+        action="store_true",
+        help="each training clip in a light of its own (hue, saturation, "
+        "contrast, brightness)",
+    )
+    parser.add_argument(
         "--closed-delay",
         type=int,
         default=4,
@@ -1523,6 +1564,8 @@ def main() -> None:
         "the decoders deliver, the GPU's memory, and an epoch's time",
     )
     args = parser.parse_args()
+    if args.mirror and (args.idm_input or args.motion_aux or args.prefix_zero < 1):
+        parser.error("--mirror: not with the IDM's tokens, a motion head or a prefix")
     if args.freeze_whole and args.idm_input:
         parser.error(
             "--freeze-whole: still windows of the IDM's tokens are not made here"
@@ -1664,6 +1707,7 @@ def main() -> None:
     grads = torch.Generator().manual_seed(args.seed + 3)
     delays = torch.Generator().manual_seed(args.seed + 4)  # the prefixes' (ev13)
     stills = torch.Generator().manual_seed(args.seed + 5)  # the still windows'
+    views = torch.Generator().manual_seed(args.seed + 6)  # the mirrors and tints
     state = {
         "step": 0,
         "epoch": 1,
@@ -1698,6 +1742,8 @@ def main() -> None:
             delays.set_state(saved["delays"])
         if "stills" in saved:
             stills.set_state(saved["stills"])
+        if "views" in saved:
+            views.set_state(saved["views"])
         state = {k: saved.get(k, state[k]) for k in state}
         if gained:  # the motion head from here (ev13 from 10-12)
             state["motion_from"] = state["step"]
@@ -1780,6 +1826,7 @@ def main() -> None:
                 "grads": grads.get_state(),
                 "delays": delays.get_state(),
                 "stills": stills.get_state(),
+                "views": views.get_state(),
                 "motion_scale": args.motion_scale,
             },
         )
@@ -1841,8 +1888,18 @@ def main() -> None:
                 group["lr"] = group["base_lr"] * lr_factor(step - 1, steps, args.warmup)
             got = np.array([g for _, _, g in parts])
             labels = clip_labels(train, clips, got, config, args.window_stride)
+            mirrored = None
+            if args.mirror:
+                mirrored = torch.rand(len(clips), generator=views) < args.mirror
+                mirror_labels(labels, mirrored)
             rgb, idm_in = clip_inputs(
-                train, clips, [f for _, f, _ in parts], model, device
+                train,
+                clips,
+                [f for _, f, _ in parts],
+                model,
+                device,
+                mirrored,
+                views if args.tint else None,
             )
             grad = grad_frames(rgb.shape[:2], args.grad_share, grads)
             if grad is not None:

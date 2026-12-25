@@ -518,6 +518,56 @@ def without_figure(frames: torch.Tensor) -> torch.Tensor:
     return out.round().clamp(0, 255).to(torch.uint8).view(frames.shape)
 
 
+HUD_CORNERS = (
+    (0.0, 0.0, 0.27, 0.31),
+    (0.8, 0.0, 1.0, 0.27),
+    (0.0, 0.82, 0.12, 1.0),
+)
+"""The HUD's corners of a frame (left, top, right, bottom, of its width and
+height): the clock, the eggs and the weapons; the special; the signals."""
+
+
+def mirror_(rgb: torch.Tensor) -> torch.Tensor:
+    """Frames (uint8 ``[N, 3, H, W]``) mirrored left to right in place, the
+    HUD (:data:`HUD_CORNERS`) as it was: its words and the weapons' icons
+    read as ever, the stage and everybody on it the other way round. The
+    keys that go with them have the stick's and the camera's x the other way
+    (:func:`agentzero.policy.pixel_train.mirror_labels`)."""
+    h, w = rgb.shape[-2:]
+    boxes = [
+        (slice(round(t * h), round(b * h)), slice(round(a * w), round(c * w)))
+        for a, t, c, b in HUD_CORNERS
+    ]
+    for part in rgb.split(64):  # a piece at a time: a clip is 400 MB
+        kept = [part[..., ys, xs].clone() for ys, xs in boxes]
+        part.copy_(part.flip(-1))
+        for (ys, xs), was in zip(boxes, kept):
+            part[..., ys, xs] = was
+    return rgb
+
+
+def tint_(rgb: torch.Tensor, gen: torch.Generator) -> torch.Tensor:
+    """Frames (uint8 ``[N, 3, H, W]``) in one light of their own, in place:
+    all of them with the same hue turned by up to 25 degrees, 0.7 to 1.3 of
+    their saturation and 0.8 to 1.2 of their contrast and brightness."""
+    turn, satur, contrast, bright = (2 * torch.rand(4, generator=gen) - 1).tolist()
+    angle = math.radians(25 * turn)
+    one, grey = torch.eye(3), torch.tensor([0.299, 0.587, 0.114]).expand(3, 3)
+    third, skew = torch.full((3, 3), 1 / 3), torch.zeros(3, 3)
+    skew[0, 2] = skew[1, 0] = skew[2, 1] = 3**-0.5
+    hue = math.cos(angle) * one + (1 - math.cos(angle)) * third
+    hue = hue + math.sin(angle) * (skew - skew.T)
+    satur = 1 + 0.3 * satur
+    matrix = (satur * one + (1 - satur) * grey) @ hue
+    gain = (1 + 0.2 * contrast) * (1 + 0.2 * bright)
+    shift = 110 * (1 + 0.2 * bright) - 110 * gain
+    matrix = (matrix * gain).to(rgb.device)
+    for part in rgb.split(64):
+        x = torch.einsum("ij,njhw->nihw", matrix, part.float()) + shift
+        part.copy_(x.round().clamp(0, 255).to(torch.uint8))
+    return rgb
+
+
 def clip_windows(tokens: torch.Tensor, length: int, stride: int = 1) -> torch.Tensor:
     """A clip's tokens ``[B, L, width]`` as its windows ``[B, W, length,
     width]``, the ``W = (L - length) // stride + 1`` windows of ``length``

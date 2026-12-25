@@ -36,8 +36,10 @@ from agentzero.policy.pixels import (
     clip_source,
     decode,
     make_trunk,
+    mirror_,
     position_frames,
     stretch_groups,
+    tint_,
     val_stretches,
     wave_tokens,
     without_figure,
@@ -1075,3 +1077,44 @@ def test_a_share_of_the_still_windows_hides_the_figure(monkeypatch):
         seen.clear()
         pixel_train.still_windows(model, rgb, windows, newest, still, 4, 1, 0.0, hide)
         assert seen == ([] if count is None else [count])
+
+
+def test_a_mirrored_clip_keeps_its_hud_and_turns_its_keys():
+    from agentzero.policy.pixel_train import mirror_labels
+    from agentzero.policy.totals import stick_vectors
+
+    torch.manual_seed(0)
+    rgb = torch.randint(0, 255, (3, 3, 90, 160), dtype=torch.uint8)
+    was = rgb.clone()
+    assert mirror_(rgb) is rgb
+    assert torch.equal(rgb[..., :27, :43], was[..., :27, :43])  # the clock
+    assert torch.equal(rgb[..., 40:70, :], was[..., 40:70, :].flip(-1))
+    sticks = torch.randint(300, 3800, (4, 6, 4)).to(torch.int16)
+    turn = torch.randn(4, 6, 2)
+    turn[0, 0] = float("nan")
+    labels = {
+        "mask": torch.ones(4, 1, dtype=torch.bool),
+        "ahead_sticks": sticks.clone(),
+        "ahead_turn": turn.clone(),
+    }
+    mirror_labels(labels, torch.tensor([True, False]))  # two windows a clip
+    a, b = stick_vectors(labels["ahead_sticks"]), stick_vectors(sticks)
+    assert torch.allclose(a[:2, :, 0], -b[:2, :, 0], atol=2e-3)
+    assert torch.allclose(a[:2, :, 1], b[:2, :, 1], atol=2e-3)
+    assert torch.equal(a[2:], b[2:])
+    sign = torch.tensor([-1.0, 1.0])
+    assert torch.allclose(labels["ahead_turn"][:2], turn[:2] * sign, equal_nan=True)
+    assert torch.equal(labels["ahead_turn"][2:], turn[2:])
+
+
+def test_a_tint_is_one_light_for_the_whole_clip():
+    gen = torch.Generator().manual_seed(3)
+    rgb = torch.zeros(130, 3, 4, 4, dtype=torch.uint8)
+    rgb[:, 0], rgb[:, 1], rgb[:, 2] = 200, 60, 40
+    tint_(rgb, gen)
+    assert (rgb == rgb[:1]).all()  # every frame alike
+    grey = torch.full((2, 3, 4, 4), 110, dtype=torch.uint8)
+    out = tint_(grey.clone(), gen).float()
+    assert (out.amax(1) - out.amin(1)).max() <= 1  # grey stays grey
+    seen = {tuple(tint_(rgb[:1].clone(), gen)[0, :, 0, 0].tolist()) for _ in range(5)}
+    assert len(seen) == 5
