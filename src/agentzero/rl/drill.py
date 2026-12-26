@@ -50,6 +50,8 @@ OPEN_AT, TO_EGG = math.radians(45), 15.0
 """How far off the camera's way an egg or the basket counts as seen, and how far an egg."""
 PUTS = 4.4
 """How near the basket's middle an egg goes in (the bot's, by the games: 3.5 to 4.6)."""
+TALL = 3.0
+"""How high above its place the basket still shows over the ground before it."""
 PRESS, PRESS_AGAIN = 4, 12
 """Frames A is held, and from one press to the next."""
 TURN = 5.0
@@ -303,7 +305,8 @@ def film_of(rows: list, frames: np.ndarray, level: np.ndarray, terrain: Terrain)
             d = goal - me.position
             near = out["held"][i] or np.hypot(d[0], d[2]) < TO_EGG
             looks = abs(wrap(np.arctan2(d[0], d[2]) - yaw)) < OPEN_AT
-            if near and looks and not terrain.hides(me.position + (0, 1.2, 0), (goal + (0, BODY, 0))[None])[0]:
+            top = goal + (0, TALL if out["held"][i] else BODY, 0)
+            if near and looks and not terrain.hides(r.camera_position, top[None])[0]:
                 out["goal"][i] = goal
     return out
 
