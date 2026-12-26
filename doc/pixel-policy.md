@@ -577,6 +577,14 @@ only chooses among them):
 
 Ten games tell a drowning that has become rare, not 15 seconds from 21.
 
+**A second round for the enemies** (1,200 steps more). Its map had pointed to a
+Salmonid in sight within 10 units, but not straight ahead, at 0.34 of the moments
+on the player's films, and the cell surest of an enemy had shown none half the
+time: twenty random places a picture had taught it to tell a Salmonid from nothing,
+but of a picture's 920 cells nearly all show nothing. Every cell is asked now
+(`spots_loss`): 0.52 of the moments, the surest cell right at 0.69. The bosses'
+places are rough (a Fish Stick's is its pillar's foot, a Drizzler's in the air).
+
 **How far the choice looks.** In each of those six drownings the policy took, step
 after step, a plan that kept dry for the next second, until none of the eight did: it
 looked a second ahead at 6 units a second and went at 8 to 9. How often a policy was
@@ -591,7 +599,16 @@ So `wet_ahead` follows a plan's whole two seconds at that pace, each place for a
 much as that risk (`RISK`), and the map counts twice what it did (`SHUN` 32). In the
 last 4 to 1 seconds before those drownings a plan that met the water within 1.4 s was
 taken at 0.32 of the moments; it would be at 0.07 so, and the best of the eight met it
-at 0.01.
+at 0.01. Ten games with the eye of the second round and this choice: none drowned,
+19.5 s alive, 1.3 kills a game. What it dies of now is a Chum at its back: six hits
+in ten come from off the screen, and while one is within 3 units it is aimed at for a
+tenth of the time (the player: 0.28).
+
+**The run goes on** from step 15,590 with that eye (its weights and their average both
+become the school's; the lessons' heads begin their optimizer's state anew). The
+lessons' pull on the trunk, the length of their gradient, was 21 against the
+recordings' 3 at a weight of 1: they count 0.2 now, as much as the recordings, and the
+rules' hands 0.3, on the transformer and the plans as much as the recordings too.
 
 ```bash
 # The truth of every filmed game under runs/rl (a minute), then a run with it
