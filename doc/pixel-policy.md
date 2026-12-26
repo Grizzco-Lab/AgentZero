@@ -508,7 +508,7 @@ one, Spawning Grounds.
 They are basics, not good play. Held against real games over the next half
 second (chance in brackets):
 
-| | the player, 4 games | the coach, 23 games |
+| | the player, 4 games | the coach, 20 games |
 | --- | --- | --- |
 | goes within 45 degrees of the rules' way | 0.38 (0.26) | 0.56 (0.25) |
 | turns to the side the rules turn to | 0.69 (0.5) | 0.67 (0.5) |
