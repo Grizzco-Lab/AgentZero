@@ -1436,3 +1436,19 @@ def test_a_coach_takes_the_controller_in_turn():
     assert held == ([False] * 120 + [True] * 60) * 2
     assert actions[120].buttons == ["zr"] and actions[120].left_stick == (2100, 3000)
     assert relay.taken == 2 and 116 <= relay.presents <= 120
+
+
+def test_the_jobs_take_the_weapons_in_turn(tmp_path):
+    from agentzero.rl.train import Loop
+
+    loop = Loop.__new__(Loop)
+    loop.out, loop.jobs, loop.rng = tmp_path, 4, np.random.default_rng(0)
+    loop.args = SimpleNamespace(weapon=20040, weapons=None, known_share=0.0)
+    assert loop.next_choice("eval").weapon == 20040
+    loop.args.weapons = [20010, 25010, 23000]
+    (tmp_path / "seeds-next.json").write_text("[[1, 2, 3, 4]]")
+    choices = [loop.next_choice("prior")]
+    loop.jobs += 1
+    choices.append(loop.next_choice("prior", fixed=True))
+    assert [c.weapon for c in choices] == [25010, 23000]
+    assert choices[0].seed == [1, 2, 3, 4]

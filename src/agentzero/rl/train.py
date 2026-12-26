@@ -1023,6 +1023,12 @@ class Loop:
         except (OSError, ValueError, R.ResetFailed) as error:
             self.recover(f"linking again: {error}")
 
+    @property
+    def weapon(self) -> int:
+        """The next job's main weapon: of ``--weapons`` each in its turn."""
+        several = self.args.weapons
+        return several[self.jobs % len(several)] if several else self.args.weapon
+
     def next_choice(self, mode: str, fixed: bool = False) -> R.JobChoice:
         """The next job's seed: one asked for in ``seeds-next.json``, the fixed one the
         goal is defined on, else in training a share from the set known to open with a
@@ -1035,18 +1041,18 @@ class Loop:
             queue = []
         if queue:
             write_atomic(forced, json.dumps(queue[1:]))
-            return R.JobChoice(queue[0], self.args.weapon, "asked")
+            return R.JobChoice(queue[0], self.weapon, "asked")
         if fixed:
-            return R.JobChoice([1, 0, 0, 0], self.args.weapon, "fixed")
+            return R.JobChoice([1, 0, 0, 0], self.weapon, "fixed")
         if mode != "eval":
             try:
                 known = json.loads((self.out / "seed-sets.json").read_text())["known"]
             except OSError, ValueError, KeyError:
                 known = []
             if known and self.rng.random() < self.args.known_share:
-                return R.JobChoice(known[int(self.rng.integers(len(known)))], self.args.weapon, "known")
+                return R.JobChoice(known[int(self.rng.integers(len(known)))], self.weapon, "known")
         seed = [int(v) for v in self.rng.integers(1, 2**32, 4)]
-        return R.JobChoice(seed, self.args.weapon, "eval-fresh" if mode == "eval" else "fresh")
+        return R.JobChoice(seed, self.weapon, "eval-fresh" if mode == "eval" else "fresh")
 
     def keep_in(self, mode: str):
         """The replay a job of this mode goes in, if any."""
@@ -1290,6 +1296,7 @@ def main() -> None:
     parser.add_argument("--frames-per-decision", type=int, default=FRAMES_PER_DECISION)
     parser.add_argument("--all-video", action="store_true", help="keep every job's video")
     parser.add_argument("--weapon", type=int, default=20040, help="every job's: Splattershot")
+    parser.add_argument("--weapons", type=int, nargs="+", help="several, a job each in turn, instead of --weapon")
     parser.add_argument("--known-share", type=float, default=0.5, help="of training jobs, on seed-sets.json's seeds")
     parser.add_argument("--only-random", action="store_true")
     parser.add_argument("--eval-every", type=int, default=50, help="episodes")
