@@ -623,6 +623,7 @@ class Loop:
         next_decision = number
         go_f, go_t = None, None  # GO itself, from which seconds alive count
         steps = 0
+        tilt = C.Tilt()
         gaps, latencies, skips = [], [], []
         cleared = False
         first_wave_banked = 0
@@ -770,6 +771,8 @@ class Loop:
 
             cont, press = self.pick(o, tokens, mode)
             action = to_action(cont, press)
+            pitch = (action.gyro[1] - GYRO_REST[1]) * GYRO_LSB_DPS
+            action.accel = tilt.read(float(pitch), row.f)
             env.pad.send(action)
             measures.action(press, self.args.frames_per_decision)
             log.action(row, action, mode)

@@ -8,6 +8,7 @@ seed and weapons before the jump that starts it (:mod:`agentzero.rl.reset`).
 """
 
 import json
+import math
 import os
 import signal
 import socket
@@ -331,6 +332,7 @@ class Action:
     left_stick: tuple[int, int] | None = None
     right_stick: tuple[int, int] | None = None
     gyro: tuple[int, int, int] | None = None
+    accel: tuple[int, int, int] | None = None
 
     def line(self) -> bytes:
         if not BUTTONS_ALLOWED.issuperset(self.buttons):
@@ -342,7 +344,38 @@ class Action:
             out["right_stick"] = list(self.right_stick)
         if self.gyro is not None:
             out["gyro"] = list(self.gyro)
+        if self.accel is not None:
+            out["accel"] = list(self.accel)
         return (json.dumps(out) + "\n").encode()
+
+
+class Tilt:
+    """What the accelerometer reads of a controller that its gyro tilts.
+
+    The game holds the two against each other. With the stand-in's own reading, a
+    controller that lies flat whatever its gyro says, it drew the camera back to level
+    (from 20 degrees down at 8 degrees a second), and a pitch turned it half as far as a
+    person's does: the policy looked 13 to 1 degrees down where a person looks from 37
+    down to 37 up."""
+
+    G = 4096
+    """Raw units per g."""
+    MOST = 60.0
+    """Degrees no hand tilts it past."""
+
+    def __init__(self):
+        self.angle = 0.0  # degrees about the gyro's pitch axis
+        self.rate = 0.0  # degrees a second, since present ``at``
+        self.at: int | None = None
+
+    def read(self, rate: float, f: int) -> tuple[int, int, int]:
+        """The reading at present ``f``, from which on the gyro's pitch says ``rate``."""
+        if self.at is not None:
+            turned = self.angle + self.rate * (f - self.at) / 60.0
+            self.angle = min(max(turned, -self.MOST), self.MOST)
+        self.at, self.rate = f, rate
+        a = math.radians(self.angle)
+        return -round(math.sin(a) * self.G), 0, round(math.cos(a) * self.G)
 
 
 class Pad:

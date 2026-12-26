@@ -1,9 +1,10 @@
 """The RL loop's pure parts: the row decoder, the reward table, observations."""
 
+import json
 import struct
 
-import pytest
 import numpy as np
+import pytest
 
 from agentzero.rl import obs as O
 from agentzero.rl import reward as W
@@ -1396,3 +1397,16 @@ def test_the_game_image_is_named_by_a_variable(tmp_path):
     assert C.game({"AGENTZERO_GAME": " /games/b.img "}, env) == "/games/b.img"
     with pytest.raises(RuntimeError, match="AGENTZERO_GAME"):
         C.game({}, tmp_path / "none")
+
+
+def test_the_accelerometer_tilts_with_the_gyro():
+    from agentzero.rl.console import Action, Tilt
+
+    tilt = Tilt()
+    assert tilt.read(60.0, 100) == (0, 0, 4096)  # flat, and turning from now on
+    assert tilt.read(0.0, 130) == (-2048, 0, 3547)  # 30 degrees in half a second
+    assert tilt.read(-400.0, 160) == (-2048, 0, 3547)  # held there
+    x, _, z = tilt.read(0.0, 220)  # no farther than a hand goes, the other way
+    assert (x, z) == (3547, 2048)
+    line = Action(gyro=(21, -28, 4), accel=(x, 0, z)).line()
+    assert json.loads(line)["accel"] == [3547, 0, 2048]
