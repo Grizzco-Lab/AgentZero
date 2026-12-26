@@ -605,12 +605,14 @@ def test_which_way_to_go_is_asked_of_the_map():
     # nothing at first
     chance = [torch.softmax(o["scores"].float(), -1) for o in (alone, asked)]
     assert torch.allclose(*chance, atol=1e-6)
-    # turn the map, and what it says turns along
+    # turn the map, or hold it to a mirror, and what it says goes along
     head = model.way_head
     head.out.weight.data.normal_()
     ways = head(said)
     assert ways.std() > 0.01
     assert torch.allclose(head(said.roll(5, 1)), ways.roll(5, 1), atol=1e-4)
+    mirror = -torch.arange(WAYS) % WAYS
+    assert torch.allclose(head(said[:, mirror]), ways[:, mirror], atol=1e-4)
     # a plan gets what its own way gets, and that teaches the head nothing
     ways = torch.full((1, WAYS), -9.0)
     ways[0, WAYS // 4] = 9.0  # to the right
