@@ -428,7 +428,7 @@ class Loop:
             # Its own encoder gives the tokens: the PCA alone is needed here
             from agentzero.rl.prior import Driver
 
-            self.driver = Driver(args.prior, self.device, args.prior_noise, self.rng, args.prior_view, args.prior_fair, args.prior_shun)
+            self.driver = Driver(args.prior, self.device, args.prior_noise, self.rng, args.prior_view, args.prior_fair, args.prior_shun, args.prior_lead)
             self.plain_left = args.plain_jobs
             pca = torch.load(args.pca, weights_only=True)
             self.vision = V.Pca(pca, self.device)
@@ -1282,6 +1282,7 @@ def main() -> None:
     parser.add_argument("--prior-noise", type=float, default=0.3)
     parser.add_argument("--prior-view", choices=("window", "still", "bare"), default="window", help="what the prior reads")
     parser.add_argument("--prior-shun", type=float, default=0.0, help="how much the water that the prior says a plan leads into counts against it")
+    parser.add_argument("--prior-lead", type=int, default=0, help="the frame of its plan the prior plays now: 2 as its commands show that much later")
     parser.add_argument("--prior-fair", action="store_true", help="pushes and presses as often as the prior's chances say")
     parser.add_argument("--residual", action="store_true", help="with --prior: learn a residual on it, KL to it")
     parser.add_argument("--plain-jobs", type=int, default=0, help="first these jobs of the prior with no noise")

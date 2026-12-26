@@ -42,9 +42,14 @@ the pink noise), overrules ev13 on that button."""
 
 class Driver:
     def __init__(self, checkpoint, device: str, noise: float, rng: np.random.Generator,
-                 view: str = "window", fair: bool = False, shun: float = 0.0):
+                 view: str = "window", fair: bool = False, shun: float = 0.0, lead: int = 0):
         self.view = view  # PixelLive.view
         self.shun = shun  # PixelLive.shun
+        # Which frame of its plan it plays now. A plan's first frame is what the next
+        # picture shows, and a command sent now shows 6 to 7 presents after the picture
+        # it was decided on (one until it is sent, 4 to 5 until the state turns with it,
+        # 1 to 2 until a picture shows that): at 0 every plan is played 2.3 frames late
+        self.lead = lead
         self.fair = fair  # FairDraws in place of the frame policies' odds
         self.device = device
         self.noise = noise
@@ -92,7 +97,7 @@ class Driver:
         of it; the draws go on as the frames go."""
         with torch.autocast("cuda", torch.bfloat16):
             outputs = self.stream.step(frame, index=index)
-        self.probs = direct_probs(outputs, 0, self.totals)
+        self.probs = direct_probs(outputs, self.lead, self.totals)
         self.gap = 1 if self.last_index is None else max(1, index - self.last_index)
         self.last_index = index
         self._decide()
