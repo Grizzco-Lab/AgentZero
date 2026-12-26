@@ -184,7 +184,7 @@ def test_a_plan_into_the_water_costs_and_learns_to_go_round_it():
 def test_the_heads_losses_are_least_at_the_truth():
     truth = truth_with(sea_to_the_right())
     right = (truth.said - 0.5) * 20
-    assert round_loss(right, truth) < 0.01 < round_loss(-right, truth)
+    assert round_loss(right, truth) < 0.1 < round_loss(-right, truth)
     truth.kind[0, :4] = torch.tensor([0, 1, 1, 0])
     truth.kind[0, 144:146] = torch.tensor([2, 4])
     truth.xy[0, 144:146] = torch.tensor([[0.5, 0.5], [-0.5, 0.5]])

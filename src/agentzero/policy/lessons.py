@@ -379,7 +379,9 @@ enemy or an egg past them counts a tenth (it may have been seen)."""
 
 
 def round_loss(said: torch.Tensor, truth: Truth) -> torch.Tensor:
-    """The cross-entropy of :class:`RoundHead`'s logits, over the rows alive."""
+    """The cross-entropy of :class:`RoundHead`'s logits, a way's mean over what
+    is said of it, summed over the ways, over the rows alive (so that it moves
+    the transformer about as much as what the player does next)."""
     water, things = len(WATER_AT), SAID - len(WATER_AT) - 2
     way = torch.arange(WAYS, device=said.device) * 360.0 / WAYS
     front = ((way + 180) % 360 - 180).abs() <= FRONT
@@ -389,7 +391,7 @@ def round_loss(said: torch.Tensor, truth: Truth) -> torch.Tensor:
     each = F.binary_cross_entropy_with_logits(
         said, truth.said, pos_weight=rare, reduction="none"
     )
-    each = (each * weight).sum((1, 2)) / weight.sum()
+    each = (each * weight).sum((1, 2)) / weight.sum() * WAYS
     alive = truth.alive.float()
     return (each * alive).sum() / alive.sum().clamp(min=1)
 

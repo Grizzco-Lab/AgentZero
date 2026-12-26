@@ -223,6 +223,7 @@ GRAD_PARTS = {
     "token_map": ("frame_encoder.cells.", "frame_encoder.out."),
     "reader": "frame_encoder.reader.",
     "transformer": "transformer.",
+    "plans": "plan_head.",
 }
 """The parts whose gradients a training's codes row gives the length of."""
 
