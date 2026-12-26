@@ -115,6 +115,14 @@ AIM_UNIT = 5.0
 slope the other paths' have there: under 20 pixels an error hardly counted, and a shot has
 to be within 12."""
 
+AIM_FRAMES, AIM_FINE = 10, 1.0
+"""Its first frames, those that are played before the next plan takes its place, are graded
+once more, to a pixel, at this weight. Two degrees of a second's turn had counted for little:
+asked 30 times a second about a Salmonid that stood still, with a picture two frames old,
+hands so taught came within 5 degrees of it in 0.18 of the moments a second and a half
+later; with this and the camera swung aside (:func:`~agentzero.policy.lessons.swung`) in
+0.78."""
+
 GROUP_WEIGHTS = {"buttons": 4.0, "others": 4.0, "stick": 0.5, "camera": 1.0}
 """Each group's weight: the totals' buttons (their mean, about 1 at the prior)
 and the other buttons (a frame's cross-entropy, as the IDM's), the stick's
@@ -617,6 +625,14 @@ def totals_loss(
         d_camera = d_camera * known[..., None]
         if aimed:
             d_camera = d_camera * (AIM_UNIT / PATH_UNITS["camera"])
+            near = path_distance(
+                plans[..., :AIM_FRAMES, 2:],
+                camera[:, :, None, :AIM_FRAMES].expand(*each[:3], -1, -1),
+                1.0,
+                1.0,
+                False,
+            ).mean(-1)
+            losses["totals_aim"] = (near * known).sum() / known.sum().clamp(min=1)
         d_stick = d_stick * steered[..., None]
         joint = GROUP_WEIGHTS["stick"] * d_stick
         if not aimed:
@@ -658,6 +674,8 @@ def totals_loss(
         losses["totals"] = losses["totals"] + sum(
             PLAN_WEIGHTS[g] * losses[f"totals_{g}"] for g in ("scores", "pushed")
         )
+    if plans is not None and aimed:
+        losses["totals"] = losses["totals"] + AIM_FINE * losses["totals_aim"]
     if anchor:
         losses["totals"] = (
             losses["totals"]

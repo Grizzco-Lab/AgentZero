@@ -588,6 +588,23 @@ def marks_of(rays: torch.Tensor) -> torch.Tensor:
     return marks.flatten(1)
 
 
+def aside(said: torch.Tensor, by: torch.Tensor) -> torch.Tensor:
+    """What is round the player, ``[N, WAYS, ...]``, had the camera been turned ``by`` ``[N,
+    2]`` degrees more to the left and up: to the nearest way."""
+    ways = torch.arange(WAYS, device=by.device)[None]
+    ways = (ways - torch.round(by[:, :1] * WAYS / 360).long()) % WAYS
+    ways = ways.view(*ways.shape, *[1] * (said.dim() - 2))
+    return said.gather(1, ways.expand_as(said))
+
+
+def marks_aside(marks: torch.Tensor, by: torch.Tensor) -> torch.Tensor:
+    """The same of the marks ``[N, MARKS * MARK]`` (:func:`marks_of`)."""
+    left, up = torch.deg2rad(by.to(marks.dtype)).split(1, -1)
+    there, way, rise, *rest = marks.unflatten(1, (-1, MARK)).unbind(-1)
+    way, rise = way + 2 * left * there, rise - 4 * up * there
+    return torch.stack([there, way, rise, *rest], -1).flatten(1)
+
+
 def standing(rays: torch.Tensor, count: int) -> torch.Tensor:
     """Pictures' maps ``[N, RAYS]`` as windows of ``count`` of each, the player and
     the camera at rest."""

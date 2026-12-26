@@ -83,7 +83,10 @@ from agentzero.policy.around import (
     WAS,
     WATER_AT,
     WAYS,
+    aside,
+    facing,
     in_picture,
+    marks_of,
     parts_of,
     places_round,
     split,
@@ -1097,6 +1100,75 @@ PIXELS_A_DEGREE = 7.237 / 3.0
 """The labels' pixels of a degree the camera turns to the left (negative: to the
 right)."""
 
+SWUNG, ASIDE = 0.8, (10.0, 5.0)
+"""The share of the moments that turn to the one marked taught with the camera swung aside,
+and how far (the spread, in degrees to the left and up). Whatever else the picture tells, the
+mark alone says then how far there is still to turn; without it the hands went by the rest as
+well, and close to their target came no closer (:data:`~agentzero.policy.totals.AIM_FINE`)."""
+
+
+def swung(truth: Truth, by: torch.Tensor) -> Truth:
+    """What the rules would do had the camera been turned ``by`` ``[N, 2]`` degrees more to
+    the left and up, at rows whose turn is to the one marked (``by`` 0: as it was). Read from
+    what they do as it is: they turn by the same share of what is left each frame."""
+    from agentzero.idm.actions import STICK_RANGE
+    from agentzero.rl.drill import AT_LEAST, BODY, FASTEST, SPRAY, TURN
+
+    share, most = TURN / 30, FASTEST / 30
+    turn = truth.turn[:, 1:].float() / PIXELS_A_DEGREE
+    gone = torch.cumsum(turn, 1) - turn
+    whole = torch.where(turn.abs() > most - 0.05, turn.sign() * most, turn)
+    target = gone + whole / share  # from where the camera looks at first
+    now, turns, places = torch.zeros_like(by), [], []
+    for to in (target - by[:, None]).unbind(1):
+        places.append(now)
+        turns.append(((to - now) * share).clamp(-most, most))
+        now = now + turns[-1]
+    turns, places = torch.stack(turns, 1), torch.stack(places, 1) + by[:, None]
+    was, off = (target - gone).norm(dim=-1), (target - places).norm(dim=-1)
+    far = truth.mark[:, 2].clamp(min=0.5)
+    on = torch.rad2deg(torch.atan2(torch.full_like(far, BODY), far)).clamp(min=AT_LEAST)
+    on = SPRAY * on[:, None]
+    zr, total = BUTTON_NAMES.index("zr"), TOTAL_BUTTONS.index("zr")
+    fired = truth.buttons[:, 1:, zr].bool()
+    first = (torch.cumsum(fired, 1) == 0) & fired.any(1)[:, None]
+    amiss = was >= 0.7 * on  # by the mark's distance, which changes as they walk
+    fires = (fired | (first & amiss)) & (off < on)  # until then only the aim was amiss
+    rest = on_device("rest", truth.sticks.device)
+    x, y = ((truth.sticks[:, 1:].float() - rest) / STICK_RANGE).unbind(-1)
+    a = torch.deg2rad(places[..., 0] - gone[..., 0])
+    stick = torch.stack([x * a.cos() + y * a.sin(), y * a.cos() - x * a.sin()], -1)
+
+    new = replace(truth, said=aside(truth.said, by), shore=aside(truth.shore, by))
+    for name in ("turn", "sticks", "buttons", "run"):
+        setattr(new, name, getattr(truth, name).clone())
+    some = (by != 0).any(-1)
+    new.turn[some, 1:] = (turns * PIXELS_A_DEGREE)[some].to(new.turn.dtype)
+    new.sticks[some, 1:] = (rest + STICK_RANGE * stick)[some].to(new.sticks.dtype)
+    new.buttons[some, 1:, zr] = fires[some].to(new.buttons.dtype)
+    held = new.run[some, 0, total].long()
+    for k, fire in enumerate(fires[some].unbind(1), 1):
+        held = torch.where(fire, (held + 1).clamp(max=RUN_CAP), 0)
+        new.run[some, k, total] = held.to(new.run.dtype)
+    return new
+
+
+def asides(truth: Truth, marks: torch.Tensor, gen: torch.Generator) -> torch.Tensor:
+    """``[N, 2]``: how far aside (:data:`ASIDE`) the camera of each row is taken to look: 0,
+    but for :data:`SWUNG` of those whose teacher turns to the one marked within a second and
+    whose policy sees it there, by its own marks ``[N, MARKS * MARK]``."""
+    x, y, far, there = truth.mark.T
+    way = torch.rad2deg(facing(x, y, far, truth.pose.nan_to_num())[0])
+    seen, at = marks[:, -MARK:].float()[:, :2].T
+    at = torch.rad2deg(at / 2 / seen.clamp(min=0.5))
+    turn = truth.turn[:, 1:31].float().sum(1) / PIXELS_A_DEGREE
+    aims = (there > 0) & (seen > 0.5) & truth.played.all(1) & (turn.abs() < 60).all(1)
+    aims = aims & ((turn[:, 0] + way).abs() < 6) & ((at - way).abs() < 6)
+    some = torch.rand(len(aims), generator=gen) < SWUNG
+    by = torch.randn(len(aims), 2, generator=gen) * torch.tensor(ASIDE)
+    return by.to(way.device) * (aims & some.to(way.device))[:, None]
+
+
 SEA_FRAMES = 30
 """The frames of a plan that must not go into the water: a second."""
 
@@ -1407,14 +1479,19 @@ class Lesson:
                 truths.append(theirs)
             from agentzero.policy.events import split_direct
 
+            truth, by = Truth.together(truths), None
+            if self.graded is not None:  # the rules teach the hands
+                by = asides(truth, marks_of(maps), self.gen)
             states, said = model.window_states(
                 views,
                 looks,
                 weapon=torch.cat(routes) if route is not None else None,
                 rays=maps,
+                by=by,
             )
-            truth = Truth.together(truths)
             out["round"] = round_loss(said, truth)
+            if by is not None:
+                said, truth = aside(said, by), swung(truth, by)
             outputs = model.direct_outputs(states[:, None], said)
         if self.hands is not None:
             if "ways" in outputs:

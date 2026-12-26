@@ -1163,11 +1163,14 @@ class EventPolicy(Policy):
         delay: torch.Tensor | None = None,
         weapon: torch.Tensor | None = None,
         rays: torch.Tensor | None = None,
+        by: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         """:meth:`window_read`'s states and, with ``truth`` and ``rays``, what the
         policy says is round the player (:class:`~agentzero.policy.around.RoundHead`,
-        logits ``[N, WAYS, SAID]``; else None), which the states hold."""
-        from agentzero.policy.around import marks_of
+        logits ``[N, WAYS, SAID]``; else None), which the states hold: as it is, or
+        with ``by`` as it would be had the camera been turned
+        (:func:`~agentzero.policy.around.aside`)."""
+        from agentzero.policy.around import aside, marks_aside, marks_of
 
         context = windows.shape[1]
         parts = [windows]
@@ -1191,7 +1194,10 @@ class EventPolicy(Policy):
             said = self.round_head(rays)
         states = states[:, context - 1]
         if said is not None:
-            states = states + self.round_in(states, said, marks_of(rays))
+            told, marks = said, marks_of(rays)
+            if by is not None:
+                told, marks = aside(told, by), marks_aside(marks, by)
+            states = states + self.round_in(states, told, marks)
         if self.experts is not None and weapon is not None:
             states = self.route(states, weapon.long())
         return states, said

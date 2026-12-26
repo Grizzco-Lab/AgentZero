@@ -30,9 +30,11 @@ from agentzero.policy.around import (
     Mark,
     Rays,
     Turned,
+    aside,
     chance_of,
     facing,
     in_picture,
+    marks_aside,
     marks_of,
     places_round,
     remembered,
@@ -57,6 +59,7 @@ from agentzero.policy.lessons import (
     Truth,
     _between,
     agreement,
+    asides,
     delays_of,
     hands_of,
     into_water,
@@ -69,6 +72,7 @@ from agentzero.policy.lessons import (
     shore_at,
     shows,
     spots_loss,
+    swung,
     targets_of,
     to_come,
     truth_of,
@@ -1468,6 +1472,74 @@ def test_every_plan_aims_where_there_is_something_to_aim_at():
     _, turn, better = learnt(ahead_aimed=True)
     assert turn[0] == turn[1] > 0  # whichever way it walks
     assert better[0] < 0 < better[1]  # and its walk alone says which is the nearest
+
+
+@pytest.mark.parametrize("by", [(9.0, -4.0), (-21.0, 3.0), (4.0, 6.0)])
+def test_the_rules_from_a_camera_swung_aside(by):
+    """:func:`swung` is what the rules themselves would do from there."""
+    foe = (-3.0, 0.0, 6.0)
+    level = truth_of([row(f) for f in range(0, 480, 2)], np.arange(0, 480, 2), Beach())
+    x, y, far = 0.2, 0.1, float(np.hypot(foe[0], foe[2]))
+
+    def taught_from(left: float, up: float) -> Truth:
+        view = film(240, foe, yaw=np.radians(left))  # yaw to the left, as the turn
+        view["view"][:, 1] = np.radians(up)
+        view["goal"][:] = (4.0, 0.0, 0.0)  # it walks somewhere too
+        view["errand"][:] = 1
+        truth = level | {f"drill_{k}": v for k, v in view.items()}
+        truth["buttons"] = np.packbits(np.zeros((240, len(BUTTON_NAMES)), bool), 1)
+        truth["run"] = np.zeros((240, len(TOTAL_INDEX)), np.uint8)
+        t = targets_of(truth, np.array([5]), plain_land())
+        t.mark[:] = torch.tensor([x, y, far, 1.0])
+        return t
+
+    there, aside_ = taught_from(0.0, 0.0), taught_from(*by)
+    got = swung(there, torch.tensor([by]))
+    zr = BUTTON_NAMES.index("zr")
+    assert torch.allclose(got.turn, aside_.turn, atol=0.02)
+    assert torch.allclose(got.sticks[:, 1:], aside_.sticks[:, 1:], atol=2.0)
+    assert there.buttons[0, :, zr].any()
+    # it fires at most a frame earlier or later
+    assert (got.buttons != aside_.buttons).sum() <= 1
+    assert (got.run.int() - aside_.run.int()).abs().max() <= 1
+    same = swung(there, torch.zeros(1, 2))
+    assert all(
+        torch.equal(getattr(same, k).nan_to_num(), getattr(there, k).nan_to_num())
+        for k in Truth.__dataclass_fields__
+    )
+
+
+def test_a_camera_swung_aside_has_its_map_and_marks_aside():
+    said = torch.zeros(2, WAYS, SAID)
+    said[:, 3, 6] = 1.0  # a lesser one 45 degrees to the right
+    marks = torch.tensor([[1.0, 2 * np.radians(10.0), 4 * np.radians(5.0), 0.5, 0.6]])
+    marks = torch.cat([marks, marks * 0], 1).repeat(2, 1)  # and a picture without one
+    by = torch.tensor([[31.0, 2.0], [0.0, 0.0]])
+    turned = aside(said, by)
+    assert turned[0, 5, 6] == 1 and turned.sum() == 2 and turned[1, 3, 6] == 1
+    assert aside(said[..., 6], by)[0].argmax() == 5
+    got = marks_aside(marks, by)
+    assert got[0, 1] == pytest.approx(2 * np.radians(41.0))
+    assert got[0, 2] == pytest.approx(4 * np.radians(3.0))
+    assert torch.equal(got[1], marks[1]) and torch.equal(got[0, 5:], marks[0, 5:])
+
+
+def test_only_those_who_turn_to_the_one_they_see_are_swung():
+    truth = truth_with(sea_to_the_right()).take([0] * 200)
+    truth.played[:], truth.pose[:] = True, torch.tensor([-14.0, 6.2, 3.3])
+    truth.mark[:] = torch.tensor([0.3, 0.0, 8.0, 1.0])
+    way = facing(*truth.mark.T[:3], truth.pose)[0]
+    truth.turn[:, 1:31, 0] = -torch.rad2deg(way)[:, None] * PIXELS_A_DEGREE / 30
+    truth.turn[:, :, 1] = 0.0
+    marks = torch.zeros(200, 15)
+    marks[:, 10], marks[:, 11] = 1.0, 2 * way
+    marks[:50, 10:] = 0.0  # it sees none
+    marks[50:100, 11] += 0.5  # it takes another
+    by = asides(truth, marks, torch.Generator().manual_seed(0))
+    some = (by != 0).any(1)
+    assert not some[:100].any() and 0.6 < some[100:].float().mean() < 0.95
+    truth.turn[:] = 0.0  # they turn to nobody
+    assert not asides(truth, marks, torch.Generator().manual_seed(0)).any()
 
 
 def lessons_in(folder, frames: int = 240):
