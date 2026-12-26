@@ -38,14 +38,17 @@ CHASE = 3.0
 WHEN = np.array([0.25, 0.5, 0.75, 1.0, 1.25])
 """Seconds ahead the danger of a way is weighed at."""
 
-SEES = 15.0
-"""How far off a Salmonid is faced."""
+SEES, FELT = 15.0, 8.0
+"""How far off a Salmonid is faced, and how far one that the stage hides."""
 BODY = 0.7
 """Half its width, and how high above its place it is aimed at."""
 AT_LEAST = 4.0
 """Degrees off the reticle that count as on it from any distance."""
 LOW, FULL = 0.12, 0.6
 """The tank it dives at, and comes up at."""
+CLEAR, TOP_UP, BRIM = 12.0, 0.5, 0.95
+"""With nothing this near, in its own ink, it dives at a tank of :data:`TOP_UP` already, and
+fills it to :data:`BRIM`."""
 TOO_NEAR = 3.0
 """With one this near it comes up as soon as the tank holds :data:`ENOUGH`."""
 ENOUGH = 0.25
@@ -138,9 +141,10 @@ class Moment:
 
     def nearest(self) -> tuple[np.ndarray, np.ndarray]:
         """The Salmonid to face at each moment, the nearest that is ``open``, else the
-        nearest (its index; -1 with none within :data:`SEES`), and how far off it is."""
+        nearest (its index; -1 with none within :data:`SEES`, or hidden within
+        :data:`FELT`), and how far off it is."""
         far = np.linalg.norm(self.foes - self.feet[:, None], axis=-1)
-        far = np.where(np.isfinite(far) & (far < SEES), far, np.inf)
+        far = np.where(np.isfinite(far) & (far < np.where(self.open, SEES, FELT)), far, np.inf)
         shut = np.where(self.open, 0.0, SEES)
         pick = (far + shut).argmin(1)
         far = far[np.arange(len(far)), pick]
@@ -267,7 +271,7 @@ class Drill:
         elif go >= 0 or by:
             to = _WAY[go] if go >= 0 else np.arctan2(*(row.basket - feet[0])[[0, 2]])
             turn_yaw, turn_pitch = wrap(to - yaw), -0.1 - pitch
-        self.dives = dives(self.dives, me.ink, far[0])
+        self.dives = dives(self.dives, me.ink, far[0], me.under_feet == OWN_INK)
         rate = lambda a, gain: np.clip(math.degrees(a) * TURN, -FASTEST, FASTEST) / gain
         root = lambda r: float(np.sign(r) * np.sqrt(min(abs(r) / GYRO_FULL_DPS, 1.0)))
         side = yaw - _WAY[go]
@@ -285,7 +289,8 @@ MOST = 8
 
 def film_of(rows: list, frames: np.ndarray, level: np.ndarray, terrain: Terrain) -> dict[str, np.ndarray]:
     """What the rules read, for each frame of a game's film: the ``feet``, the camera's
-    yaw and pitch (``view``) and where it is from them (``back``), the ``ink``, the weapon's
+    yaw and pitch (``view``) and where it is from them (``back``), the ``ink`` and
+    whether it stands in its ``own``, the weapon's
     ``reach`` and what it ``spends`` (:class:`Weapon`), the water's
     ``level`` (given for each row) and the :data:`MOST` nearest Salmonids that can harm
     (``foes`` in the world, ``kinds``, ``open``: the stage does not stand between), the
@@ -305,6 +310,7 @@ def film_of(rows: list, frames: np.ndarray, level: np.ndarray, terrain: Terrain)
         "view": np.zeros((n, 2), np.float32),
         "back": np.zeros((n, 3), np.float32),
         "ink": np.zeros(n, np.float32),
+        "own": np.zeros(n, bool),
         "reach": np.zeros(n, np.float32),
         "spends": np.zeros(n, np.float32),
         "level": np.asarray(level, np.float32)[np.array(use)[at]],
@@ -327,7 +333,7 @@ def film_of(rows: list, frames: np.ndarray, level: np.ndarray, terrain: Terrain)
             continue
         yaw, pitch, behind = camera_of(r)
         out["feet"][i], out["view"][i] = me.position, (yaw, pitch)
-        out["back"][i], out["ink"][i] = behind, me.ink
+        out["back"][i], out["ink"][i], out["own"][i] = behind, me.ink, me.under_feet == OWN_INK
         found = [s for s in r.salmonids or () if any(h > 0 for h in s.hp) and s.kind != 3]
         found = sorted(found, key=lambda s: np.linalg.norm(s.position - me.position))[:MOST]
         if found:
@@ -376,7 +382,6 @@ def ahead(film: dict, at: np.ndarray, frames: int, terrain: Terrain, pressed=Non
         "dives": np.zeros((n, frames), bool),
         "puts": np.zeros((n, frames), bool),
     }
-    near = np.zeros(n, bool)
     each = np.arange(n)
     goal, basket = film["goal"][at].astype(float), film["basket"][at].astype(float)
     held, wants = film["held"][at].copy(), np.isfinite(goal[:, 0])
@@ -400,7 +405,8 @@ def ahead(film: dict, at: np.ndarray, frames: int, terrain: Terrain, pressed=Non
             says = (risk >= CALM) | wants
         pick, far = m.nearest()
         there = pick >= 0
-        near |= there
+        if k == 0:  # what comes only later cannot be foreseen
+            near = there
         faces = there | (wants & np.isfinite(goal[:, 0]))
         target = np.where(there[:, None], foes[each, pick], goal)
         target = np.where(faces[:, None], target, feet) + (0, BODY, 0)
@@ -414,7 +420,8 @@ def ahead(film: dict, at: np.ndarray, frames: int, terrain: Terrain, pressed=Non
         puts = by & (down <= PRESS)
         done = by & (down == PRESS)  # it is in
         held, goal = held & ~done, np.where(done[:, None], np.nan, goal)
-        under = dives(under, ink, far) & ~puts
+        own = film["own"][at] & (np.hypot(*(feet - film["feet"][at])[:, [0, 2]].T) < 1.5)
+        under = dives(under, ink, far, own) & ~puts
         reaches = far < film["reach"][at] + bodies(kinds[each, pick])
         fires = there & (off < on) & reaches & m.open[each, pick] & ~under & ~puts
         step = np.radians(FASTEST) / 30
@@ -434,7 +441,7 @@ def ahead(film: dict, at: np.ndarray, frames: int, terrain: Terrain, pressed=Non
         ground = terrain.ground(feet[:, 0], feet[:, 2], feet[:, 1, None])
         feet[:, 1] = np.where(np.isfinite(ground), ground, feet[:, 1])
     whole = film["fit"][np.minimum(at[:, None] + np.arange(frames + 1), last)].all(1)
-    out["says"] = whole & (at + frames <= last) & (near | wants | out["dives"].any(1) | out["puts"].any(1))
+    out["says"] = whole & (at + frames <= last) & (near | wants | out["dives"][:, 0] | out["puts"].any(1))
     return out
 
 
@@ -443,8 +450,14 @@ CALM = 1.0
 five units off."""
 
 
-def dives(now, ink, far):
-    """Whether it is under to fill the tank: from :data:`LOW` to :data:`FULL`, or while
-    something is near to :data:`ENOUGH`."""
-    up_at = np.where(far < TOO_NEAR, ENOUGH, FULL)
-    return np.where(now, ink < up_at, ink < LOW)
+def dives(now, ink, far, own):
+    """Whether it is under to fill the tank: from :data:`LOW` to :data:`FULL`, with something
+    near only to :data:`ENOUGH`; with nothing near and in its ``own`` ink, from
+    :data:`TOP_UP` to :data:`BRIM`."""
+    calm = own & (far > CLEAR)
+    up_at = np.where(far < TOO_NEAR, ENOUGH, np.where(calm, BRIM, FULL))
+    return np.where(now, ink < up_at, ink < np.where(calm, TOP_UP, LOW))
+
+
+OWN_INK = 0
+"""``under_feet`` of a state's player in ink of the own colour."""

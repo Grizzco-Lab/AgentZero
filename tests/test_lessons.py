@@ -391,6 +391,7 @@ def film(frames: int, foe, ink: float = 0.9, yaw: float = 0.0) -> dict:
         "view": np.tile(np.array([yaw, 0.0], np.float32), (n, 1)),
         "back": np.tile(np.array([0.0, 2.0, 5.0], np.float32), (n, 1)),
         "ink": np.full(n, ink, np.float32),
+        "own": np.zeros(n, bool),
         "reach": np.full(n, Weapon.reach, np.float32),
         "spends": np.full(n, Weapon.spends, np.float32),
         "level": np.full(n, -1.0, np.float32),
@@ -462,6 +463,26 @@ def test_the_rules_dive_with_an_empty_tank():
     assert dives[0] and not (dives & fires).any()
     assert 45 <= dives.sum() < 60  # full enough again, and back to it
     assert fires[-1]
+    # half a tank is worth a dive only in peace, and in its own ink
+    calm, at = film(70, (0.0, 0.0, 14.0), ink=0.4), np.array([0])
+    own = {"own": np.ones(70, bool)}
+    dives = [
+        ahead(f, at, 60, plain_land())["dives"].sum()
+        for f in (calm, calm | own, film(70, (0.0, 0.0, 6.0), ink=0.4) | own)
+    ]
+    assert dives[0] == dives[2] == 0 and dives[1] > 45
+
+
+def test_the_rules_speak_of_what_is_there():
+    at, land = np.array([0]), plain_land()
+    hidden = {"open": np.zeros((70, 8), bool)}
+    assert ahead(film(70, (0.0, 0.0, 12.0)), at, 60, land)["says"][0]
+    assert not ahead(film(70, (0.0, 0.0, 12.0)) | hidden, at, 60, land)["says"][0]
+    assert ahead(film(70, (0.0, 0.0, 6.0)) | hidden, at, 60, land)["says"][0]
+    # one that turns up a second later is no lesson for now
+    later = film(70, (0.0, 0.0, 9.0))
+    later["foes"][:30] = np.nan
+    assert not ahead(later, at, 60, land)["says"][0]
 
 
 def test_the_rules_fetch_an_egg_and_put_it_in():
@@ -509,7 +530,7 @@ def played(seconds: float, foes=(), held: int = 0, basket=(0.0, 0.0, 30.0)):
                 2 * k,
                 rotation=turned,
                 camera_position=feet + np.array([0.0, 2.0, 5.0]) @ turned,
-                player=SimpleNamespace(**me, ink=0.9, main=20040),
+                player=SimpleNamespace(**me, ink=0.9, main=20040, under_feet=4),
                 salmonids=[thing(*f) for f in foes],
                 egg_counts=[(held, 0, 0)],
                 basket=np.array(basket),
