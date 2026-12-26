@@ -736,7 +736,9 @@ def spots_loss(
     columns), over the cells that show one. Twenty random places without one had
     taught it to tell a Salmonid from nothing at 0.93, and it still pointed to the
     right one of 24 ways no more often than to the one straight ahead: of a picture's
-    920 cells nearly all show nothing, and one that says otherwise is enough."""
+    920 cells nearly all show nothing, and one that says otherwise is enough. Asked of
+    all, the cells that show nothing say less, but the surest one lies on a Salmonid
+    in 0.71 of the pictures with one in sight, before it in 0.69."""
     rows, columns = grid
     device = logits.device
     y = (torch.arange(rows, device=device) + 0.5) * 2 / rows - 1
@@ -793,8 +795,8 @@ RISK = {0.0: 1.0, 0.7: 1.0, 0.9: 0.56, 1.1: 0.36, 1.4: 0.22, 1.6: 0.12, 1.9: 0.0
 the path of the plan it had just taken met it, at :data:`RISK_PACE` units a frame
 (8 a second, between a walk and a swim): 24,772 moments of 30 games, as a share of
 those that met it at once (0.64). It had looked a second ahead at 6 units a second:
-in each of six drownings it took, step after step, a plan dry for that second, until
-none of the eight was."""
+in three of six drownings it took, step after step, a plan dry for that second, until
+none of the eight was; in the other three its map gave the wet ones low chances."""
 
 
 def paths(
