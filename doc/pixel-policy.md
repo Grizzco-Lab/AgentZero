@@ -334,3 +334,21 @@ The recipe since (`pixel_train`'s flags):
   output all pictures share, its effective rank, and what the reader's tokens
   are worth. A part that says the same of everything shows there at once and
   in no loss.
+
+**The first epoch** (ev13r3: on from ev13's epoch 12 with all of the above and
+206 h). On the validation waves it is already past every epoch of ev13:
+
+| | ev13, its best epoch | ev13r3, epoch 1 |
+| --- | --- | --- |
+| validation loss | 10.756 (epoch 12) | 10.656 |
+| stop score | 7.533 (epoch 15) | 7.437 |
+| practice plays, chance of a push | 0.25 | 0.39 |
+| the same, the newest frame still | 0.30 | 0.56 |
+
+The reader's tokens differ from picture to picture (5% of their energy common
+to all, effective rank 16). In the emulator's real waves, fairly drawn, on the
+same ten seeds as epoch 15 above: moved 60% of the time (59%), alive 14.1 s
+(9.6), drowned in 6 of 10 (9), damage 80 HP a job (32), 1.6 times the ground
+painted; two kills again and still no eggs. Ten jobs cannot tell these apart
+(sign-flip tests: p 0.34 for the time alive, 0.12 for the damage, 0.07 for the
+paint), and the second ten were played on a newer build of the emulator.
