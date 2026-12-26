@@ -23,17 +23,22 @@ from agentzero.policy.around import (
 from agentzero.policy.events import direct_width
 from agentzero.policy.lessons import (
     AHEAD,
+    DELAYS,
     KINDS,
     NEAR,
     PACE,
     PIXELS_A_DEGREE,
     SAID,
     SEA_FRAMES,
+    TELLING,
     WATER_AT,
     WAYS,
     Lesson,
     Lessons,
     Truth,
+    _between,
+    agreement,
+    delays_of,
     hands_of,
     into_water,
     next_inputs,
@@ -42,6 +47,7 @@ from agentzero.policy.lessons import (
     places_loss,
     round_loss,
     shore_at,
+    shows,
     spots_loss,
     targets_of,
     truth_of,
@@ -68,6 +74,7 @@ from agentzero.rl.drill import (
     ahead,
     weapon_of,
 )
+from agentzero.rl.rows import Player, Row
 from agentzero.rl.terrain import Terrain
 from agentzero.rl.train import GYRO_LSB_DPS, GYRO_REST, STICK_FULL, STICK_REST
 
@@ -94,6 +101,12 @@ class Endless(Beach):
         return np.zeros(np.shape(x))
 
 
+class Moment(SimpleNamespace):
+    """A state's row, of the fields given."""
+
+    player = property(lambda self: self.players[0])
+
+
 def row(f: int, yaw: float = 0.0, **more):
     """The player at the origin, the camera 5 behind and 2 above, looking
     level along ``yaw`` (0: along z), the water a unit below the ground."""
@@ -111,13 +124,13 @@ def row(f: int, yaw: float = 0.0, **more):
         "camera_position": -5 * forward + np.array([0.0, 2.0, 0.0]),
         "tan_half_fov": 0.5,
         "aspect": 16 / 9,
-        "player": SimpleNamespace(position=np.zeros(3), hp=1000, alive=1, motion=0),
+        "players": [SimpleNamespace(position=np.zeros(3), hp=1000, alive=1, motion=0)],
         "salmonids": [],
         "attacks": None,
         "eggs": [],
         "basket": np.array([0.0, 0.0, 10.0]),
     }
-    return SimpleNamespace(**(given | more))
+    return Moment(**(given | more))
 
 
 def thing(x, z, kind=0, hp=(100,)):
@@ -132,7 +145,7 @@ def nobody_dead(monkeypatch):
 def test_the_truth_is_told_from_where_the_camera_looks():
     foes = [thing(-3.0, 3.0), thing(0.0, 8.0, kind=4), thing(0, 2, hp=(0,))]
     rows = [row(f, salmonids=foes, eggs=[thing(-3.0, 0.0)]) for f in range(100, 200)]
-    rows[20].player = SimpleNamespace(position=np.zeros(3), hp=0)
+    rows[20].players = [SimpleNamespace(position=np.zeros(3), hp=0)]
     shown = np.arange(100, 200, 2)  # a picture every second frame of the game
     truth = truth_of(rows, shown, Beach())
     assert len(truth["alive"]) == len(shown[2::3])
@@ -160,17 +173,22 @@ def test_the_truth_is_told_from_where_the_camera_looks():
     assert abs(x) < 1e-3 and 0 < y < 0.5  # straight ahead, below the camera's level
     assert t.xy[0, kinds.index(2), 0] > 0.2  # to the right in the picture too
     assert (t.kind[2:] == -1).all()
-    # each thing and its size there
-    spot = {int(k): v for *v, k in t.spots[0].tolist()}
-    assert set(spot) == {-1, 2, 3, 4, 5}
-    assert spot[3][:2] == pytest.approx([x, y], abs=1e-3)
-    assert spot[3][2] == pytest.approx(1 / (13 * 0.522), abs=0.01)  # 13 off the camera
+    # what the picture shows of each, up its body: two ellipses of a Chum's, four of a
+    # Steelhead's, the first behind the player's own figure, the last (its bomb) not
+    # always there
+    spots = t.spots[0][t.spots[0, :, 4] != -1]
+    assert spots[:, 4].tolist() == [2, 2, -2, 3, 3, -2]
+    assert spots[:, 5].tolist() == [0, 0, 1, 1, 1, 1]
+    boss = spots[2:]
+    assert boss[:, 0].abs().max() < 1e-3 and (boss[1:, 1] < boss[:-1, 1]).all()
+    assert boss[0, 3] == pytest.approx(1.1 / (13 * 0.5), abs=0.01)  # 13 off the camera
+    assert spots[0, 0] > 0.2 and (t.spots[2:, :, 4] == -1).all()
     # what the stage hides is in no place of the picture, but still round the player
     fog = Beach()
     fog.sight = 10.0
     hidden = targets_of(truth_of(rows, shown, fog), np.zeros(1, int))
-    spot = {int(k): v for *v, k in hidden.spots[0].tolist()}
-    assert set(spot) == {-1, -2, 2, 4}  # something is where the boss was
+    kinds = hidden.spots[0, :, 4].tolist()
+    assert kinds.count(3) == 0 and kinds.count(-2) == 4  # something is where it was
     assert torch.equal(hidden.said, t.said[:1])
     assert (hidden.kind[0] == 3).sum() == 0 and (hidden.kind[0] == 2).sum() == 1
     assert (hidden.kind[0] >= 0).sum() < (t.kind[0] >= 0).sum()
@@ -335,7 +353,7 @@ def truth_with(shore: torch.Tensor) -> Truth:
     alive = torch.ones(n, dtype=torch.bool)
     hands = next_inputs({}, np.arange(n), alive.numpy())
     unknown = torch.full((n, 3), torch.nan)
-    nothing = torch.full((n, 19, 4), -1.0)
+    nothing = torch.full((n, 19, 6), -1.0)
     return Truth(alive, said, shore, xy, kind, *hands, unknown, unknown, nothing)
 
 
@@ -424,24 +442,102 @@ def test_live_play_shuns_the_plan_its_own_map_shows_in_the_water():
 def test_every_cell_says_whether_it_shows_an_enemy():
     truth = truth_of([row(0, salmonids=[thing(-3.0, 3.0)])], np.zeros(3), Beach())
     t = targets_of(truth, np.zeros(1, int))
-    u, v = t.xy[0, 144].tolist()
+    x, y = torch.meshgrid(
+        (torch.arange(40) + 0.5) / 20 - 1,
+        (torch.arange(23) + 0.5) / 11.5 - 1,
+        indexing="xy",
+    )
+    on, may = shows(t, x.reshape(1, -1), y.reshape(1, -1), 1 / 23)
+    u, v = t.xy[0, 144].tolist()  # a place on it, and one well above it
+    column, line = int((u + 1) * 20), int((v + 1) * 11.5)
+    there = on[0, :, 0].view(23, 40)
+    assert there[line, column] and not there[line - 6, column] and not on[..., 1].any()
+    assert (on <= may).all() and may.sum() > on.sum()
     logits = torch.full((1, 23 * 40, len(KINDS)), -8.0)
     empty = spots_loss(logits, t, (23, 40))
-    column, line = int((u + 1) * 20), int((v + 1) * 11.5)
-    near = [(line + i) * 40 + column + j for i in (-1, 0, 1) for j in (-1, 0, 1)]
-    logits[0, near, 1] = 8.0
+    logits[..., 1][on[..., 0]] = 8.0
     found = spots_loss(logits, t, (23, 40))
-    assert found < 0.3 * empty
+    assert found < 0.1 * empty
     logits[0, 40 * 3 + 5, 1] = 8.0  # one more, where there is none
     assert spots_loss(logits, t, (23, 40)) > found + 0.1
     logits[0, 40 * 3 + 5, 1] = -8.0
-    logits[0, near, 1], logits[0, near, 2] = -8.0, 8.0  # a boss, it says
+    logits[..., 1:3] = logits[..., 1:3].flip(-1)  # a boss, it says
     assert spots_loss(logits, t, (23, 40)) > empty
+    logits[..., 1:3] = logits[..., 1:3].flip(-1)
     # mirrored, the enemy is on the other side
     t.mirror_()
     mirrored = logits.unflatten(1, (23, 40)).flip(2).flatten(1, 2)
-    mirrored[..., 1], mirrored[..., 2] = mirrored[..., 2].clone(), -8.0
     assert spots_loss(mirrored, t, (23, 40)) == pytest.approx(float(found), rel=0.1)
+
+
+def test_a_films_delay_is_measured_from_its_pictures(monkeypatch):
+    def yaw(f):  # looking about, now faster and now slower
+        return np.radians(20 * np.sin(f / 9) + 9 * np.sin(f / 5))
+
+    rows = [row(f, float(yaw(f))) for f in range(1000, 1400, 2)]
+    shown = np.arange(1040, 1360, 2).astype(np.uint32)
+    far = np.random.default_rng(0).normal(size=(64, 256))  # the world, all round
+    smooth = np.fft.ifft2(np.fft.fft2(far) * np.outer(*(fade(n) for n in far.shape)))
+    world = smooth.real / smooth.real.std() * 40 + 128
+
+    def decode(video, start, count, every, size):
+        y, x = np.meshgrid(*(np.arange(n) + 0.5 for n in size), indexing="ij")
+        right = (2 * x / size[1] - 1) * 0.5 * 16 / 9
+        up = (1 - 2 * y / size[0]) * 0.5
+        out = np.empty((count, 3, *size), np.uint8)
+        for i in range(count):
+            f = shown[min(round(start * 30) + i, len(shown) - 1)] - 3
+            way = np.arctan2(right, 1) - yaw(f)
+            high = np.arctan2(up, np.hypot(right, 1))
+            a = (way * 256 / (2 * np.pi)).round().astype(int) % 256
+            b = (high * 64 / np.pi).round().astype(int) % 64
+            out[i] = world[b, a].clip(0, 255)
+        return out, count
+
+    monkeypatch.setattr("agentzero.policy.pixels.decode", decode)
+    fits, count = agreement(None, shown, rows)
+    assert count >= TELLING and DELAYS[int(fits.argmax())] == -3
+    jobs = [("a+1",), ("a+2",), ("b+1",)]  # too few tell: as its run, or as all
+    few = [(fits, count), (np.zeros(len(DELAYS)), 0), (-fits, 3)]
+    assert delays_of(jobs, few)[:2] == [-3, -3]
+
+
+def fade(n: int) -> np.ndarray:
+    return 1 / (1 + (np.fft.fftfreq(n) * n / 12) ** 4)
+
+
+def test_the_camera_is_where_it_was_between_two_rows():
+    a, b = (
+        real_row(f, camera=(f / 2, 2.0, 0.0), stood=(f / 4, 0.0, 0.0))
+        for f in (100, 102)
+    )
+    now = _between(a, b, 101)
+    assert now.camera_position[0] == 50.5 and now.player.position[0] == 25.25
+    assert _between(a, b, 100) is a and _between(a, b, 102) is b
+
+
+def real_row(f: int, camera, stood) -> Row:
+    """A state's own row, all but these of its fields nothing."""
+    given = {k: 0 for k in Player.__dataclass_fields__}
+    me = Player(**given | {"position": np.array(stood)})
+    given = {k: 0 for k in Row.__dataclass_fields__}
+    given |= {"f": f, "players": [me], "camera_position": np.array(camera)}
+    return Row(**given | {"rotation": np.eye(3)})
+
+
+def test_a_place_on_an_enemy_is_never_called_empty():
+    cohock = truth_of(
+        [row(0, salmonids=[thing(0.0, 1.0, kind=1)])], np.zeros(3), Beach()
+    )
+    t = targets_of(cohock, np.zeros(1, int))
+    asked = nowhere(t, 400)
+    places = torch.full((1, asked.xy.shape[1], len(KINDS)), -9.0)
+    x, y = asked.xy[0, -400:].T
+    _, may = shows(asked, x[None], y[None], 0.05)
+    assert 20 < may[0, :, 0].sum() < 300  # close by it fills much of the picture
+    quiet = places_loss(places, asked, 400)
+    places[0, -400:, 1] = torch.where(may[0, :, 0], 9.0, -9.0)  # only said of it there
+    assert places_loss(places, asked, 400) == pytest.approx(float(quiet), abs=1e-4)
 
 
 def test_the_heads_losses_are_least_at_the_truth():
@@ -697,7 +793,11 @@ def test_the_rules_know_where_things_come_down():
     ]
     assert seen(thrown)[0].tolist() == [0, 0, 10]  # where the player stood
     moved = SimpleNamespace(position=at_player, hp=1000, alive=1, motion=0)
-    assert falls.see(row(9, player=moved, attacks=[thrown]))[0].tolist() == [0, 0, 10]
+    assert falls.see(row(9, players=[moved], attacks=[thrown]))[0].tolist() == [
+        0,
+        0,
+        10,
+    ]
     assert seen(landed)[0].tolist() == [4, 7, 10]
 
 
@@ -762,7 +862,7 @@ def played(seconds: float, foes=(), held: int = 0, basket=(0.0, 0.0, 30.0), atta
                 2 * k,
                 rotation=turned,
                 camera_position=feet + np.array([0.0, 2.0, 5.0]) @ turned,
-                player=SimpleNamespace(**me, ink=0.9, main=20040, under_feet=4),
+                players=[SimpleNamespace(**me, ink=0.9, main=20040, under_feet=4)],
                 salmonids=[thing(*f) for f in foes],
                 attacks=list(attacks),
                 egg_counts=[(held, 0, 0)],

@@ -46,6 +46,7 @@ stay where they are.
 """
 
 import argparse
+import copy
 import json
 import math
 import shutil
@@ -67,14 +68,12 @@ from agentzero.policy.around import (
     ASKED,
     ASPECT,
     BASKET_NEAR,
-    BODY,
     KINDS,
     MOVE_SCALE,
     NEAR,
     POSE,
     POSE_SCALE,
     SAID,
-    TAN_HALF_FOV,
     WATER_AT,
     WAYS,
     in_picture,
@@ -112,6 +111,40 @@ harms nobody, then the bosses (``gameplay_data.tables``' ``salmonid_kinds``)."""
 
 MOST_FOES, MOST_EGGS = 12, 6
 
+FIGURES = {
+    0: ((0.7, 0.8, 0.8, 1), (1.8, 0.8, 0.8, 1)),
+    1: ((1.0, 1.3, 1.1, 1), (2.6, 1.4, 1.1, 1), (3.9, 1.2, 0.9, 1)),
+    2: ((0.7, 0.6, 0.7, 1),),
+    3: ((1.2, 1.0, 1.3, 0),),
+    4: ((1.0, 1.3, 1.1, 1), (3.0, 1.9, 1.4, 1), (5.0, 1.8, 1.2, 1), (7.0, 1.8, 1.5, 0)),
+    5: ((0.4, 1.2, 1.2, 1), (2.4, 3.4, 2.8, 0)),
+    6: ((1.5, 1.9, 1.6, 1),),
+    7: ((1.3, 1.3, 1.4, 1), (3.4, 1.5, 1.4, 1)),
+    8: ((1.0, 1.2, 1.2, 1), (3.0, 1.5, 1.3, 1), (6.4, 1.6, 2.8, 0), (10, 1.6, 1.5, 0)),
+    9: ((0.4, 0.9, 0.6, 1), (0.4, 3.2, 1.2, 0), (3.5, 2.2, 3.0, 0)),
+    10: ((1.0, 1.4, 1.1, 1), (2.6, 1.6, 1.3, 1), (4.2, 1.0, 0.8, 0)),
+    11: ((1.5, 0.8, 1.6, 1), (4.5, 0.8, 1.6, 1), (7.5, 0.8, 1.6, 1), (10.5, 1.5, 2, 0)),
+    12: ((0.3, 1.1, 0.5, 1), (4.0, 2.2, 4.5, 0)),
+    13: ((1.4, 2.0, 1.5, 1), (3.4, 2.0, 1.4, 1), (5.0, 1.2, 0.9, 1)),
+    14: ((0.2, 3.2, 0.7, 1), (0.2, 4.6, 2.8, 0)),
+}
+"""What each kind of Salmonid looks like: ellipses, each its middle's height above the
+Salmonid's place, half its width and half its height in the game's units, and whether
+it is always there (a Steelhead's bomb, a Stinger's upper pots and a leaping
+Flipper-Flopper are not). Measured on pictures cut out to one scale."""
+
+UNKNOWN = ((2.0, 2.5, 3.0, 0),)
+"""Any other's."""
+
+EEL, EEL_BODY = 11, (1.4, 1.5, 1.6, 1)
+"""The state's attacks that are points of a Steel Eel's body, and what is there."""
+
+MOST_SPOTS = 48
+"""Ellipses kept of a picture, those of the nearest Salmonids first."""
+
+SPOT_FAR = 40.0
+"""How far off a Salmonid is too small to be asked for."""
+
 FIGURE_BOX = (0.12, -0.1, 0.65)
 """Where the player's own figure hides the ground: its half width, top and
 bottom, of the picture's from -1 to 1."""
@@ -131,9 +164,16 @@ AHEAD = 60
 """The frames of a chunk: how far on a teacher's inputs are graded."""
 
 INPUT_LAG = 3
-"""Presents (60 a second) from a command to the picture that shows it: the
+"""Presents (60 a second) from a command to the state that shows it: the
 gyro's rate goes best with the camera's turn that much later, in ten games of
 the teacher's alike."""
+
+DELAYS = range(-8, 3)
+"""From which present to which, counted from the one written beside it, the state may
+be that a film's picture shows (:func:`agreement`)."""
+
+TELLING = 40
+"""Pictures that tell a film's delay; one with fewer takes its run's."""
 
 JUMP = 60.0
 """Degrees a frame that no camera turns: it was put elsewhere."""
@@ -143,6 +183,84 @@ TIDE_TURNS = (650, 150)
 
 
 # The truth of a game
+
+
+def _between(a, b, f: float):
+    """The state at the present ``f`` between two rows: the nearer one, its camera and
+    its player where they were then."""
+    t = (f - a.f) / max(b.f - a.f, 1)
+    near = a if t < 0.5 else b
+    if not 0 < t < 1 or b.f - a.f > 6:
+        return near
+    turn = a.rotation + t * (b.rotation - a.rotation)
+    turn = turn / np.linalg.norm(turn, axis=1, keepdims=True)
+    eye = a.camera_position + t * (b.camera_position - a.camera_position)
+    stood = a.player.position + t * (b.player.position - a.player.position)
+    me = copy.replace(near.player, position=stood)
+    players = [me, *near.players[1:]]
+    return copy.replace(near, rotation=turn, camera_position=eye, players=players)
+
+
+def agreement(video: Path, shown: np.ndarray, rows: list) -> tuple[np.ndarray, int]:
+    """How well a film's pictures fit the game's state at each of :data:`DELAYS`
+    presents from those written beside them (-1 to 1), and how many of them told:
+    each is foretold from the one before it by the camera's turn between the two (what
+    is far moves by nothing else), wherever that turn changes from picture to picture.
+
+    The state's rows run ahead of the pictures: the game has already played on when a
+    picture is presented. At -3 the pictures of a game agree at 0.46, at 0 at 0.10. The
+    truth was taken at 0 until 26 December, and a camera turning at 400 degrees a
+    second had everything up to 30 degrees from where the picture shows it."""
+    none = np.zeros(len(DELAYS)), 0
+    rows = [r for r in rows if r.in_job and r.player is not None and r.camera_ok]
+    shown = shown.astype(np.int64)
+    if len(rows) < 2 or len(shown) < 90:
+        return none
+    of, turns = np.array([r.f for r in rows]), np.stack([r.rotation for r in rows])
+    cameras = []
+    for delay in DELAYS:
+        f = shown + delay
+        k = np.searchsorted(of, f).clip(1, len(of) - 1)
+        t = ((f - of[k - 1]) / (of[k] - of[k - 1])).clip(0, 1)[:, None, None]
+        cameras.append(turns[k - 1] * (1 - t) + turns[k] * t)
+    cameras = np.stack(cameras).astype(np.float32)  # [delays, pictures, 3, 3]
+    same = np.einsum("dnij,dnij->dn", cameras[:, 1:], cameras[:, :-1])
+    turned = np.degrees(np.arccos(((same - 1) / 2).clip(-1, 1)))
+    known = (shown[1:] + DELAYS[0] > of[0]) & (shown[1:] + DELAYS[-1] < of[-1])
+    tell = known & (np.ptp(turned, 0) > 1.2) & (turned.max(0) < 14)
+    count = np.cumsum(np.concatenate([[0], tell]))
+    most = min(450, len(tell))  # the quarter of a minute with the most of them
+    first = int((count[most:] - count[:-most]).argmax()) if len(tell) > most else 0
+    use = np.flatnonzero(tell[first : first + most]) + 1
+    if len(use) < 5:
+        return none
+    use = use[np.linspace(0, len(use) - 1, min(len(use), 240)).astype(int)]
+    height, width = 180, 320
+    planes, got = pixels.decode(video, first / 30, most + 1, 1, (height, width))
+    use = use[use < got]
+
+    def picture(at):  # its details, the light evened out
+        out = torch.from_numpy(planes[at, :1].astype(np.float32))
+        return out - F.avg_pool2d(F.pad(out, (10,) * 4, mode="replicate"), 21, 1)
+
+    y, x = torch.meshgrid(  # above the player, between the game's own signs
+        torch.arange(30, 86, 2), torch.arange(76, 246, 2), indexing="ij"
+    )
+    half = rows[0].tan_half_fov * rows[0].aspect, rows[0].tan_half_fov
+    right, up = (2 * x + 1) / width - 1, 1 - (2 * y + 1) / height
+    ways = torch.stack([right * half[0], up * half[1], -torch.ones(x.shape)], -1)
+    now, before, out = picture(use)[:, 0, y, x], picture(use - 1), []
+    for turn in cameras[:, first : first + most + 1]:
+        back = torch.from_numpy(np.einsum("nij,nkj->nik", turn[use - 1], turn[use]))
+        was = torch.einsum("nij,yxj->nyxi", back, ways)
+        far = (-was[..., 2:]).clamp(min=0.05)
+        at = was[..., :2] / far / torch.tensor([half[0], -half[1]], dtype=torch.float32)
+        a = F.grid_sample(before, at, align_corners=False)[:, 0]
+        seen = (at.abs() < 0.97).all(-1)
+        a, b = a * seen, now * seen
+        size = (a.square().sum((1, 2)) * b.square().sum((1, 2))).sqrt()
+        out.append(float(((a * b).sum((1, 2)) / size.clamp(min=1)).mean()))
+    return np.array(out), len(use)
 
 
 def waters(rows: list) -> np.ndarray:
@@ -207,6 +325,54 @@ def _row(r, water: float, terrain) -> dict[str, np.ndarray] | None:
         xy[look] = 9  # behind the stage
         return xy.clip(-9, 9)
 
+    def figures(found):
+        """``[MOST_SPOTS, 6]``: the ellipses (:data:`FIGURES`) in the picture."""
+        out = np.full((MOST_SPOTS, 6), np.nan)
+        some = [
+            (s.position, *e, s.kind, i)
+            for i, s in enumerate(found)
+            for e in FIGURES.get(s.kind, UNKNOWN)
+        ]
+        some += [
+            (a.position, *EEL_BODY, 7, -1) for a in r.attacks or () if a.kind == EEL
+        ]
+        if not some:
+            return out
+        place, up, wide, high, sure, kind, whose = (
+            np.array(v, float) for v in zip(*some)
+        )
+        p = place + up[:, None] * (0, 1, 0)
+        v = (p - r.camera_position) @ r.rotation.T
+        ahead = -v[:, 2]
+        size = (
+            1 / np.maximum(ahead, 0.3) / r.tan_half_fov
+        )  # a unit's, of half the height
+        x, y = v[:, 0] * size, -v[:, 1] * size
+        inside = (np.abs(x) - 1.3 * wide * size < r.aspect) & (
+            np.abs(y) - 1.3 * high * size < 1
+        )
+        k = np.flatnonzero((ahead > 0.3) & inside)[:MOST_SPOTS]
+        off = np.hypot(*(place - me)[k][:, [0, 2]].T)
+        shown = (sure[k] > 0) & (off < SPOT_FAR) & (p[k, 1] > water)
+        shown[shown] = ~terrain.hides(r.camera_position, p[k][shown])
+        side, top, bottom = FIGURE_BOX  # behind the player's own figure
+        own = (np.abs(x[k] / r.aspect) < side) & (y[k] > top) & (y[k] < bottom)
+        shown &= ~own | (ahead[k] < np.linalg.norm(me - r.camera_position))
+        what = np.where(kind[k] < LESSERS, 2, 3)
+        what = np.where(shown & (kind[k] != LESSERS), what, -2)
+        out[: len(k)] = np.stack(
+            [
+                x[k] / r.aspect,
+                y[k],
+                wide[k] * size[k],
+                high[k] * size[k],
+                what,
+                whose[k],
+            ],
+            1,
+        )
+        return out
+
     def way(p):
         d = p - me
         a = np.degrees(yaw - np.arctan2(d[..., 0], d[..., 2]))
@@ -230,7 +396,9 @@ def _row(r, water: float, terrain) -> dict[str, np.ndarray] | None:
     y = np.where(wet, water, ground)
     foes = np.full((MOST_FOES, 5), np.nan)
     alive = [s for s in r.salmonids or () if any(h > 0 for h in s.hp)]
-    found, p = nearest(alive, MOST_FOES)
+    found, p = nearest(alive, len(alive))
+    spots = figures(found)
+    found, p = found[:MOST_FOES], p[:MOST_FOES]
     foes[: len(p)] = np.stack([*way(p), [s.kind for s in found], *seen(p, 0.8).T], 1)
     eggs = np.full((MOST_EGGS, 4), np.nan)
     _, p = nearest(r.eggs or (), MOST_EGGS)
@@ -249,6 +417,7 @@ def _row(r, water: float, terrain) -> dict[str, np.ndarray] | None:
         "shore": shore,
         "places": seen(np.stack([x, y, z], -1).astype(float)),
         "foes": foes,
+        "spots": spots,
         "eggs": eggs,
         "basket": basket,
     }
@@ -256,8 +425,8 @@ def _row(r, water: float, terrain) -> dict[str, np.ndarray] | None:
 
 def truth_of(rows: list, frames: np.ndarray, terrain) -> dict[str, np.ndarray] | None:
     """A game's truth, a row for every third frame of its film from the third
-    on, from its state's rows (:func:`agentzero.rl.jobs.read_rows`), the game's
-    frame each picture shows (``frames``) and the stage's height map: ``alive``
+    on, from its state's rows (:func:`agentzero.rl.jobs.read_rows`), the present
+    whose state each picture shows (``frames``) and the stage's height map: ``alive``
     (the player in the job, and the row known, its water too: :func:`waters`),
     ``wet`` (:data:`WAYS` ways at
     :data:`WATER_AT`, packed bits) and where those places are in the picture
@@ -265,7 +434,8 @@ def truth_of(rows: list, frames: np.ndarray, terrain) -> dict[str, np.ndarray] |
     :data:`SHORE_FAR`), the camera's ``pose`` (:data:`~agentzero.policy.around.POSE`),
     where the player ``stood`` and the camera looked (their place and its yaw,
     radians), the nearest Salmonids (``foes``: way in degrees, distance,
-    kind, place), the eggs (``eggs``) and the basket (``basket``: way, distance,
+    kind, place), what the picture shows of all of them (``spots``:
+    :class:`Truth`'s), the eggs (``eggs``) and the basket (``basket``: way, distance,
     place). Places run from -1 to 1, to the right and down; past 1: not in the
     picture, or behind the stage. None: the game never began."""
     rows = [
@@ -290,13 +460,16 @@ def truth_of(rows: list, frames: np.ndarray, terrain) -> dict[str, np.ndarray] |
         "shore": np.full((n, WAYS), 2 * SHORE_FAR, np.float16),
         "places": np.full((*wet.shape, 2), 9, np.float16),
         "foes": np.full((n, MOST_FOES, 5), np.nan, np.float16),
+        "spots": np.full((n, MOST_SPOTS, 6), np.nan, np.float16),
         "eggs": np.full((n, MOST_EGGS, 4), np.nan, np.float16),
         "basket": np.full((n, 4), np.nan, np.float16),
         "pose": np.full((n, len(POSE)), np.nan, np.float16),
         "stood": np.full((n, 4), np.nan, np.float32),
     }
     for i in np.flatnonzero(alive):
-        row = _row(rows[at[i]], level[i], terrain)
+        k = max(back[i], 1)
+        row = _between(rows[k - 1], rows[k], shown[i]) if len(rows) > 1 else rows[0]
+        row = _row(row, level[i], terrain)
         alive[i] = row is not None
         if row is not None:
             wet[i] = row.pop("wet")
@@ -381,10 +554,11 @@ class Truth:
     """float ``[N, 3]``: the step since the row before
     (:data:`~agentzero.policy.around.MOVE_SCALE`), NaN where it is not known."""
     spots: torch.Tensor
-    """float ``[N, things, 4]``: each Salmonid, egg and the basket in the picture:
-    its place there, the size of a unit there (of the picture's half height) and
-    what it is (``kind``'s numbers; -2: something is there that need not be told, a
-    Snatcher or what the stage hides; -1: nothing)."""
+    """float ``[N, MOST_SPOTS, 6]``: what the picture shows of the Salmonids, ellipses:
+    the middle's place, half the width and half the height (of the picture's half
+    height), what it is (2 a lesser, 3 a boss; -2: something may be there that need not
+    be told, a Snatcher, what the stage hides or what is not always there; -1: nothing)
+    and whose (the how-manieth nearest Salmonid's)."""
 
     def take(self, rows) -> Truth:
         return Truth(*(getattr(self, k)[rows] for k in self.__dataclass_fields__))
@@ -399,7 +573,7 @@ class Truth:
         self.said, self.shore = self.said[:, back], self.shore[:, back]
         other = self.xy.new_tensor([-1.0, 1.0])
         self.xy, self.turn = self.xy * other, self.turn * other
-        self.spots = self.spots * self.spots.new_tensor([-1.0, 1.0, 1.0, 1.0])
+        self.spots = self.spots * self.spots.new_tensor([-1.0, 1.0, 1.0, 1.0, 1.0, 1.0])
         self.moved = self.moved * self.moved.new_tensor([-1.0, -1.0, 1.0])
         middle = on_device("rest", self.sticks.device)[0]
         self.sticks = self.sticks.clone()
@@ -437,22 +611,6 @@ def steps_of(truth: dict[str, np.ndarray], rows: np.ndarray) -> np.ndarray:
     turn = (before[:, 3] - now[:, 3] + np.pi) % (2 * np.pi) - np.pi
     (x, _, z), sin, cos = (now - before)[:, :3].T, np.sin(now[:, 3]), np.cos(now[:, 3])
     return np.stack([turn, z * sin - x * cos, x * sin + z * cos], 1)
-
-
-def spots_of(pose, about, xy, kind) -> torch.Tensor:
-    """:class:`Truth`'s ``spots`` for things ``about`` the player (``[N, things, 2]``:
-    degrees to the right, how far off) that are at ``xy`` in the picture (9: not in
-    it, or hidden) and of ``kind``, seen by cameras in ``pose``."""
-    pose, about, xy, kind = (torch.from_numpy(v) for v in (pose, about, xy, kind))
-    way, distance = torch.deg2rad(about[..., 0]), about[..., 1]
-    right, ahead = way.sin() * distance, way.cos() * distance
-    behind, there, depth = in_picture(pose, right, ahead, BODY)
-    shown = (xy.abs() < 1).all(-1)
-    kind = torch.where(shown | (kind == -1), kind, torch.where(there, -2, -1))
-    xy = torch.where(shown[..., None], xy, behind.nan_to_num(9).clamp(-9, 9))
-    size = 1 / (depth * TAN_HALF_FOV)
-    rest = torch.stack([size.nan_to_num(), kind.float()], -1)
-    return torch.cat([xy, rest], -1)
 
 
 def targets_of(truth: dict[str, np.ndarray], rows: np.ndarray, terrain=None) -> Truth:
@@ -508,12 +666,8 @@ def targets_of(truth: dict[str, np.ndarray], rows: np.ndarray, terrain=None) -> 
     hidden = (np.abs(xy[..., 0]) < half) & (xy[..., 1] > top) & (xy[..., 1] < bottom)
     what[~(np.abs(xy) < 0.97).all(-1) | (hidden & (what < 2)) | ~alive[:, None]] = -1
     pose = np.where(alive[:, None], truth["pose"][rows], np.nan).astype(np.float32)
-    about = np.concatenate([foes[..., :2], eggs[..., :2], basket[:, None, :2]], 1)
-    known = np.full((count, MOST_FOES + MOST_EGGS + 1), -1)
-    known[:, :MOST_FOES] = np.select([lesser, boss, kind == LESSERS], [2, 3, -2], -1)
-    known[:, MOST_FOES:-1][egg] = 4
-    known[np.isfinite(basket[:, 0]), -1] = 5
-    known[~alive] = -1
+    spots = truth["spots"][rows].astype(np.float32)
+    spots[..., 4] = np.where(alive[:, None], np.nan_to_num(spots[..., 4], nan=-1), -1)
     return Truth(
         torch.from_numpy(alive),
         torch.from_numpy(np.concatenate([wet, things], -1)),
@@ -529,7 +683,7 @@ def targets_of(truth: dict[str, np.ndarray], rows: np.ndarray, terrain=None) -> 
         torch.from_numpy(
             np.where(alive[:, None], steps_of(truth, rows), np.nan).astype(np.float32)
         ),
-        spots_of(pose, about, xy[:, -known.shape[1] :], known),
+        torch.from_numpy(np.nan_to_num(spots)),
     )
 
 
@@ -704,7 +858,8 @@ def places_loss(logits: torch.Tensor, truth: Truth, count: int) -> torch.Tensor:
     known = kind[:, things:-count] >= 2
     off = (xy[:, -count:, None] - xy[:, None, things:-count]).abs()
     clear = (off > off.new_tensor([0.12, 0.2])).any(-1) | ~known[:, None]
-    empty = clear.all(-1) & truth.alive[:, None]
+    _, may = shows(truth, *xy[:, -count:].unbind(-1), 0.05)
+    empty = clear.all(-1) & ~may.any(-1) & truth.alive[:, None]
     kind = torch.cat([kind[:, :-count], torch.where(empty, len(KINDS) + 1, -1)], 1)
 
     def graded(k, where, there, rare):
@@ -722,9 +877,30 @@ def places_loss(logits: torch.Tensor, truth: Truth, count: int) -> torch.Tensor:
     return loss
 
 
-CORE, BODIES = 0.45, {2: 1.3, 3: 2.2, 4: 0.6, 5: 1.6}
-"""How far from its middle a thing in the picture is told by every cell, and how far
-its body may reach (by kind; in the game's units), where a cell may say either."""
+CORE, REACH = 0.7, 1.15
+"""How much of a Salmonid's ellipse every cell must tell, and how far beyond it (of its
+own size, and a cell and a half) a cell may say either."""
+
+
+def shows(
+    truth: Truth, x: torch.Tensor, y: torch.Tensor, cell: float
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """bool ``[N, P, 2]`` twice: whether the places ``x`` and ``y`` (``[N, P]`` or ``[1,
+    P]``, -1 to 1) of the pictures lie on a lesser and on a boss, and whether they may,
+    or on something that need not be told; ``cell``: half a cell of the trunk's map."""
+    u, v, wide, high, kind, _ = (k[:, None] for k in truth.spots.unbind(-1))
+    right, down = (x[..., None] - u) * ASPECT, y[..., None] - v  # [N, P, spots]
+
+    def within(share, least, more):
+        a = (share * wide).clamp(min=least) + more
+        b = (share * high).clamp(min=least) + more
+        return (right / a).square() + (down / b).square() < 1
+
+    core = within(CORE, 1.45 * cell, 0.0)
+    near = within(REACH, 0.0, 1.5 * cell)
+    on = torch.stack([(core & (kind == k)).any(-1) for k in (2, 3)], -1)
+    may = [(near & ((kind == k) | (kind == -2))).any(-1) for k in (2, 3)]
+    return on, torch.stack(may, -1)
 
 
 def spots_loss(
@@ -738,32 +914,23 @@ def spots_loss(
     right one of 24 ways no more often than to the one straight ahead: of a picture's
     920 cells nearly all show nothing, and one that says otherwise is enough. Asked of
     all, the cells that show nothing say less, but the surest one lies on a Salmonid
-    in 0.71 of the pictures with one in sight, before it in 0.69."""
+    in 0.71 of the pictures with one in sight, before it in 0.69. What was asked was
+    wrong: a circle round the middle of each, 1.3 units for a lesser and 2.2 for a boss,
+    called the face of a Cohock, the rim of a Slammin' Lid and all of a Stinger but its
+    foot nothing, and what leaves the picture too."""
     rows, columns = grid
     device = logits.device
     y = (torch.arange(rows, device=device) + 0.5) * 2 / rows - 1
     x = (torch.arange(columns, device=device) + 0.5) * 2 / columns - 1
-    x, y = (v.flatten()[None, :, None] for v in torch.meshgrid(x, y, indexing="xy"))
-    u, v, size, kind = (k[:, None] for k in truth.spots.unbind(-1))  # [N, 1, things]
-    off = torch.hypot((x - u) * ASPECT, y - v)  # [N, cells, things]
-    cell = 1 / rows
-    core = off < (CORE * size).clamp(min=1.45 * cell)
-    body = torch.full_like(kind, max(BODIES.values()))
-    for k, reach in BODIES.items():
-        body = torch.where(kind == k, reach, body)
-    near = (off < body * size + cell) & (kind != -1)
-    loss, count = 0.0, 0
-    for k in (2, 3):
-        yes = (core & (kind == k)).any(-1)
-        maybe = (near & ((kind == k) | (kind == -2))).any(-1)
-        where = (yes | ~maybe) & truth.alive[:, None]
-        said = logits[..., k - 1]
-        wrong = torch.sigmoid(torch.where(yes, -said, said))
-        share = torch.where(yes, 0.25, 0.75)
-        each = F.binary_cross_entropy_with_logits(said, yes.float(), reduction="none")
-        loss = loss + (share * wrong.square() * each * where).sum()
-        count = count + (yes & where).sum()
-    return loss / count.clamp(min=1)
+    x, y = (v.flatten()[None] for v in torch.meshgrid(x, y, indexing="xy"))
+    on, may = shows(truth, x, y, 1 / rows)
+    where = (on | ~may) & truth.alive[:, None, None]
+    said = logits[..., 1:3]
+    wrong = torch.sigmoid(torch.where(on, -said, said))
+    share = torch.where(on, 0.25, 0.75)
+    each = F.binary_cross_entropy_with_logits(said, on.float(), reduction="none")
+    loss = (share * wrong.square() * each * where).sum()
+    return loss / (on & where).sum().clamp(min=1)
 
 
 PIXELS_A_DEGREE = 7.237 / 3.0
@@ -1119,13 +1286,38 @@ def weapon_route(model, tokens: torch.Tensor, alone: bool = False):
 # Making them
 
 
+def _told(job: tuple) -> tuple[np.ndarray, int]:
+    """:func:`agreement` of a game's film."""
+    from agentzero.rl.jobs import read_rows
+
+    folder = Path(job[1])
+    shown = np.fromfile(folder / "video-01.frames.bin", "<u4")
+    return agreement(folder / "video-01.mkv", shown, read_rows(folder))
+
+
+def delays_of(jobs: list[tuple], told: list[tuple[list[float], int]]) -> list[int]:
+    """Each game's delay by :func:`agreement`: its own where enough of its pictures
+    tell, else its run's (the games under one name), else all games'."""
+    runs = [job[0].rpartition("+")[0] for job in jobs]
+    told = [(np.asarray(fits, float), count) for fits, count in told]
+    whole = {run: np.zeros(len(DELAYS)) for run in runs}
+    for run, (fits, count) in zip(runs, told):
+        whole[run] += fits * count
+    every, out = sum(whole.values()), []
+    for run, (fits, count) in zip(runs, told):
+        best = fits if count >= TELLING else whole[run]
+        out.append(DELAYS[int((best if best.any() else every).argmax())])
+    return out
+
+
 def _one(job: tuple) -> dict | None:
-    name, folder, out, stage = job
+    name, folder, out, stage, delay = job
     from agentzero.rl.drill import film_of
     from agentzero.rl.jobs import read_rows
     from agentzero.rl.terrain import Terrain
 
     shown = np.fromfile(Path(folder) / "video-01.frames.bin", "<u4")
+    shown = shown.astype(np.int64) + delay
     rows, terrain = read_rows(Path(folder)), Terrain.load(stage)
     truth = truth_of(rows, shown, terrain)
     if truth is None or truth["alive"].sum() < 30:
@@ -1145,7 +1337,7 @@ def _one(job: tuple) -> dict | None:
     ends = [int(alive[0]), int(alive[-1]) + 1]
     video = str((Path(folder) / "video-01.mkv").resolve())
     found = {"name": name, "video": video, "alive": ends, "rows": len(alive)}
-    return found | {"taught": int(truth["played"].sum())}
+    return found | {"taught": int(truth["played"].sum()), "delay": delay}
 
 
 def make(runs: list[Path], out: Path, terrain: Path, workers: int, hold: int) -> dict:
@@ -1168,7 +1360,17 @@ def make(runs: list[Path], out: Path, terrain: Path, workers: int, hold: int) ->
                 if all((folder / p).exists() for p in parts):
                     name = f"{run}+{folder.name}" if run != "." else folder.name
                     jobs.append((name, str(folder), str(out), str(terrain)))
-    with ProcessPoolExecutor(workers) as pool:
+    measured = out / "delays.json"  # once: they take longer than all the rest
+    told = json.loads(measured.read_text()) if measured.exists() else {}
+    with ProcessPoolExecutor(
+        workers, initializer=torch.set_num_threads, initargs=(1,)
+    ) as pool:
+        ask = [job for job in jobs if job[0] not in told]
+        for job, (fits, count) in zip(ask, pool.map(_told, ask, chunksize=4)):
+            told[job[0]] = [fits.round(4).tolist(), count]
+        measured.write_text(json.dumps(told))
+        delays = delays_of(jobs, [told[job[0]] for job in jobs])
+        jobs = [(*job, delay) for job, delay in zip(jobs, delays)]
         games = [g for g in pool.map(_one, jobs, chunksize=4) if g]
     held = games[::hold] if hold else []
     kept = [g for g in games if g not in held]
@@ -1181,6 +1383,7 @@ def make(runs: list[Path], out: Path, terrain: Path, workers: int, hold: int) ->
         "taught_h": sum(g["taught"] for g in kept) / 108000,
         "held": len(held),
         "held_h": hours[1],
+        "delays": {d: delays.count(d) for d in sorted(set(delays))},
     }
 
 
