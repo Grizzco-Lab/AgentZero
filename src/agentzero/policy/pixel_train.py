@@ -104,6 +104,7 @@ from agentzero.idm.actions import BUTTON_NAMES, STICK_RANGE
 from agentzero.idm.model import load_checkpoint
 from agentzero.idm.split import read_splits
 from agentzero.idm.train import GIB, lr_factor, yield_to_desktop
+from agentzero.policy.around import standing
 from agentzero.policy.codes import attended, common_share, effective_rank
 from agentzero.policy.commit import SWITCH_FROM
 from agentzero.policy.corpus import CACHE, CORPUS
@@ -559,7 +560,7 @@ def forward_clips(
     alone; with a motion head, its outputs of each position among the outputs
     (``motion``, ``[B, L, lags, parts]``)."""
     c = model.config
-    tokens, newest = model.pixel_parts(rgb, idm, grad)
+    tokens, newest, rays = model.eye(rgb, idm, grad)
     weapon = (
         model.weapon_head(tokens.float()) if model.weapon_head is not None else None
     )
@@ -570,12 +571,15 @@ def forward_clips(
     windows = windows.flatten(0, 1)
     if newest is not None:  # each window's newest frame's
         newest = newest[:, c.context - 1 :: stride][:, :count].flatten(0, 1)
+    if rays is not None:
+        rays = clip_windows(rays, c.context, stride).flatten(0, 1)
     if still is not None:  # the bot's view once it has stood a while
-        windows, newest = still_windows(
+        windows, newest, rays = still_windows(
             model,
             rgb,
             windows,
             newest,
+            rays,
             still,
             count,
             stride,
@@ -583,7 +587,7 @@ def forward_clips(
             still_hide,
             still_blind,
         )
-    states = model.window_read(windows, newest, prefix, delay, route)
+    states = model.window_read(windows, newest, prefix, delay, route, rays)
     outputs = model.direct_outputs(states[:, None])
     if motion is not None:
         outputs["motion"] = motion
@@ -609,15 +613,17 @@ def still_windows(
     rgb: torch.Tensor,
     windows: torch.Tensor,
     newest: torch.Tensor | None,
+    rays: torch.Tensor | None,
     still: torch.Tensor,
     count: int,
     stride: int,
     share: float = 0.0,
     hide: float = 0.0,
     blind: float = 0.0,
-) -> tuple[torch.Tensor, torch.Tensor | None]:
-    """``windows`` (``[N, context, d]``, ``count`` a clip) and their
-    ``newest`` reader tokens (``[N, reader, d]``) with the windows ``still``
+) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
+    """``windows`` (``[N, context, d]``, ``count`` a clip), their
+    ``newest`` reader tokens (``[N, reader, d]``) and their pictures' own maps
+    (``rays`` ``[N, context, RAYS]``) with the windows ``still``
     (bool ``[N]``) made still windows, ev6-still8's recipe for a pixel
     policy: each position the window's newest frame shown still (the frame
     repeated into the motion stem, so that its differences are zero, as on
@@ -655,7 +661,7 @@ def still_windows(
         frame = frame[:, None].expand(-1, c.pixel_frames, *frame.shape[1:])
     taking = torch.arange(len(index), device=frame.device) < round(share * len(index))
     with torch.set_grad_enabled(torch.is_grad_enabled() and bool(taking.any())):
-        token, reader = model.pixel_parts(frame, grad=taking)
+        token, reader, own = model.eye(frame, grad=taking)
         token = model.fuse(token[None], {})[0]
     view = token[:, None].expand(-1, windows.shape[1], -1).to(windows.dtype)
     if blind > 0 and newest is not None:  # two of one kind, then two of the other
@@ -665,7 +671,10 @@ def still_windows(
     windows = windows.index_put((index,), view)
     if newest is not None:
         newest = newest.index_put((index,), reader.to(newest.dtype))
-    return windows, newest
+    if rays is not None:
+        own = standing(own, rays.shape[1]).to(rays.dtype)
+        rays = rays.index_put((index,), own)
+    return windows, newest, rays
 
 
 def part_grads(model: EventPolicy) -> dict[str, torch.Tensor]:
@@ -697,7 +706,8 @@ def step_codes(model: EventPolicy, rgb: torch.Tensor) -> dict[str, float]:
     if newest is not None:
         out["rank_reader"] = effective_rank(newest.flatten(1))
         with torch.autocast(rgb.device.type, torch.bfloat16):  # as it comes out
-            raw = model.frame_encoder(frames)[:, model.config.d_model :]
+            d = model.config.d_model
+            raw = model.frame_encoder(frames)[:, d : d + newest.flatten(1).shape[1]]
         out["common_reader"] = common_share(raw)
         with torch.autocast(rgb.device.type, torch.bfloat16):
             out["reader_cells"] = attended(model.frame_encoder.looks(frames[:8]))
@@ -719,10 +729,12 @@ def reader_worth(
     was = model.training
     model.eval()
     with torch.autocast(rgb.device.type, torch.bfloat16):
-        tokens, newest = model.pixel_parts(rgb)
+        tokens, newest, rays = model.eye(rgb)
         windows = clip_windows(model.fuse(tokens, {}), c.context, stride)
         count = windows.shape[1]
         windows = windows.flatten(0, 1)
+        if rays is not None:
+            rays = clip_windows(rays, c.context, stride).flatten(0, 1)
         newest = newest[:, c.context - 1 :: stride][:, :count].flatten(0, 1)
         others = newest.roll(len(newest) // 2 + 1, 0)  # another clip's
         blank = model.blank.to(windows.dtype).expand_as(windows)
@@ -734,7 +746,7 @@ def reader_worth(
             (blank, others),
         ):
             route = labels["window_weapon"] if c.experts else None
-            states = model.window_read(read, looks, weapon=route)
+            states = model.window_read(read, looks, weapon=route, rays=rays)
             got.append(float(loss(model.direct_outputs(states[:, None]), labels)))
     model.train(was)
     return {
@@ -946,10 +958,13 @@ def still_starts(
             if tokens.still_newest is None
             else tokens.still_newest[still].to(device)
         )
+        rays = None
+        if tokens.still_rays is not None:
+            rays = standing(tokens.still_rays[still].to(device), c.context)
         with torch.autocast(device.type, torch.bfloat16):
             reads = {
                 "real": wave_window_read(model, tokens, rows, device),
-                "still": model.window_read(windows, newest, weapon=route),
+                "still": model.window_read(windows, newest, weapon=route, rays=rays),
             }
             for view, states in reads.items():
                 direct = model.direct_outputs(states[:, None])["direct"][
@@ -1187,8 +1202,11 @@ def make_optimizer(
     return torch.optim.AdamW(groups, fused=torch.cuda.is_available())
 
 
-LESSON_PARTS = ("round_head.", "round_in.", "places_head.")
+LESSON_PARTS = ("round_head.", "round_in.", "frame_encoder.rays.")
 """The parameters of ``--lessons`` (:mod:`agentzero.policy.lessons`)."""
+
+LESSON_LOSSES = ("round", "places", "now", "pose", "moved")
+"""What a lesson teaches the eye (:meth:`~agentzero.policy.lessons.Lesson.next`)."""
 
 NEW_PARTS = ("idm_proj.", "encoder.", "flow.", "motion_head.", *LESSON_PARTS)
 """The parameters a warm start (``--init``) may lack: the IDM's input map
@@ -2276,7 +2294,7 @@ def main() -> None:
             if lesson is not None:  # what the pictures hold, by the game's memory
                 before = part_grads(model) if row else {}
                 taught = lesson.next(model, device)
-                total = args.lesson_weight * (taught["round"] + taught["places"])
+                total = args.lesson_weight * sum(taught[k] for k in LESSON_LOSSES)
                 if args.hands_weight:
                     total = total + args.hands_weight * taught["hands"]
                 total.backward()
@@ -2360,6 +2378,9 @@ def main() -> None:
                     + (
                         f"lessons {row['loss_lesson_round']:.3f} round, "
                         f"{row['loss_lesson_places']:.3f} places, "
+                        f"{row['loss_lesson_now']:.3f} each picture's, "
+                        f"{row['loss_lesson_pose']:.3f} pose, "
+                        f"{row['loss_lesson_moved']:.3f} steps, "
                         f"{row['loss_lesson_sea']:.3f} into the sea, "
                         f"{row['loss_lesson_shunned']:.3f} by its own map"
                         + (

@@ -77,6 +77,7 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
+from agentzero.policy.around import RAYS, standing
 from agentzero.state.store import EVERY
 
 PIXEL_SIZE = (360, 640)
@@ -405,13 +406,16 @@ class FrameEncoder(nn.Module):
         self.reader = None
         if reader:
             self.reader = CellReader(channels, width, reader, normed=reader_normed)
+        self.rays = None  # its map of what is round the player (policy.around)
         self.register_buffer("mean", torch.tensor(MEAN).view(1, 3, 1, 1) * 255)
         self.register_buffer("std", torch.tensor(STD).view(1, 3, 1, 1) * 255)
 
     @property
     def outputs(self) -> int:
-        """Numbers an encoding holds: the token and the reader's tokens."""
-        return self.width * (1 + (len(self.reader.queries) if self.reader else 0))
+        """Numbers an encoding holds: the token, the reader's tokens and the
+        picture's map (:class:`~agentzero.policy.around.Rays`)."""
+        tokens = self.width * (1 + (len(self.reader.queries) if self.reader else 0))
+        return tokens + (0 if self.rays is None else RAYS)
 
     def train(self, mode: bool = True):
         super().train(mode)
@@ -455,13 +459,15 @@ class FrameEncoder(nn.Module):
 
     def read(self, x: torch.Tensor) -> torch.Tensor:
         """The encodings ``[N, outputs]`` of the trunk's maps."""
+        cells = x
         if self.position is not None:
             x = x + self.position.to(x.dtype)
         token = self.out(self.cells(x).flatten(1).float())
-        if self.reader is None:
-            return token
-        newest = self.reader(x).to(token.dtype)
-        return torch.cat([token[:, None], newest], 1).flatten(1)
+        newest = None if self.reader is None else self.reader(x).to(token.dtype)
+        out = [token] if newest is None else [token, newest.flatten(1)]
+        if self.rays is not None:
+            out.append(self.rays(cells, token).to(token.dtype))
+        return torch.cat(out, 1)
 
     @torch.no_grad()
     def looks(self, frames: torch.Tensor) -> torch.Tensor:
@@ -989,6 +995,9 @@ class WaveTokens:
         self.weapon: torch.Tensor | None = None
         self.newest: torch.Tensor | None = None
         """bfloat16 ``[rows, reader, d_model]``: each frame's reader tokens."""
+        self.rays: torch.Tensor | None = None
+        """bfloat16 ``[rows, RAYS]``: each frame's map (a policy with the lessons,
+        :mod:`agentzero.policy.around`)."""
         self.weapon_probs: torch.Tensor | None = None
         """float16 ``[rows, classes]``: the weapon head's probabilities."""
         self.motion: torch.Tensor | None = None
@@ -1002,6 +1011,8 @@ class WaveTokens:
         still (the frame repeated into the motion stem: no differences)."""
         self.still_newest: torch.Tensor | None = None
         """bfloat16 ``[S, reader, d_model]``: its reader tokens shown still."""
+        self.still_rays: torch.Tensor | None = None
+        """bfloat16 ``[S, RAYS]``: its map shown still."""
 
     def rows(self, tracks: np.ndarray, frames: np.ndarray) -> np.ndarray:
         """int64 ``[N, T]``: the rows of the tracks' (``[N]``) frames ``[N,
@@ -1065,7 +1076,9 @@ def wave_tokens(
     moving = getattr(model, "motion_head", None) is not None
     if still_every and model.idm_proj is not None:
         raise ValueError("a still view needs a policy without the IDM's tokens")
-    stills: list[tuple[np.ndarray, torch.Tensor, torch.Tensor | None]] = []
+    if model.config.truth:
+        out.rays = torch.zeros(base, RAYS, dtype=torch.bfloat16)
+    stills: list[tuple[np.ndarray, torch.Tensor, ...]] = []
     at = {clip: row for clip, row in clips}
     size = tuple(c.pixel_size)
     count = getattr(c, "pixel_frames", 1)
@@ -1086,7 +1099,7 @@ def wave_tokens(
             idm = idm_tokens(data, clip.track, frames, c.pixel_every).to(device)
         rows = slice(at[clip], at[clip] + clip.length)
         with autocast:
-            tokens, newest = model.pixel_parts(rgb, idm)
+            tokens, newest, rays = model.eye(rgb, idm)
             fused = model.fuse(tokens[None], {})[0]
             if model.weapon_head is not None:
                 logits = model.weapon_head(tokens.float()).float()
@@ -1104,14 +1117,18 @@ def wave_tokens(
                     frame = rgb[pick] if count == 1 else rgb[pick, -1]
                     if count > 1:
                         frame = frame[:, None].expand(-1, count, *frame.shape[1:])
-                    token, reader_tokens = model.pixel_parts(frame)
+                    token, reader_tokens, still_rays = model.eye(frame)
                     still = model.fuse(token[None], {})[0].to(torch.bfloat16).cpu()
                     if reader_tokens is not None:
                         reader_tokens = reader_tokens.to(torch.bfloat16).cpu()
-                    stills.append((at[clip] + chosen, still, reader_tokens))
+                    if still_rays is not None:
+                        still_rays = still_rays.to(torch.bfloat16).cpu()
+                    stills.append((at[clip] + chosen, still, reader_tokens, still_rays))
         out.tokens[rows] = fused.to(torch.bfloat16).cpu()
         if newest is not None:
             out.newest[rows] = newest.to(torch.bfloat16).cpu()
+        if rays is not None:
+            out.rays[rows] = rays.to(torch.bfloat16).cpu()
     if probs:
         out.weapon_probs = torch.zeros(base, probs[0][1].shape[-1], dtype=torch.float16)
         for rows, p in probs:
@@ -1122,10 +1139,13 @@ def wave_tokens(
             out.motion[rows] = m
     if stills:
         stills.sort(key=lambda part: int(part[0][0]))
-        out.still_rows = np.concatenate([rows for rows, _, _ in stills])
-        out.still_tokens = torch.cat([t for _, t, _ in stills])
-        if stills[0][2] is not None:
-            out.still_newest = torch.cat([r for _, _, r in stills])
+        still_rows, still_tokens, still_newest, still_rays = zip(*stills)
+        out.still_rows = np.concatenate(still_rows)
+        out.still_tokens = torch.cat(still_tokens)
+        if still_newest[0] is not None:
+            out.still_newest = torch.cat(still_newest)
+        if still_rays[0] is not None:
+            out.still_rays = torch.cat(still_rays)
     model.train(was)
     return out
 
@@ -1150,6 +1170,8 @@ def wave_window_read(
     if model.experts is not None and tokens.weapon_probs is not None:
         probs = tokens.weapon_probs[rows[:, -WEAPON_SMOOTH:]].to(device)
         route = expert_route(tuple(model.config.experts), probs)
+    if tokens.rays is not None:
+        given["rays"] = tokens.rays[rows].to(device)
     return model.window_read(x, newest, weapon=route, **given)
 
 
@@ -1246,6 +1268,7 @@ class PixelLive:
         self.model = model
         self.keep = c.pixel_every * (c.context - 1) + 1
         self.tokens: torch.Tensor | None = None
+        self.rays: torch.Tensor | None = None  # each frame's own map
         self.probs: torch.Tensor | None = None  # the weapon head's, a frame
         self.seen = 0
         self.frames = deque(maxlen=HISTORY)
@@ -1301,7 +1324,7 @@ class PixelLive:
         if self.view != "window":
             one = without_figure(frame[None])[0] if self.view == "bare" else frame
             frames = one.expand(1, *((count,) if count > 1 else ()), *one.shape)
-        token, newest = model.pixel_parts(frames, idm)
+        token, newest, rays = model.eye(frames, idm)
         fused = model.fuse(token[None], {})[0]
         if self.tokens is None:
             self.tokens = fused.new_zeros(self.keep, fused.shape[-1])
@@ -1309,8 +1332,15 @@ class PixelLive:
         self.seen = min(self.seen + 1, self.keep)
         positions = -(-self.seen // c.pixel_every)
         window = self.tokens.flip(0)[:: c.pixel_every][:positions].flip(0)
+        maps = None
+        if rays is not None:
+            if self.rays is None:
+                self.rays = rays.new_zeros(self.keep, rays.shape[-1])
+            self.rays = torch.cat([self.rays[1:], rays])
+            maps = self.rays.flip(0)[:: c.pixel_every][:positions].flip(0)[None]
         if self.view != "window":
             window = fused.to(self.tokens.dtype).expand(c.context, -1)
+            maps = None if rays is None else standing(rays, c.context)
         route = None
         if model.experts is not None:
             if self.weapon is not None:
@@ -1323,7 +1353,9 @@ class PixelLive:
                 taken = self.probs.flip(0)[:: c.pixel_every][:positions].flip(0)
                 route = expert_route(tuple(c.experts), taken[None, -WEAPON_SMOOTH:])
         given = self.committer.given(index, c, frame.device)
-        states, said = model.window_states(window[None], newest, weapon=route, **given)
+        states, said = model.window_states(
+            window[None], newest, weapon=route, rays=maps, **given
+        )
         outputs = model.direct_outputs(states)
         if "plans" in outputs:
             if self.shun and said is not None:

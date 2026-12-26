@@ -867,6 +867,7 @@ def test_the_validation_reads_the_motion_head_over_every_frame(tmp_path):
 
 
 def test_still_windows_show_their_newest_frame_still_and_keep_their_targets():
+    from agentzero.policy.around import standing
     from agentzero.policy.pixel_train import (
         clip_labels,
         forward_clips,
@@ -880,28 +881,34 @@ def test_still_windows_show_their_newest_frame_still_and_keep_their_targets():
     chosen = sample_stills(10, 0.3, gen)
     assert int(chosen.sum()) == 3 and sample_stills(10, 0.0, gen) is None
     data = toy_data(200)
-    model = ev13_model().train()
+    model = ev13_model(truth=True).train()
     clips = [Clip(0, 5, 12), Clip(0, 60, 12)]
     labels = clip_labels(data, clips, np.array([12, 12]), EV13)
     rgb = torch.randint(0, 255, (2, 12, 3, 3, *SIZE), dtype=torch.uint8)
     with torch.no_grad():
-        tokens, newest = model.eval().pixel_parts(rgb)
+        tokens, newest, rays = model.eval().eye(rgb)
         fused = model.fuse(tokens, {})
         windows = clip_windows(fused, EV13.context, 1)
         count = windows.shape[1]
         windows = windows.flatten(0, 1)
         newest = newest[:, EV13.context - 1 :][:, :count].flatten(0, 1)
+        rays = clip_windows(rays, EV13.context, 1).flatten(0, 1)
         still = torch.zeros(len(windows), dtype=torch.bool)
         still[[1, count + 2]] = True
-        made, reader = still_windows(model, rgb, windows, newest, still, count, 1)
+        made, reader, maps = still_windows(
+            model, rgb, windows, newest, rays, still, count, 1
+        )
         frame = rgb[
             1, EV13.context - 1 + 2, -1
         ]  # the second clip's third window's newest
-        view, view_reader = model.pixel_parts(
+        view, view_reader, view_rays = model.eye(
             frame[None, None].expand(1, 3, *frame.shape)
         )
         view = model.fuse(view[None], {})[0]
     assert torch.allclose(made[count + 2], view.expand(EV13.context, -1), atol=1e-5)
+    own = standing(view_rays, EV13.context)[0]  # its map too, the player at rest
+    assert torch.allclose(maps[count + 2], own, atol=1e-4)
+    assert torch.equal(maps[0], rays[0])
     assert torch.allclose(reader[count + 2], view_reader[0], atol=1e-5)
     assert torch.equal(made[0], windows[0]) and torch.equal(reader[0], newest[0])
     assert not torch.allclose(view, fused[1, EV13.context - 1 + 2])  # its motion gone
@@ -999,7 +1006,9 @@ def test_still_windows_teach_the_encoder_their_share():
     still = torch.tensor([True, False, True, False])
     for share, learns in ((0.0, False), (0.5, True)):
         model.zero_grad(set_to_none=True)
-        made, reader = still_windows(model, rgb, windows, newest, still, 4, 1, share)
+        made, reader, _ = still_windows(
+            model, rgb, windows, newest, None, still, 4, 1, share
+        )
         assert torch.equal(made[1], windows[1]) and torch.equal(reader[3], newest[3])
         assert made.requires_grad == learns
         if learns:
@@ -1078,7 +1087,9 @@ def test_a_share_of_the_still_windows_hides_the_figure(monkeypatch):
     still = torch.ones(4, dtype=torch.bool)
     for hide, count in ((0.0, None), (0.5, 2), (1.0, 4)):
         seen.clear()
-        pixel_train.still_windows(model, rgb, windows, newest, still, 4, 1, 0.0, hide)
+        pixel_train.still_windows(
+            model, rgb, windows, newest, None, still, 4, 1, 0.0, hide
+        )
         assert seen == ([] if count is None else [count])
 
 
@@ -1149,8 +1160,8 @@ def test_blind_still_windows_have_the_reader_alone():
     windows = torch.randn(8, EV13.context, EV13.d_model)
     newest = torch.randn(8, EV13.pixel_reader, EV13.d_model)
     still = torch.ones(8, dtype=torch.bool)
-    made, reader = still_windows(
-        model, rgb, windows, newest, still, 8, 1, 1.0, 0.0, 0.5
+    made, reader, _ = still_windows(
+        model, rgb, windows, newest, None, still, 8, 1, 1.0, 0.0, 0.5
     )
     blank = (made == model.blank).all(-1).all(-1)
     assert blank.tolist() == [False, False, True, True] * 2

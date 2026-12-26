@@ -13,6 +13,13 @@ from test_ev13 import EV13, ev13_model
 from test_pixels import SIZE, make_video
 
 from agentzero.data.controller import BUTTON_NAMES
+from agentzero.policy.around import (
+    LOOKED,
+    RAYS,
+    in_picture,
+    places_round,
+    remembered,
+)
 from agentzero.policy.events import direct_width
 from agentzero.policy.lessons import (
     AHEAD,
@@ -39,6 +46,7 @@ from agentzero.policy.lessons import (
     waters,
     wet_ahead,
 )
+from agentzero.policy.pixel_train import LESSON_LOSSES, LESSON_PARTS
 from agentzero.policy.pixels import PixelLive
 from agentzero.policy.totals import (
     TOTAL_INDEX,
@@ -64,6 +72,13 @@ class Beach:
 
     def hides(self, eye, places):
         return np.linalg.norm(places - eye, axis=-1) > self.sight
+
+
+class Endless(Beach):
+    """Ground at 0 everywhere."""
+
+    def ground(self, x, z, feet):
+        return np.zeros(np.shape(x))
 
 
 def row(f: int, yaw: float = 0.0, **more):
@@ -186,6 +201,97 @@ def test_a_mirrored_picture_has_its_truth_mirrored():
     assert torch.equal(seen.xy[..., 1], t.xy[..., 1])
 
 
+def walk(steps: int, turn: float, x: float = 0.0, z: float = 0.0) -> list:
+    """The rows of a player who walks ahead by 0.4 a row while the camera turns to the
+    right by ``turn`` radians a row, past a lesser at (-3, 3)."""
+    rows, yaw = [], 0.0
+    for i in range(steps):
+        one = row(
+            6 * i, yaw, salmonids=[thing(-3.0, 3.0)], basket=np.array([0.0, 0, 10])
+        )
+        one.player.position = np.array([x, 0.0, z])
+        one.camera_position = one.camera_position + one.player.position
+        rows.append(one)
+        yaw -= turn  # the camera's yaw grows to the left
+        x, z = x + 0.4 * np.sin(yaw), z + 0.4 * np.cos(yaw)
+    return rows
+
+
+def maps_of(truth: Truth, seen: torch.Tensor) -> torch.Tensor:
+    """The truth of rows as the maps of their pictures, which saw the ways ``seen``
+    (``[N, WAYS]``)."""
+    n = len(truth.said)
+    seen = seen[..., None].float().expand(-1, -1, len(WATER_AT))
+    looked = torch.cat([(truth.said - 0.5) * 12, seen], -1).flatten(1)
+    return torch.cat([looked, truth.moved.nan_to_num(), torch.zeros(n, 3)], -1)[None]
+
+
+@pytest.mark.parametrize("turn", [0.0, 0.05, -0.05])
+def test_what_a_picture_showed_stays_on_the_map(turn):
+    shown = np.arange(0, 6 * 40, 2)
+    rows = walk(40, turn, x=2.0)
+    truth = truth_of(rows, shown, Beach())
+    t = targets_of(truth, np.flatnonzero(truth["alive"]))
+    step = t.moved[2]
+    assert step[0] == pytest.approx(turn, abs=1e-4)
+    assert step[2] == pytest.approx(0.4, abs=0.01) and abs(step[1]) < 0.02
+    # every picture saw only the ways ahead of it, but for the last: it saw nothing
+    ahead = torch.cos(torch.arange(WAYS) * 2 * torch.pi / WAYS) > 0.5
+    seen = ahead.expand(len(t.said), -1).clone()
+    seen[-1] = False
+    said, weight = (v[0, 2] for v in remembered(maps_of(t, seen)))
+    known = weight > 0.5
+    water = len(WATER_AT)
+    now = t.said[-1] > 0.5
+    # where the pictures before had it, it is; within a step of the shore either way
+    sure = known[:, :water] & (said[:, :water].abs() > 3)
+    assert sure.sum() > 40
+    assert ((said[:, :water] > 0) == now[:, :water])[sure].float().mean() > 0.97
+    # what lies behind now was seen, and is still there
+    behind = torch.cos(torch.arange(WAYS) * 2 * torch.pi / WAYS) < -0.5
+    assert known[behind][:, :3].float().mean() > 0.95
+    # standing still, a picture's map is what it says of now
+    alone = maps_of(t.take(torch.tensor([-1] * 5)), torch.ones(5, WAYS))
+    alone[..., LOOKED : LOOKED + 3] = 0
+    said = remembered(alone)[0][0, 2]
+    assert torch.allclose(
+        said, alone[0, 0, :LOOKED].view(WAYS, -1)[:, :SAID], atol=1e-3
+    )
+
+
+def test_a_mirrored_game_is_remembered_mirrored():
+    truth = truth_of(walk(20, 0.05, x=2.0), np.arange(0, 120, 2), Beach())
+    t = targets_of(truth, np.flatnonzero(truth["alive"]))
+    every = torch.ones(len(t.said), WAYS)
+    want = remembered(maps_of(t, every))[0]
+    other = t.take(slice(None))
+    other.mirror_()
+    got = remembered(maps_of(other, every))[0]
+    assert torch.allclose(got, want[:, :, -torch.arange(WAYS)], atol=1e-3)
+
+
+def test_the_ground_is_in_the_picture_where_the_camera_shows_it():
+    """Against the truth's own projection, by the game's camera."""
+    one = row(0, 0.3)
+    one.tan_half_fov = 0.522
+    pitch = np.radians(-20)
+    flat = -one.rotation[2]
+    forward = np.cos(pitch) * flat + np.array([0, np.sin(pitch), 0])
+    up = np.cross(-forward, one.rotation[0])
+    one.rotation = np.stack([one.rotation[0], up, -forward])
+    one.camera_position = -6.2 * flat + np.array([0.0, 4.2, 0.0])
+    truth = truth_of([one], np.zeros(3), Endless())
+    t = targets_of(truth, np.zeros(1, int))
+    assert t.pose[0].tolist() == pytest.approx([-20, 6.2, 4.2], abs=0.02)
+    xy, there = in_picture(t.pose, *places_round(WATER_AT))
+    places = torch.from_numpy(truth["places"][:1].astype(np.float32)).view(
+        1, WAYS, -1, 2
+    )
+    shown = there & (places.abs() < 0.98).all(-1)
+    assert shown.sum() > 25 and (there[0, 0]).all() and not there[0, 12, 3:].any()
+    assert torch.allclose(xy[shown], places[shown], atol=0.02)
+
+
 def sea_to_the_right() -> torch.Tensor:
     """A straight shore 3 units to the right."""
     way = torch.arange(WAYS) * 2 * np.pi / WAYS
@@ -206,7 +312,8 @@ def truth_with(shore: torch.Tensor) -> Truth:
     xy, kind = torch.zeros(n, 163, 2), torch.full((n, 163), -1)
     alive = torch.ones(n, dtype=torch.bool)
     hands = next_inputs({}, np.arange(n), alive.numpy())
-    return Truth(alive, said, shore, xy, kind, *hands)
+    unknown = torch.full((n, 3), torch.nan)
+    return Truth(alive, said, shore, xy, kind, *hands, unknown, unknown)
 
 
 def plan(x: float, y: float, turn: float = 0.0) -> torch.Tensor:
@@ -260,7 +367,7 @@ def test_live_play_shuns_the_plan_its_own_map_shows_in_the_water():
     left = right[:, -torch.arange(WAYS)]
 
     def chosen(said: torch.Tensor, shun: float) -> int:
-        model.round_head.forward = lambda window: said
+        model.round_head.forward = lambda rays: said
         live = PixelLive(model)
         live.shun = shun
         live.step(torch.zeros(3, *SIZE, dtype=torch.uint8))
@@ -291,22 +398,20 @@ def test_a_policy_gains_the_heads_as_it_was_and_is_told_what_it_says():
     plain, told = ev13_model(), ev13_model(truth=True)
     missing, unexpected = told.load_state_dict(plain.state_dict(), strict=False)
     assert not unexpected
-    assert {k.split(".")[0] for k in missing} == {
-        "round_head",
-        "round_in",
-        "places_head",
-    }
+    assert all(k.startswith(LESSON_PARTS) for k in missing)
     windows, newest = torch.randn(3, EV13.context, 32), torch.randn(3, 4, 32)
     route = torch.tensor([0, 1, -1])
     want = plain.window_read(windows, newest, weapon=route)
-    states, said = told.window_states(windows, newest, weapon=route)
+    rays = torch.randn(3, EV13.context, RAYS)
+    states, said = told.window_states(windows, newest, weapon=route, rays=rays)
     assert said.shape == (3, WAYS, SAID)
     assert torch.allclose(states, want, atol=1e-6)
     assert plain.window_states(windows, newest)[1] is None
     torch.nn.init.normal_(told.round_in.net[-1].weight)
-    assert not torch.allclose(told.window_read(windows, newest, weapon=route), want)
+    got = told.window_read(windows, newest, weapon=route, rays=rays)
+    assert not torch.allclose(got, want)
     # what the plans make of it does not teach the head what to say
-    told.window_read(windows, newest)[0].sum().backward()
+    got[0].sum().backward()
     assert all(p.grad is None for p in told.round_head.parameters())
 
 
@@ -631,13 +736,14 @@ def test_a_lesson_reads_the_films_and_teaches_the_trunk(tmp_path):
     lesson = Lesson(lessons, 6, 0)
     for _ in range(2):
         out = lesson.next(model, torch.device("cpu"))
-    assert set(out) == {"round", "places", "sea", "shunned"}
+    assert set(out) == {*LESSON_LOSSES, "sea", "shunned"}
     assert all(torch.isfinite(v) for v in out.values())
     assert not out["sea"].requires_grad and not out["shunned"].requires_grad
-    (out["round"] + out["places"]).backward()
+    sum(out[k] for k in LESSON_LOSSES).backward()
     assert model.frame_encoder.trunk[0].weight.grad.abs().sum() > 0
     assert model.places_head.net[1].weight.grad.abs().sum() > 0
-    assert model.frame_encoder.reader.queries.grad.abs().sum() > 0
+    assert model.frame_encoder.rays.pose[-1].weight.grad.abs().sum() > 0
+    assert model.frame_encoder.rays.moved[-1].weight.grad.abs().sum() > 0
     assert model.plan_head.weight.grad is None  # nothing teaches it where to go
     assert torch.equal(model.reader_norm.seen, before)  # its films are not the players'
     # with a teacher's hands
@@ -649,11 +755,7 @@ def test_a_lesson_reads_the_films_and_teaches_the_trunk(tmp_path):
 
 
 def test_a_resumed_run_gains_the_lessons_with_its_optimizer_state():
-    from agentzero.policy.pixel_train import (
-        LESSON_PARTS,
-        load_optimizer,
-        make_optimizer,
-    )
+    from agentzero.policy.pixel_train import load_optimizer, make_optimizer
 
     model = ev13_model().train()
     optimizer = make_optimizer(model, 1e-3, 1e-3, 0.01, 3e-3)

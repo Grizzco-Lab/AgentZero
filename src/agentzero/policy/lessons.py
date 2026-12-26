@@ -13,15 +13,14 @@ The emulator's games are filmed with the game's state beside them
 reads some of those (:class:`Lessons`), whoever played them, and learns from
 them what is there, not what the one who played did:
 
-- **What is at a place of the picture** (:class:`PlacesHead`), off the trunk's
+- **What is at a place of the picture** (:class:`~agentzero.policy.around.PlacesHead`), off the trunk's
   map there: water or ground, a lesser Salmonid, a boss, an egg, the basket.
-- **What is round the player** (:class:`RoundHead`), :data:`WAYS` ways from
-  where the camera looks: how near the water is, the enemies, the eggs, the
-  basket, what is behind the player too (most of the water one walks into is
-  not on the screen: it was, some seconds ago). It reads all that a window's
-  transformer gives, the reader's tokens among them, so that these must carry
-  it, and what it says is added to the state the plans are read from: the
-  policy is told what its eye saw.
+- **What is round the player** (:mod:`agentzero.policy.around`), :data:`WAYS` ways
+  from where the camera looks: how near the water is, the enemies, the eggs, the
+  basket, what is behind the player too (most of the water one walks into is not on
+  the screen: it was, some seconds ago). Each picture draws a map of what it shows,
+  and those of the last eight seconds are laid over one another; what they say is
+  added to the state the plans are read from: the policy is told what its eye saw.
 - **Which of its plans lead into the water** (:func:`wet_ahead`) it then says
   itself, by what it says is round the player: play weighs them by it
   (:attr:`~agentzero.policy.pixels.PixelLive.shun`), and each lesson measures
@@ -52,6 +51,7 @@ import shutil
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, replace
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
@@ -62,6 +62,22 @@ from torch.utils.checkpoint import checkpoint
 
 from agentzero.data.controller import BUTTON_NAMES
 from agentzero.policy import pixels
+from agentzero.policy.around import (
+    ASKED,
+    BASKET_NEAR,
+    KINDS,
+    MOVE_SCALE,
+    NEAR,
+    POSE,
+    POSE_SCALE,
+    SAID,
+    WATER_AT,
+    WAYS,
+    in_picture,
+    parts_of,
+    places_round,
+    standing,
+)
 from agentzero.policy.pixels import (
     EVERY,
     Clip,
@@ -80,22 +96,8 @@ from agentzero.policy.totals import (
     totals_loss,
 )
 
-WAYS = 24
-"""The ways round the player, 15 degrees apart: the first is where the camera
-looks, the next ones to its right."""
-
-WATER_AT = (1.5, 3.0, 5.0, 8.0, 12.0, 18.0)
-"""The distances from the player at which each way is asked about water (the
-game's units; the player walks 4.6 a second and swims 8 to 11)."""
-
 SHORE_STEP, SHORE_FAR = 0.5, 12.0
 """How finely, and how far, each way is walked to find where its water begins."""
-
-NEAR = (0.0, 5.0, 10.0, 20.0)
-"""The rings an enemy or an egg is in."""
-
-BASKET_NEAR = 12.0
-"""Where the basket stops being near."""
 
 SPREAD = 9.0
 """Degrees a thing's place is spread over its neighbouring ways."""
@@ -103,13 +105,6 @@ SPREAD = 9.0
 LESSERS = 3
 """The first kinds of Salmonid are the lesser ones, the next the Snatcher, which
 harms nobody, then the bosses (``gameplay_data.tables``' ``salmonid_kinds``)."""
-
-SAID = len(WATER_AT) + 3 * (len(NEAR) - 1) + 2
-"""What is said of a way: water at each distance, a lesser, a boss and an egg in
-each ring, the basket near and far."""
-
-KINDS = ("water", "lesser", "boss", "egg", "basket")
-"""What :class:`PlacesHead` says of a place."""
 
 MOST_FOES, MOST_EGGS = 12, 6
 
@@ -240,7 +235,12 @@ def _row(r, water: float, terrain) -> dict[str, np.ndarray] | None:
     if r.basket is not None:
         p = np.asarray(r.basket, float)
         basket[:] = (*way(p), *seen(p[None], 1.0)[0])
+    turned = np.array((np.sin(yaw), np.cos(yaw)))
+    off = np.asarray(r.camera_position, float) - me
+    pitch = math.degrees(math.asin(np.clip(-r.rotation[2][1], -1, 1)))
     return {
+        "pose": np.array((pitch, -off[[0, 2]] @ turned, off[1])),
+        "stood": np.array((*me, yaw)),
         "wet": wet,
         "shore": shore,
         "places": seen(np.stack([x, y, z], -1).astype(float)),
@@ -258,7 +258,9 @@ def truth_of(rows: list, frames: np.ndarray, terrain) -> dict[str, np.ndarray] |
     ``wet`` (:data:`WAYS` ways at
     :data:`WATER_AT`, packed bits) and where those places are in the picture
     (``places``), how far off the water begins each way (``shore``; none: twice
-    :data:`SHORE_FAR`), the nearest Salmonids (``foes``: way in degrees, distance,
+    :data:`SHORE_FAR`), the camera's ``pose`` (:data:`~agentzero.policy.around.POSE`),
+    where the player ``stood`` and the camera looked (their place and its yaw,
+    radians), the nearest Salmonids (``foes``: way in degrees, distance,
     kind, place), the eggs (``eggs``) and the basket (``basket``: way, distance,
     place). Places run from -1 to 1, to the right and down; past 1: not in the
     picture, or behind the stage. None: the game never began."""
@@ -286,6 +288,8 @@ def truth_of(rows: list, frames: np.ndarray, terrain) -> dict[str, np.ndarray] |
         "foes": np.full((n, MOST_FOES, 5), np.nan, np.float16),
         "eggs": np.full((n, MOST_EGGS, 4), np.nan, np.float16),
         "basket": np.full((n, 4), np.nan, np.float16),
+        "pose": np.full((n, len(POSE)), np.nan, np.float16),
+        "stood": np.full((n, 4), np.nan, np.float32),
     }
     for i in np.flatnonzero(alive):
         row = _row(rows[at[i]], level[i], terrain)
@@ -366,6 +370,12 @@ class Truth:
     """float ``[N, 1 + AHEAD, 2]``: the left stick, raw."""
     turn: torch.Tensor
     """float ``[N, 1 + AHEAD, 2]``: the camera's turn in the labels' pixels."""
+    pose: torch.Tensor
+    """float ``[N, 3]``: the camera's pose (:data:`~agentzero.policy.around.POSE`),
+    NaN where it is not known."""
+    moved: torch.Tensor
+    """float ``[N, 3]``: the step since the row before
+    (:data:`~agentzero.policy.around.MOVE_SCALE`), NaN where it is not known."""
 
     def take(self, rows) -> Truth:
         return Truth(*(getattr(self, k)[rows] for k in self.__dataclass_fields__))
@@ -380,6 +390,7 @@ class Truth:
         self.said, self.shore = self.said[:, back], self.shore[:, back]
         other = self.xy.new_tensor([-1.0, 1.0])
         self.xy, self.turn = self.xy * other, self.turn * other
+        self.moved = self.moved * self.moved.new_tensor([-1.0, -1.0, 1.0])
         middle = on_device("rest", self.sticks.device)[0]
         self.sticks = self.sticks.clone()
         self.sticks[..., 0] = 2 * middle - self.sticks[..., 0]
@@ -404,6 +415,18 @@ class Truth:
     def together(parts: list[Truth]) -> Truth:
         fields = Truth.__dataclass_fields__
         return Truth(*(torch.cat([getattr(p, k) for p in parts]) for k in fields))
+
+
+def steps_of(truth: dict[str, np.ndarray], rows: np.ndarray) -> np.ndarray:
+    """``[N, 3]``: what happened between the row before each of a game's and it: the
+    camera's turn to the right (radians), the player's step to the right and ahead of
+    where it now looks; NaN where either is not known."""
+    stood = truth["stood"]
+    now = stood[rows]
+    before = np.where(rows[:, None] > 0, stood[rows - 1], np.nan)
+    turn = (before[:, 3] - now[:, 3] + np.pi) % (2 * np.pi) - np.pi
+    (x, _, z), sin, cos = (now - before)[:, :3].T, np.sin(now[:, 3]), np.cos(now[:, 3])
+    return np.stack([turn, z * sin - x * cos, x * sin + z * cos], 1)
 
 
 def targets_of(truth: dict[str, np.ndarray], rows: np.ndarray, terrain=None) -> Truth:
@@ -468,6 +491,10 @@ def targets_of(truth: dict[str, np.ndarray], rows: np.ndarray, terrain=None) -> 
             next_inputs(truth, rows, alive)
             if terrain is None
             else drilled(truth, rows, alive, terrain)
+        ),
+        *(
+            torch.from_numpy(np.where(alive[:, None], v, np.nan).astype(np.float32))
+            for v in (truth["pose"][rows], steps_of(truth, rows))
         ),
     )
 
@@ -534,47 +561,6 @@ def drilled(truth: dict, rows: np.ndarray, alive: np.ndarray, terrain) -> list:
 # The heads
 
 
-class PlacesHead(nn.Module):
-    """What is at places of the picture (:data:`KINDS`, logits), off the
-    trunk's map there."""
-
-    def __init__(self, channels: int, hidden: int = 128):
-        super().__init__()
-        self.net = nn.Sequential(
-            nn.LayerNorm(channels),
-            nn.Linear(channels, hidden),
-            nn.GELU(),
-            nn.Linear(hidden, len(KINDS)),
-        )
-
-    def forward(self, cells: torch.Tensor, xy: torch.Tensor) -> torch.Tensor:
-        """``[N, P, len(KINDS)]`` for the map ``cells`` ``[N, C, rows, cols]``
-        at ``xy`` ``[N, P, 2]`` (-1 to 1)."""
-        with torch.autocast(cells.device.type, enabled=False):
-            at = F.grid_sample(cells.float(), xy[:, None].float(), align_corners=False)
-            return self.net(at[:, :, 0].transpose(1, 2))
-
-
-class RoundHead(nn.Module):
-    """What is round the player (logits ``[N, WAYS, SAID]``) from all that a
-    window's transformer gives ``[N, T, width]``: a query a way, which look at
-    the window and at one another."""
-
-    def __init__(self, width: int, hidden: int = 256, layers: int = 2):
-        super().__init__()
-        self.project = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, hidden))
-        self.ways = nn.Parameter(torch.randn(1, WAYS, hidden) * 0.02)
-        layer = nn.TransformerDecoderLayer(
-            hidden, 8, 2 * hidden, 0.1, "gelu", batch_first=True, norm_first=True
-        )
-        self.body = nn.TransformerDecoder(layer, layers)
-        self.out = nn.Sequential(nn.LayerNorm(hidden), nn.Linear(hidden, SAID))
-
-    def forward(self, window: torch.Tensor) -> torch.Tensor:
-        ways = self.ways.expand(len(window), -1, -1)
-        return self.out(self.body(ways, self.project(window))).float()
-
-
 class Told(nn.Module):
     """What a window's state makes of what the policy says is round the player:
     read together, for what to do about the water ahead hangs on where one was
@@ -595,7 +581,8 @@ class Told(nn.Module):
 
     def forward(self, states: torch.Tensor, said: torch.Tensor) -> torch.Tensor:
         """``[N, width]`` for the states ``[N, width]`` and
-        :class:`RoundHead`'s logits, which learn nothing from it."""
+        :class:`~agentzero.policy.around.RoundHead`'s logits, which learn nothing from
+        it."""
         chances = torch.sigmoid(said.detach()).flatten(1)
         x = torch.cat([self.norm(states), chances.to(states.dtype)], -1)
         return self.net(x).to(states.dtype)
@@ -605,24 +592,62 @@ class Told(nn.Module):
 
 
 WATER_WEIGHT = 3.0
-"""How much more water there counts than none: :class:`RoundHead`'s odds of it
+"""How much more water there counts than none: :class:`~agentzero.policy.around.RoundHead`'s odds of it
 are that many times too long."""
 
 
-def round_loss(said: torch.Tensor, truth: Truth) -> torch.Tensor:
-    """The cross-entropy of :class:`RoundHead`'s logits, a way's mean over what
+def round_loss(
+    said: torch.Tensor, truth: Truth, weight: torch.Tensor | None = None
+) -> torch.Tensor:
+    """The cross-entropy of :class:`~agentzero.policy.around.RoundHead`'s logits, a way's mean over what
     is said of it, summed over the ways, over the rows alive (so that it moves
     the transformer about as much as what the player does next). What is off the
     screen counts as much as what is on it: of the Salmonids within 10 of the
     player that are not on the screen nine in ten were within the last 8
-    seconds, a window's length, and they are what the policy died of."""
+    seconds, a window's length, and they are what the policy died of. ``weight``
+    ``[N, WAYS, SAID]``: how much each answer counts."""
     water = len(WATER_AT)
     rare = said.new_tensor([WATER_WEIGHT] * water + [4.0] * (SAID - water))
     each = F.binary_cross_entropy_with_logits(
         said, truth.said, pos_weight=rare, reduction="none"
     )
+    if weight is not None:
+        each = each * weight
     alive = truth.alive.float()
     return (each.mean(-1).sum(-1) * alive).sum() / alive.sum().clamp(min=1)
+
+
+UNSEEN = 0.1
+"""How much a picture's own map counts for what is not in the picture: enough to
+guess what is likely there."""
+
+
+def on_screen(pose: torch.Tensor) -> torch.Tensor:
+    """float ``[N, WAYS, SAID]``: which answers a picture from a camera in ``pose``
+    can give (1), by whether the ground there is in it, or any of a ring's; the
+    others :data:`UNSEEN`."""
+    right, ahead = places_round(ASKED, pose.device)
+    seen = in_picture(pose, right, ahead)[1].float()
+    far = torch.tensor(ASKED, device=pose.device)
+    rings = [
+        seen[..., (far >= a) & (far <= b)].amax(-1, keepdim=True)
+        for a, b in pairwise(NEAR)
+    ]
+    basket = [
+        seen[..., within].amax(-1, keepdim=True)
+        for within in (far < BASKET_NEAR, far >= BASKET_NEAR)
+    ]
+    seen = torch.cat([seen[..., : len(WATER_AT)], *rings * 3, *basket], -1)
+    return seen.clamp(min=UNSEEN)
+
+
+def near_loss(said: torch.Tensor, truth: torch.Tensor, scale) -> torch.Tensor:
+    """How far the numbers ``[N, k]`` are from the truth (NaN: not known), each in
+    its ``scale``, summed over them."""
+    known = torch.isfinite(truth).all(-1)
+    off = (said.float() - truth.nan_to_num()) / said.new_tensor(scale).float()
+    each = F.smooth_l1_loss(off, torch.zeros_like(off), beta=0.1, reduction="none")
+    return (each.sum(-1) * known).sum() / known.sum().clamp(min=1)
 
 
 def nowhere(truth: Truth, count: int) -> Truth:
@@ -635,7 +660,7 @@ def nowhere(truth: Truth, count: int) -> Truth:
 
 
 def places_loss(logits: torch.Tensor, truth: Truth, count: int) -> torch.Tensor:
-    """The cross-entropy of :class:`PlacesHead`'s logits at ``truth.xy``, the
+    """The cross-entropy of :class:`~agentzero.policy.around.PlacesHead`'s logits at ``truth.xy``, the
     last ``count`` of which are random places (:func:`nowhere`): water against
     ground where the ground is, each thing against the others and against the
     random places that have none near."""
@@ -714,7 +739,7 @@ def into_water(
 
 def wet_ahead(plans: torch.Tensor, said: torch.Tensor) -> torch.Tensor:
     """The chance ``[N, plans]`` that each plan leads into the water by what the
-    policy says is round the player (:class:`RoundHead`'s logits): the highest
+    policy says is round the player (:class:`~agentzero.policy.around.RoundHead`'s logits): the highest
     it gives any place of the plan's path (:func:`paths`), between its ways and
     its distances."""
     x, y = paths(plans)
@@ -851,7 +876,9 @@ class Lesson:
         self.kept: deque = deque(maxlen=self.KEPT)
 
     def next(self, model, device) -> dict[str, torch.Tensor]:
-        """The losses of the next one, ``round`` and ``places`` and with
+        """The losses of the next one: what is ``round`` the player, at ``places``
+        of the picture, on each picture's own map (``now``), how its camera stood
+        (``pose``) and what happened since the one before (``moved``); with
         ``hands`` that of what the teacher did next (``hands``, and its parts
         without gradient), and how far into the water its plans would go
         (:func:`into_water`) by their scores alone (``sea``) and weighed by what
@@ -861,10 +888,11 @@ class Lesson:
         self.kept.append((torch.from_numpy(planes), truth))
         rgb, mine = self.shown([(planes, truth, None)], c, device)
         with torch.no_grad(), torch.autocast(device.type, torch.bfloat16):
-            tokens, newest = model.pixel_parts(rgb)
-            route = weapon_route(model, tokens)
-            tokens = model.fuse(tokens[None], {})
+            seen, newest, rays = model.eye(rgb)
+            route = weapon_route(model, seen)
+            tokens = model.fuse(seen[None], {})
         windows = clip_windows(tokens, c.context, 2)[0]
+        maps = clip_windows(rays[None], c.context, 2)[0]
         ends = torch.arange(len(windows), device=device) * 2 + c.context - 1
         n = max(1, self.moments // len(self.kept))
         some = []
@@ -873,7 +901,8 @@ class Lesson:
             if len(alive):
                 pick = torch.randint(len(alive), (n,), generator=self.gen)
                 some.append((frames.numpy(), t, alive[pick]))
-        out = {"places": torch.zeros((), device=device)}
+        none = torch.zeros((), device=device)
+        out = {"places": none, "now": none, "pose": none, "moved": none}
         with torch.autocast(device.type, torch.bfloat16):
             views, looks = windows, None if newest is None else newest[ends]
             truths = [mine.take(ends)]
@@ -881,8 +910,14 @@ class Lesson:
             if some:
                 rgb, theirs = self.shown(some, c, device)
                 asked = nowhere(theirs, NOWHERE)
-                token, look, places = self.seen(model, rgb, asked.xy)
+                token, look, rays, places = self.seen(model, rgb, asked.xy)
                 out["places"] = places_loss(places, asked, NOWHERE)
+                now, _, moved, pose = parts_of(rays.float())
+                out["pose"] = near_loss(pose, theirs.pose, POSE_SCALE)
+                out["moved"] = near_loss(moved, theirs.moved, MOVE_SCALE)
+                shown = on_screen(theirs.pose.nan_to_num())
+                out["now"] = round_loss(now, theirs, shown)
+                maps = torch.cat([maps, standing(rays, c.context).to(maps.dtype)])
                 routes.append(weapon_route(model, token, alone=True))
                 token = model.fuse(token[None], {})[0]
                 view = token[:, None].expand(-1, c.context, -1).to(views.dtype)
@@ -897,7 +932,10 @@ class Lesson:
             from agentzero.policy.events import split_direct
 
             states, said = model.window_states(
-                views, looks, weapon=torch.cat(routes) if route is not None else None
+                views,
+                looks,
+                weapon=torch.cat(routes) if route is not None else None,
+                rays=maps,
             )
             truth = Truth.together(truths)
             out["round"] = round_loss(said, truth)
@@ -942,8 +980,8 @@ class Lesson:
         return torch.cat(pictures), Truth.together(truths)
 
     def seen(self, model, rgb: torch.Tensor, xy: torch.Tensor):
-        """The policy's tokens of single pictures, with gradients, and what its
-        trunk's map says of the places ``xy`` of each, a few pictures at a time
+        """The policy's tokens of single pictures and their own maps, with
+        gradients, and what its trunk's map says of the places ``xy`` of each, a few pictures at a time
         (:data:`~agentzero.policy.pixels.CHECKPOINT_FRAMES`), each recomputed in
         the backward pass."""
         eye = model.frame_encoder
@@ -959,7 +997,7 @@ class Lesson:
             )
         ]
         out, places = (torch.cat(v) for v in zip(*parts))
-        return *model.eye_parts(out, see=False), places
+        return *model.eye_parts(out, see=False), model.rays_of(out), places
 
 
 NOWHERE = 24

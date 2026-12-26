@@ -1001,16 +1001,17 @@ class EventPolicy(Policy):
                 nn.GELU(),
                 nn.Linear(MOTION_HIDDEN, len(MOTION_LAGS) * len(MOTION_PARTS)),
             )
-        self.round_head = self.round_in = self.places_head = None
+        self.round_head = self.round_in = None
         if c.truth:  # what its eye sees, by the game's own memory (after them all)
-            from agentzero.policy.lessons import PlacesHead, RoundHead, Told
+            from agentzero.policy.around import Rays, RoundHead
+            from agentzero.policy.lessons import Told
 
             if not c.pixels:
                 raise ValueError("the lessons are a pixel policy's")
-            width = c.hidden or d
-            self.round_head = RoundHead(width)
-            self.round_in = Told(width)
-            self.places_head = PlacesHead(self.frame_encoder.channels)
+            eye = self.frame_encoder
+            eye.rays = Rays(eye.channels, d, eye.grid)
+            self.round_head = RoundHead()
+            self.round_in = Told(c.hidden or d)
 
     def motion_outputs(self, tokens: torch.Tensor) -> torch.Tensor:
         """float ``[..., len(MOTION_LAGS), len(MOTION_PARTS)]``: the motion
@@ -1075,12 +1076,37 @@ class EventPolicy(Policy):
         ``idm_proj``; and with a reader (``pixel_reader``) each position's
         newest-frame tokens ``[..., pixel_reader, d_model]`` (else None),
         normed over the pictures (``pixel_reader_normed``)."""
-        x, newest = self.eye_parts(self.frame_encoder(frames, grad))
+        return self.eye(frames, idm, grad)[:2]
+
+    def eye(
+        self,
+        frames: torch.Tensor,
+        idm: torch.Tensor | None = None,
+        grad: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
+        """:meth:`pixel_parts`, and with ``truth`` each position's own map of what
+        is round the player (``[..., RAYS]``, :mod:`agentzero.policy.around`;
+        else None), which :meth:`window_states` reads."""
+        out = self.frame_encoder(frames, grad)
+        x, newest = self.eye_parts(out)
         if self.idm_proj is not None:
             if idm is None:
                 raise ValueError("this pixel policy reads the IDM's tokens")
             x = x + self.idm_proj(idm.float()).to(x.dtype)
-        return x, newest
+        return x, newest, self.rays_of(out)
+
+    def rays_of(self, x: torch.Tensor) -> torch.Tensor | None:
+        """The maps in the frame encoder's outputs (:meth:`eye`)."""
+        from agentzero.policy.around import RAYS
+
+        return None if self.frame_encoder.rays is None else x[..., -RAYS:]
+
+    @property
+    def places_head(self):
+        """What is at a place of the picture
+        (:class:`~agentzero.policy.around.PlacesHead`)."""
+        rays = getattr(getattr(self, "frame_encoder", None), "rays", None)
+        return None if rays is None else rays.places
 
     def eye_parts(
         self, x: torch.Tensor, see: bool = True
@@ -1089,9 +1115,10 @@ class EventPolicy(Policy):
         them: the tokens ``[..., d_model]`` and with a reader its tokens
         ``[..., pixel_reader, d_model]``, normed over the pictures (``see``:
         these count among them)."""
-        if self.frame_encoder.reader is None:
-            return x, None
-        x = x.unflatten(-1, (-1, self.config.d_model))
+        eye, d = self.frame_encoder, self.config.d_model
+        if eye.reader is None:
+            return x[..., :d], None
+        x = x[..., : d * (1 + len(eye.reader.queries))].unflatten(-1, (-1, d))
         x, newest = x[..., 0, :], x[..., 1:, :]
         if self.reader_norm is not None:
             newest = self.reader_norm(newest, see).to(x.dtype)
@@ -1111,6 +1138,7 @@ class EventPolicy(Policy):
         prefix: torch.Tensor | None = None,
         delay: torch.Tensor | None = None,
         weapon: torch.Tensor | None = None,
+        rays: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """A window policy's state of each window of fused tokens ``[N,
         context, d_model]`` (:meth:`fuse`): the transformer over the whole
@@ -1122,8 +1150,9 @@ class EventPolicy(Policy):
         expert by ``weapon`` (long ``[N]``, the index into ``experts``, -1
         none: the shared trunk alone; :meth:`route`) added to its state.
         The window's attention to the reader and prefix tokens goes through
-        :attr:`extra_gates`."""
-        return self.window_states(windows, newest, prefix, delay, weapon)[0]
+        :attr:`extra_gates`. ``rays`` (``[N, T, RAYS]``, :meth:`eye`): its
+        pictures' own maps."""
+        return self.window_states(windows, newest, prefix, delay, weapon, rays)[0]
 
     def window_states(
         self,
@@ -1132,9 +1161,10 @@ class EventPolicy(Policy):
         prefix: torch.Tensor | None = None,
         delay: torch.Tensor | None = None,
         weapon: torch.Tensor | None = None,
+        rays: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
-        """:meth:`window_read`'s states and, with ``truth``, what the policy
-        says is round the player (:class:`~agentzero.policy.lessons.RoundHead`,
+        """:meth:`window_read`'s states and, with ``truth`` and ``rays``, what the
+        policy says is round the player (:class:`~agentzero.policy.around.RoundHead`,
         logits ``[N, WAYS, SAID]``; else None), which the states hold."""
         context = windows.shape[1]
         parts = [windows]
@@ -1154,8 +1184,8 @@ class EventPolicy(Policy):
         extra = x.shape[1] - context
         states = self.transformer(x, positions, None, extra, self.extra_gates)
         said = None
-        if self.round_head is not None:
-            said = self.round_head(states)
+        if self.round_head is not None and rays is not None:
+            said = self.round_head(rays)
         states = states[:, context - 1]
         if said is not None:
             states = states + self.round_in(states, said)
