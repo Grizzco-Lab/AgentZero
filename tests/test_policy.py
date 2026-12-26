@@ -829,6 +829,12 @@ def test_stick_smoother():
     smoother.reset()
     flips = [smoother.step(right if i % 2 else left)[0] for i in range(40)]
     assert max(abs(x - lx) for x in flips[10:]) < 600
+    # One that only turns the stick leaves it pushed as far as it was
+    turning = StickSmoother(turns=True)
+    ahead = np.array([lx, ly + 1700, 1000, 3000])
+    ways = [turning.step(v) - rest for v in [right] * 3 + [ahead] * 12]
+    assert all(np.hypot(*w[:2]) == pytest.approx(1700, abs=1) for w in ways)
+    assert ways[3][0] > 1000 > 600 > ways[5][0] > 0 and abs(ways[-1][0]) < 50
     # A corner stays within the 12 bits; weight 0 changes nothing
     corner = np.array([4095.0, 0.0, STICK_CENTER, STICK_CENTER])
     smoother.reset()

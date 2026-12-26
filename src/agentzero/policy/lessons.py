@@ -69,6 +69,7 @@ from agentzero.policy.around import (
     ASKED,
     ASPECT,
     BASKET_NEAR,
+    CLOSE_AT,
     KINDS,
     MARK,
     MARKS,
@@ -77,7 +78,9 @@ from agentzero.policy.around import (
     POSE,
     POSE_SCALE,
     SAID,
+    SHUT,
     TAN_HALF_FOV,
+    WAS,
     WATER_AT,
     WAYS,
     in_picture,
@@ -85,6 +88,7 @@ from agentzero.policy.around import (
     places_round,
     split,
     standing,
+    wider,
 )
 from agentzero.policy.pixels import (
     EVERY,
@@ -326,6 +330,7 @@ def to_come(rows: list, level: np.ndarray) -> np.ndarray:
 def _row(r, water: float, coming: float, terrain) -> dict[str, np.ndarray] | None:
     """A state row's truth, a row of :func:`truth_of`'s, the water standing at
     ``water`` and soon at ``coming`` (None: the player is dead or in the water)."""
+    from agentzero.rl.drill import free
     from agentzero.rl.reward import is_dead
     from agentzero.rl.terrain import camera_yaw
 
@@ -413,6 +418,8 @@ def _row(r, water: float, coming: float, terrain) -> dict[str, np.ndarray] | Non
     steps = np.arange(SHORE_STEP, SHORE_FAR + SHORE_STEP / 2, SHORE_STEP)
     sea = ~(ground_at(steps)[2] >= coming)
     shore = np.where(sea.any(1), steps[sea.argmax(1)] - SHORE_STEP / 2, 2 * SHORE_FAR)
+    each = np.concatenate([np.sin(ways), np.cos(ways)], 1)
+    room = free(terrain, me[None], np.array([coming]), each, CLOSE_AT[-1] + 1)[0]
     x, z, ground = ground_at(np.array(WATER_AT))
     under = ~(ground >= water)
     y = np.where(under, water, ground)
@@ -438,6 +445,8 @@ def _row(r, water: float, coming: float, terrain) -> dict[str, np.ndarray] | Non
         "wet": ~(ground >= coming),
         "under": under,
         "shore": shore,
+        "room": room,
+        "told": r.attacks is not None,
         "places": seen(np.stack([x, y, z], -1).astype(float)),
         "foes": foes,
         "spots": spots,
@@ -454,7 +463,9 @@ def truth_of(rows: list, frames: np.ndarray, terrain) -> dict[str, np.ndarray] |
     what is water by now or soon (``wet``: :data:`WAYS` ways at :data:`WATER_AT`, packed
     bits; :func:`to_come`) and what is now (``under``), where those places are in the
     picture (``places``), how far off the water soon begins each way (``shore``; none:
-    twice :data:`SHORE_FAR`), the camera's ``pose``
+    twice :data:`SHORE_FAR`), how far one can go each way (``room``:
+    :func:`agentzero.rl.drill.free`), whether the recorder ``told`` what is in the air, the
+    camera's ``pose``
     (:data:`~agentzero.policy.around.POSE`),
     where the player ``stood`` and the camera looked (their place and its yaw,
     radians), the nearest Salmonids (``foes``: way in degrees, distance,
@@ -483,6 +494,8 @@ def truth_of(rows: list, frames: np.ndarray, terrain) -> dict[str, np.ndarray] |
     wet = {k: np.zeros((n, WAYS, len(WATER_AT)), bool) for k in ("wet", "under")}
     out = {
         "shore": np.full((n, WAYS), 2 * SHORE_FAR, np.float16),
+        "room": np.zeros((n, WAYS), np.float16),
+        "told": np.zeros(n, bool),
         "places": np.full((n, WAYS, len(WATER_AT), 2), 9, np.float16),
         "foes": np.full((n, MOST_FOES, 5), np.nan, np.float16),
         "spots": np.full((n, MOST_SPOTS, 6), np.nan, np.float16),
@@ -553,7 +566,7 @@ class Truth:
     """bool ``[N]``."""
     said: torch.Tensor
     """float ``[N, WAYS, SAID]``: what is round the player (:data:`SAID`), a
-    thing spread over the ways beside its own."""
+    thing spread over the ways beside its own; NaN: not known."""
     shore: torch.Tensor
     """float ``[N, WAYS]``: how far off the water begins each way."""
     xy: torch.Tensor
@@ -640,6 +653,33 @@ def steps_of(truth: dict[str, np.ndarray], rows: np.ndarray) -> np.ndarray:
     return np.stack([turn, z * sin - x * cos, x * sin + z * cos], 1)
 
 
+def shut_of(truth: dict[str, np.ndarray], rows: np.ndarray) -> np.ndarray:
+    """float32 ``[N, WAYS, CLOSE_AT]``: whether each way is shut by then (1), at rows of a
+    game's truth."""
+    from agentzero.rl.drill import SHORE
+
+    room = truth["room"][rows].astype(np.float32)[..., None]
+    return (room + SHORE < np.float32(CLOSE_AT)).astype(np.float32)
+
+
+def falls_of(truth: dict[str, np.ndarray], rows: np.ndarray) -> np.ndarray:
+    """float32 ``[N, WAYS, CLOSE_AT]``: whether what is in the air comes down there (1),
+    one who stands there being hurt by it (:class:`agentzero.rl.drill.Falls`), at rows of a
+    game's truth; NaN where the recorder did not tell."""
+    if DRILL + "falls" not in truth:
+        return np.full((len(rows), WAYS, len(CLOSE_AT)), np.nan, np.float32)
+    x, _, z, yaw = truth["stood"][rows].astype(np.float32).T
+    falls = truth[DRILL + "falls"][2 + EVERY * rows].astype(np.float32)
+    ways = yaw[:, None] - np.arange(WAYS) * np.float32(2 * np.pi / WAYS)
+    far = np.float32(CLOSE_AT)
+    x = x[:, None, None] + np.sin(ways)[..., None] * far
+    z = z[:, None, None] + np.cos(ways)[..., None] * far
+    fx, fz, reach = falls[:, :, None, None].transpose(4, 0, 1, 2, 3)
+    with np.errstate(invalid="ignore"):
+        there = (np.hypot(fx - x[:, None], fz - z[:, None]) < reach).any(1)
+    return np.where(truth["told"][rows, None, None], there, np.nan).astype(np.float32)
+
+
 def targets_of(truth: dict[str, np.ndarray], rows: np.ndarray, terrain=None) -> Truth:
     """The rows (past the game's end: not alive) of a game's truth
     (:func:`truth_of`) as :class:`Truth`."""
@@ -677,6 +717,7 @@ def targets_of(truth: dict[str, np.ndarray], rows: np.ndarray, terrain=None) -> 
     where = spread(basket[:, 0], np.isfinite(basket[:, 0]))
     things[:, :, -2] = where * near[:, None]
     things[:, :, -1] = where * ~near[:, None]
+    close = np.concatenate([shut_of(truth, rows), falls_of(truth, rows)], -1)
     ground = truth["places"][rows].astype(np.float32).reshape(count, -1, 2)
     xy = np.concatenate(
         [ground, foes[..., 3:5], eggs[..., 2:4], basket[:, None, 2:]], 1
@@ -697,7 +738,7 @@ def targets_of(truth: dict[str, np.ndarray], rows: np.ndarray, terrain=None) -> 
     spots[..., 4] = np.where(alive[:, None], np.nan_to_num(spots[..., 4], nan=-1), -1)
     return Truth(
         torch.from_numpy(alive),
-        torch.from_numpy(np.concatenate([wet, things], -1)),
+        torch.from_numpy(np.concatenate([wet, things, close], -1)),
         torch.from_numpy(truth["shore"][rows].astype(np.float32)),
         torch.from_numpy(xy),
         torch.from_numpy(what),
@@ -855,12 +896,12 @@ class Told(nn.Module):
 
 
 def unshown(told: nn.Module, state: dict, prefix: str, *_) -> None:
-    """A policy from before :class:`~agentzero.policy.around.Mark` loads as it was: it
-    reads none."""
-    name = f"{prefix}net.0.weight"
-    more = told.net[0].in_features - state[name].shape[1] if name in state else 0
-    if more == MARKS * MARK:
-        state[name] = F.pad(state[name], (0, more))
+    """A policy from before :class:`~agentzero.policy.around.Mark` or
+    :data:`~agentzero.policy.around.CLOSE_AT` loads as it was: it reads none."""
+    name, width = f"{prefix}net.0.weight", told.norm.normalized_shape[0]
+    if name in state and state[name].shape[1] == width + WAYS * WAS:
+        state[name] = F.pad(state[name], (0, MARKS * MARK))
+    wider(state, name, 1, width, *[0] * WAYS, MARKS * MARK)
 
 
 # What they are graded by
@@ -869,6 +910,11 @@ def unshown(told: nn.Module, state: dict, prefix: str, *_) -> None:
 WATER_WEIGHT = 3.0
 """How much more water there counts than none: the map's odds of it are that many
 times too long."""
+
+RARE = np.full(SAID, 4.0, np.float32)
+RARE[: len(WATER_AT)] = WATER_WEIGHT
+RARE[SHUT] = 1.0
+"""The same of each answer of a way; one in two of them is shut."""
 
 
 def round_loss(
@@ -880,16 +926,18 @@ def round_loss(
     screen counts as much as what is on it: of the Salmonids within 10 of the
     player that are not on the screen nine in ten were within the last 8
     seconds, a window's length, and they are what the policy died of. ``weight``
-    ``[N, WAYS, SAID]``: how much each answer counts."""
-    water = len(WATER_AT)
-    rare = said.new_tensor([WATER_WEIGHT] * water + [4.0] * (SAID - water))
+    ``[N, WAYS, SAID]``: how much each answer counts; one not known: not at all."""
+    known = torch.isfinite(truth.said)
     each = F.binary_cross_entropy_with_logits(
-        said, truth.said, pos_weight=rare, reduction="none"
+        said,
+        truth.said.nan_to_num(),
+        pos_weight=torch.from_numpy(RARE).to(said),
+        reduction="none",
     )
-    if weight is not None:
-        each = each * weight
+    each = each * (known if weight is None else known * weight)
+    each = each.sum(-1) / known.sum(-1)
     alive = truth.alive.float()
-    return (each.mean(-1).sum(-1) * alive).sum() / alive.sum().clamp(min=1)
+    return (each.sum(-1) * alive).sum() / alive.sum().clamp(min=1)
 
 
 UNSEEN = 0.1
@@ -912,7 +960,8 @@ def on_screen(pose: torch.Tensor) -> torch.Tensor:
         seen[..., within].amax(-1, keepdim=True)
         for within in (far < BASKET_NEAR, far >= BASKET_NEAR)
     ]
-    seen = torch.cat([seen[..., : len(WATER_AT)], *rings * 3, *basket], -1)
+    water, close = seen[..., : len(WATER_AT)], seen[..., : len(CLOSE_AT)]
+    seen = torch.cat([water, *rings * 3, *basket, close, close], -1)
     return seen.clamp(min=UNSEEN)
 
 
@@ -1324,7 +1373,8 @@ class Lesson:
                 pick = torch.randint(len(alive), (n,), generator=self.gen)
                 some.append((frames.numpy(), t, alive[pick]))
         none = torch.zeros((), device=device)
-        out = {k: none for k in ("places", "spots", "mark", "now", "pose", "moved")}
+        eyes = ("places", "spots", "mark", "now", "pose", "moved", "way")
+        out = {k: none for k in eyes}
         with torch.autocast(device.type, torch.bfloat16):
             views, looks = windows, None if newest is None else newest[ends]
             truths = [mine.take(ends)]

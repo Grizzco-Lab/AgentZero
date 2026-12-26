@@ -906,7 +906,7 @@ def run(
         buttons = button_sampler(model, temperature, rng)
     else:
         buttons = button_latch(model)
-    smoother = StickSmoother(stick_smooth)
+    smoother = StickSmoother(stick_smooth, turns=stick_mode == "fair")
     pushes = None
     if stick_mode == "fair":
         pushes = FairStick(rng)

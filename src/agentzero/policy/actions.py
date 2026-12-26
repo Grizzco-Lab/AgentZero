@@ -300,11 +300,14 @@ class StickSmoother:
     (:func:`~agentzero.idm.actions.stick_rest`, the rest bins' centres) rests at once and the
     average starts again from there, as a player lets go; the average of
     sticks within the 12-bit range stays in it. ``weight`` 0 (or 1) leaves
-    the stick as it is.
+    the stick as it is. ``turns``: the average says only which way, the stick
+    how far: one pushed all the way (:class:`FairStick`) stays so, where the
+    average of two ways is a shorter one (for 0.37 of the time a policy's push
+    was under 0.9 of the whole, the rules' never, and it walked that much slower).
     """
 
-    def __init__(self, weight: float = STICK_SMOOTH):
-        self.weight = float(weight)
+    def __init__(self, weight: float = STICK_SMOOTH, turns: bool = False):
+        self.weight, self.turns = float(weight), turns
         self.rest = stick_rest()
         self.reset()
 
@@ -323,7 +326,10 @@ class StickSmoother:
             self.reset()
             return sticks
         self.vector = self.weight * vector + (1 - self.weight) * self.vector
-        sticks[:2] = self.vector + self.rest
+        out, length = self.vector, np.hypot(*self.vector)
+        if self.turns and length > 1:
+            out = out * (np.hypot(*vector) / length)
+        sticks[:2] = out + self.rest
         return sticks
 
 

@@ -83,7 +83,7 @@ class Driver:
             "bid", "bid", BID_RHO, BID_LAMBDA, 0, False, 0, blend="all"
         )
         self.buttons = button_sampler(self.model, SAMPLE_TEMPERATURE, self.rng)
-        self.smoother = StickSmoother(STICK_SMOOTH)
+        self.smoother = StickSmoother(STICK_SMOOTH, turns=self.fair)
         self.pushes = StickSampler(temperature=SAMPLE_TEMPERATURE, rng=self.rng)
         if self.fair:
             self.pushes = FairStick(self.rng, self.sure)

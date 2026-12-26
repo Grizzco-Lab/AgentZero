@@ -143,13 +143,13 @@ def reaches_over(kind: np.ndarray) -> np.ndarray:
     return np.where(kind == STEELHEAD, 0.0, bodies(kind))
 
 
-def free(terrain: Terrain, feet: np.ndarray, level: np.ndarray) -> np.ndarray:
-    """``[N, WAYS]``: how far one walks each way from ``feet`` ``[N, 3]`` before water that
-    stands at ``level`` ``[N]``, an edge with nothing under it or a wall, at most
-    :data:`FAR`."""
-    steps = np.arange(1, int(FAR / STRIDE) + 1) * STRIDE
-    x = feet[:, None, None, 0] + _UNIT[:, 0, None] * steps
-    z = feet[:, None, None, 2] + _UNIT[:, 1, None] * steps
+def free(terrain: Terrain, feet: np.ndarray, level: np.ndarray, ways=_UNIT, far=FAR) -> np.ndarray:
+    """``[N, WAYS]``: how far one walks each of the ``ways`` (``[WAYS, 2]``, x and z; the
+    world's) from ``feet`` ``[N, 3]`` before water that stands at ``level`` ``[N]``, an edge
+    with nothing under it or a wall, at most ``far``."""
+    steps = np.arange(1, int(far / STRIDE) + 1) * STRIDE
+    x = feet[:, None, None, 0] + ways[:, 0, None] * steps
+    z = feet[:, None, None, 2] + ways[:, 1, None] * steps
     y = np.broadcast_to(feet[:, None, None, 1], x.shape)
     ground = terrain.ground(x, z, y[..., None])
     before = np.concatenate([y[..., :1], ground[..., :-1]], -1)

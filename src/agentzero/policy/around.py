@@ -50,9 +50,25 @@ NEAR = (0.0, 5.0, 10.0, 20.0)
 BASKET_NEAR = 12.0
 """Where the basket stops being near."""
 
-SAID = len(WATER_AT) + 3 * (len(NEAR) - 1) + 2
+CLOSE_AT = WATER_AT[:4]
+"""The distances at which each way is asked whether it is shut by then (by a wall, a step
+too high, an edge or the water: how far one can go) and whether what is in the air comes
+down there (a missile, a bomb). Told the true water, Salmonids and basket alone a policy
+went, in danger, where the rules of :mod:`agentzero.rl.drill` would in 0.71 of the moments,
+told these too in 0.82; and in its games it had pushed against a wall or an edge for 0.29 of
+the time, the rules never."""
+
+WAS = len(WATER_AT) + 3 * (len(NEAR) - 1) + 2
+SAID = WAS + 2 * len(CLOSE_AT)
 """What is said of a way: water at each distance, a lesser, a boss and an egg in
-each ring, the basket near and far."""
+each ring, the basket near and far (:data:`WAS`: all there was until 26 December),
+whether it is shut by each of :data:`CLOSE_AT` and what comes down there."""
+
+THINGS = slice(len(WATER_AT), WAS - 2)
+BASKET = slice(WAS - 2, WAS)
+SHUT = slice(WAS, WAS + len(CLOSE_AT))
+FALLS = slice(WAS + len(CLOSE_AT), SAID)
+"""Where these are among the answers, after the water."""
 
 KINDS = ("water", "lesser", "boss", "egg", "basket")
 """What :class:`PlacesHead` says of a place."""
@@ -122,6 +138,21 @@ def anew(part: nn.Module, state: dict, prefix: str, *_) -> None:
     it does, and the policy says what it said."""
     if not any(k.startswith(prefix) for k in state):
         state.update(part.state_dict(prefix=prefix))
+
+
+def wider(state: dict, name: str, dim: int, *parts: int) -> None:
+    """The weights ``name`` of a policy whose map gave :data:`WAS` answers a way, for one
+    whose map gives :data:`SAID`, the new ones nothing at first: along ``dim`` it holds
+    ``parts``, a 0 for each time all the answers of a way."""
+    old = [p or WAS for p in parts]
+    if name in state and state[name].shape[dim] == sum(old):
+        pieces = list(state[name].split(old, dim))
+        for i, part in enumerate(parts):
+            if part == 0:
+                shape = list(pieces[i].shape)
+                shape[dim] = SAID - WAS
+                pieces[i] = torch.cat([pieces[i], pieces[i].new_zeros(shape)], dim)
+        state[name] = torch.cat(pieces, dim)
 
 
 class PlacesHead(nn.Module):
@@ -401,6 +432,12 @@ def facing(
     return way, look - pitch
 
 
+def says_more(_, state: dict, prefix: str, *__) -> None:
+    """A map's head from before :data:`CLOSE_AT` loads as it was (:func:`wider`)."""
+    for part in ("weight", "bias"):
+        wider(state, f"{prefix}out.1.{part}", 0, 0)
+
+
 class Rays(nn.Module):
     """A picture's own map of what is round the player (see the module docs), from
     the trunk's cells and the picture's token: a query a way, which knows what the
@@ -416,6 +453,7 @@ class Rays(nn.Module):
         frames: int = 1,
     ):
         super().__init__()
+        self.register_load_state_dict_pre_hook(says_more)
         rows, columns = grid
         self.places = PlacesHead(channels)
         self.mark = Mark(channels, grid)
@@ -585,7 +623,7 @@ def remembered(rays: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     of each place ``[N, fades, WAYS, SAID]`` (logits), weighed by whether it was in
     the picture, how near it was and how long ago, and that weight."""
     now, seen, moved, _ = parts_of(rays.flip(1))  # the newest first
-    water, rings = len(WATER_AT), len(NEAR) - 1
+    water, rings, close = len(WATER_AT), len(NEAR) - 1, slice(len(CLOSE_AT))
     turn, right, ahead = moved.unbind(-1)
     way = turn - turn.cumsum(1)  # where each camera looked, from the newest's
     sin, cos = way.sin(), way.cos()
@@ -606,15 +644,21 @@ def remembered(rays: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     weight = between(F.pad(seen, (1, 0), value=1.0), side, marks, far)
     weight = weight * (far < 1.1 * WATER_AT[-1]) / (1 + (far / CLOSER).square())
     weight = [weight[..., :water], *[weight[..., ring]] * 3, weight[..., other]]
-    weight = torch.cat(weight, -1)
+    weight = torch.cat([*weight, *[weight[0][..., close]] * 2], -1)
 
-    sea = F.pad(now[..., :water], (1, 0), value=DRY)
-    said = [between(sea, side[..., :water], marks, far[..., :water])]
+    def open_(part):  # the player stands there
+        return F.pad(now[..., part], (1, 0), value=DRY)
+
+    said = [between(open_(slice(water)), side[..., :water], marks, far[..., :water])]
     marks = rays.new_tensor(middles)
-    for kind in now[..., water:-2].split(rings, -1):
+    for kind in now[..., THINGS].split(rings, -1):
         said.append(between(kind, side[..., ring], marks, far[..., ring]))
     marks = rays.new_tensor(basket)
-    said.append(between(now[..., -2:], side[..., other], marks, far[..., other]))
+    said.append(between(now[..., BASKET], side[..., other], marks, far[..., other]))
+    marks = rays.new_tensor((0.0, *CLOSE_AT))
+    said.append(between(open_(SHUT), side[..., close], marks, far[..., close]))
+    falls = now[..., FALLS]
+    said.append(between(falls, side[..., close], marks[1:], far[..., close]))
     said = torch.cat(said, -1)
 
     age = torch.arange(rays.shape[1], device=rays.device) * STEP
@@ -624,6 +668,12 @@ def remembered(rays: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     return mean / total.clamp(min=1e-4), total
 
 
+def hears_more(_, state: dict, prefix: str, *__) -> None:
+    """A memory's from before :data:`CLOSE_AT` loads as it was (:func:`wider`)."""
+    all_ = [0] * (2 * len(FADES) + 1)
+    wider(state, f"{prefix}project.weight", 1, *all_, len(WATER_AT))
+
+
 class RoundHead(nn.Module):
     """What is round the player now (logits ``[N, WAYS, SAID]``) from the maps of a
     window's pictures ``[N, T, RAYS]``: what they say together (:func:`remembered`),
@@ -631,6 +681,8 @@ class RoundHead(nn.Module):
 
     def __init__(self, hidden: int = 128, layers: int = 2):
         super().__init__()
+        self.register_load_state_dict_pre_hook(hears_more)
+        self.register_load_state_dict_pre_hook(says_more)
         each = 2 * len(FADES) * SAID + SAID + len(WATER_AT)
         self.project = nn.Linear(each, hidden)
         self.about = nn.Linear(len(MOVE_SCALE) + len(POSE), hidden)
@@ -651,7 +703,7 @@ class RoundHead(nn.Module):
             mean, weight = remembered(rays)
             now, seen, moved, pose = parts_of(rays[:, -1])
             fade = torch.ones(SAID, dtype=torch.long, device=rays.device)
-            fade[len(WATER_AT) : -2] = 0  # what walks about is soon elsewhere
+            fade[THINGS] = fade[FALLS] = 0  # what walks or falls is soon elsewhere
             pick = fade.expand(len(rays), 1, WAYS, SAID)
             m, w = (v.gather(1, pick)[:, 0] for v in (mean, weight))
             known = (m * w + now * GUESS) / (w + GUESS)
@@ -670,12 +722,15 @@ class WayHead(nn.Module):
     the moments (within 45 degrees), the one with the best score in 0.46, though the policy
     was told the true map: which plan is nearest to a player's next two seconds says little
     of which way is safe now. Asked for the way itself this head finds it in 0.72, and the
-    plan it speaks for goes there in 0.69. It is the same whichever way the map is turned:
-    convolutions round the ways."""
+    plan it speaks for goes there in 0.69 (with :data:`CLOSE_AT` on the map 0.82 and 0.78).
+    It is the same whichever way the map is turned: convolutions round the ways."""
 
     def __init__(self, hidden: int = 96, layers: int = 3):
         super().__init__()
         self.register_load_state_dict_pre_hook(anew)
+        self.register_load_state_dict_pre_hook(
+            lambda _, state, prefix, *__: wider(state, f"{prefix}first.weight", 1, 0)
+        )
 
         def round_(channels, reach):
             return nn.Conv1d(

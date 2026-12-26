@@ -15,13 +15,18 @@ from test_pixels import SIZE, make_video
 from agentzero.data.controller import BUTTON_NAMES
 from agentzero.policy.around import (
     ASPECT,
+    BASKET,
+    CLOSE_AT,
+    FALLS,
     LOOKED,
     MARK,
     MARKS,
     RAYS,
+    SHUT,
     TAN_HALF_FOV,
     TURN_REACH,
     TURN_STEP,
+    WAS,
     Mark,
     Rays,
     Turned,
@@ -37,6 +42,7 @@ from agentzero.policy.events import direct_width
 from agentzero.policy.lessons import (
     AHEAD,
     DELAYS,
+    DRILL,
     KINDS,
     NEAR,
     PACE,
@@ -116,6 +122,9 @@ class Beach:
     def hides(self, eye, places):
         return np.linalg.norm(places - eye, axis=-1) > self.sight
 
+    def steep(self, x, z, feet):
+        return np.zeros(np.shape(x), bool)
+
 
 class Endless(Beach):
     """Ground at 0 everywhere."""
@@ -189,7 +198,8 @@ def test_the_truth_is_told_from_where_the_camera_looks():
     rings = len(NEAR) - 1
     assert said[:, rings + 1].argmax() == 0  # the boss ahead, 8 away
     assert said[:, 2 * rings].argmax() == to_right  # the egg
-    assert said[:, -2].argmax() == 0 and said[:, -1].max() == 0  # the basket, near
+    near, far = t.said[0, :, BASKET].T
+    assert near.argmax() == 0 and far.max() == 0  # the basket, near
     kinds = t.kind[0].tolist()
     assert kinds.count(2) == 1 and kinds.count(3) == 1 and kinds.count(5) == 1
     x, y = t.xy[0, kinds.index(3)].tolist()
@@ -212,7 +222,7 @@ def test_the_truth_is_told_from_where_the_camera_looks():
     hidden = targets_of(truth_of(rows, shown, fog), np.zeros(1, int))
     kinds = hidden.spots[0, :, 4].tolist()
     assert kinds.count(3) == 0 and kinds.count(-2) == 4  # something is where it was
-    assert torch.equal(hidden.said, t.said[:1])
+    assert torch.equal(hidden.said[..., : FALLS.start], t.said[:1, :, : FALLS.start])
     assert (hidden.kind[0] == 3).sum() == 0 and (hidden.kind[0] == 2).sum() == 1
     assert (hidden.kind[0] >= 0).sum() < (t.kind[0] >= 0).sum()
     # turned to face the sea
@@ -277,6 +287,36 @@ def test_a_beach_about_to_go_under_is_water_on_the_map():
     assert t.said[0, 6, :2].tolist() == [1, 1] and not (t.kind[0, 36:42] == 1).any()
 
 
+def test_the_map_says_how_far_each_way_is_open_and_what_comes_down_there():
+    rows = [row(f, attacks=[] if f < 100 else None) for f in range(0, 200, 2)]
+    for r in rows:  # a wall 2 to the left (x = 6), an edge 9 to the right (x = -5)
+        r.players[0].position = np.array([4.0, 0.0, 0.0])
+    truth = truth_of(rows, np.arange(0, 200, 2), plain_land())
+    falls = np.full((100, 6, 3), np.nan, np.float32)
+    falls[:, 1] = 4.0, 5.0, 2.5  # 5 ahead, hurting within 2.5 of it
+    t = targets_of(truth | {DRILL + "falls": falls}, np.arange(33))
+    shut, coming = t.said[0, :, SHUT], t.said[0, :, FALLS]
+    assert shut[18].tolist() == [float(d > 2) for d in CLOSE_AT]
+    assert shut[21].tolist() == [float(d > 2 * 2**0.5) for d in CLOSE_AT]
+    assert not shut[6].any() and not shut[0].any()
+    assert coming[0].tolist() == [0, 1, 1, 0] and not coming[12].any()
+    assert coming[1].tolist() == [0, 1, 1, 0] and coming[3].tolist() == [0, 0, 0, 0]
+    # the recorder of the later rows did not tell, nor any that knows none
+    told = t.said[:, :, FALLS].isfinite()
+    assert told[:16].all() and not told[16:].any()
+    assert t.said[:, :, : FALLS.start].isfinite().all()
+    assert targets_of(truth, np.zeros(1, int)).said[..., FALLS].isnan().all()
+    # and what is not known is not asked
+    right = (t.said.nan_to_num(0.5) - 0.5) * 20
+    loss = round_loss(right, t)
+    right[16:, :, FALLS] = 9.0
+    assert round_loss(right, t) == loss < 0.5
+    right[0, :, FALLS] = 9.0
+    assert round_loss(right, t) > loss + 0.1
+    t.mirror_()
+    assert t.said[0, 6, SHUT].tolist() == shut[18].tolist()
+
+
 def test_a_mirrored_picture_has_its_truth_mirrored():
     truth = truth_of([row(0, salmonids=[thing(-3.0, 3.0)])], np.zeros(3), Beach())
     t = targets_of(truth, np.zeros(1, int))
@@ -309,7 +349,8 @@ def maps_of(truth: Truth, seen: torch.Tensor) -> torch.Tensor:
     (``[N, WAYS]``)."""
     n = len(truth.said)
     seen = seen[..., None].float().expand(-1, -1, len(WATER_AT))
-    looked = torch.cat([(truth.said - 0.5) * 12, seen], -1).flatten(1)
+    said = (truth.said.nan_to_num() - 0.5) * 12
+    looked = torch.cat([said, seen], -1).flatten(1)
     rest = torch.zeros(n, 3 + MARK)
     return torch.cat([looked, truth.moved.nan_to_num(), rest], -1)[None]
 
@@ -335,6 +376,10 @@ def test_what_a_picture_showed_stays_on_the_map(turn):
     sure = known[:, :water] & (said[:, :water].abs() > 3)
     assert sure.sum() > 40
     assert ((said[:, :water] > 0) == now[:, :water])[sure].float().mean() > 0.97
+    # which ways are shut there too, near enough: it is from here that they are asked now
+    said, shut = said[:, SHUT], now[:, SHUT]
+    sure = known[:, SHUT] & (said.abs() > 3)
+    assert sure.sum() > 30 and ((said > 0) == shut)[sure].float().mean() > 0.9
     # what lies behind now was seen, and is still there
     behind = torch.cos(torch.arange(WAYS) * 2 * torch.pi / WAYS) < -0.5
     assert known[behind][:, :3].float().mean() > 0.95
@@ -847,12 +892,50 @@ def test_a_policy_from_before_the_way_gains_it_as_it_starts():
     assert grown.way_head.out.weight.abs().sum() == 0
 
 
+def test_a_policy_from_before_the_walls_loads_as_it_was():
+    def kept(parts):  # which columns or rows it had, of these parts
+        out = []
+        for part in parts:  # a 0: all the answers of a way
+            out += [True] * WAS + [False] * (SAID - WAS) if not part else [True] * part
+        return torch.tensor(out)
+
+    model = ev13_model(truth=True, direct=30)
+    width = model.round_in.norm.normalized_shape[0]
+    had = {
+        "frame_encoder.rays.out.1.weight": (0, (0,)),
+        "frame_encoder.rays.out.1.bias": (0, (0,)),
+        "round_head.out.1.weight": (0, (0,)),
+        "round_head.out.1.bias": (0, (0,)),
+        "round_head.project.weight": (1, (0,) * 7 + (len(WATER_AT),)),
+        "round_in.net.0.weight": (1, (width, *(0,) * WAYS, MARKS * MARK)),
+        "way_head.first.weight": (1, (0,)),
+    }
+    old = {k: v.clone() + 1.0 for k, v in model.state_dict().items()}
+    for name, (dim, parts) in had.items():
+        old[name] = old[name].index_select(dim, torch.nonzero(kept(parts))[:, 0])
+    model.load_state_dict(old)
+    now = model.state_dict()
+    for name, value in old.items():
+        if name not in had:
+            assert torch.equal(now[name].nan_to_num(), value.nan_to_num())
+            continue
+        dim, parts = had[name]
+        there = kept(parts)
+        assert torch.equal(
+            now[name].index_select(dim, torch.nonzero(there)[:, 0]), value
+        )
+        assert not now[name].index_select(dim, torch.nonzero(~there)[:, 0]).any()
+    model.load_state_dict(now)  # and one of now as it is
+
+
 def test_a_policy_from_before_the_mark_reads_none():
     model = ev13_model(truth=True).eval()
     torch.nn.init.normal_(model.round_in.net[-1].weight)
     old = {k: v for k, v in model.state_dict().items() if ".mark." not in k}
     name = "round_in.net.0.weight"
-    old[name] = old[name][:, : -MARKS * MARK]
+    width = old[name].shape[1] - WAYS * SAID - MARKS * MARK
+    ways = old[name][:, width : width + WAYS * SAID].unflatten(1, (WAYS, SAID))
+    old[name] = torch.cat([old[name][:, :width], ways[..., :WAS].flatten(1)], 1)
     model.load_state_dict(old)
     windows, newest = torch.randn(2, EV13.context, 32), torch.randn(2, 4, 32)
     rays = torch.randn(2, EV13.context, RAYS)
@@ -1322,10 +1405,10 @@ def test_a_lesson_reads_the_films_and_teaches_the_trunk(tmp_path):
     lesson = Lesson(lessons, 6, 0)
     for _ in range(2):
         out = lesson.next(model, torch.device("cpu"))
-    assert set(out) == {*LESSON_LOSSES, "sea", "shunned"} - {"way"}
+    assert set(out) == {*LESSON_LOSSES, "sea", "shunned"}
     assert all(torch.isfinite(v) for v in out.values())
     assert not out["sea"].requires_grad and not out["shunned"].requires_grad
-    sum(out[k] for k in LESSON_LOSSES if k != "way").backward()
+    sum(out[k] for k in LESSON_LOSSES).backward()
     assert model.frame_encoder.trunk[0].weight.grad.abs().sum() > 0
     assert model.places_head.net[1].weight.grad.abs().sum() > 0
     assert model.frame_encoder.rays.pose[-1].weight.grad.abs().sum() > 0
