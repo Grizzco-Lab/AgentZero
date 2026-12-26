@@ -1001,9 +1001,15 @@ class EventPolicy(Policy):
                 nn.GELU(),
                 nn.Linear(MOTION_HIDDEN, len(MOTION_LAGS) * len(MOTION_PARTS)),
             )
-        self.round_head = self.round_in = self.danger_head = None
+        self.round_head = self.round_in = self.danger_head = self.held = None
         if c.truth:  # what its eye sees, by the game's own memory (after them all)
-            from agentzero.policy.around import DangerHead, Rays, RoundHead, unasked
+            from agentzero.policy.around import (
+                DangerHead,
+                Held,
+                Rays,
+                RoundHead,
+                unasked,
+            )
             from agentzero.policy.lessons import Told
 
             if not c.pixels:
@@ -1013,6 +1019,7 @@ class EventPolicy(Policy):
             self.round_head = RoundHead()
             self.round_in = Told(c.hidden or d)
             self.danger_head = DangerHead()
+            self.held = Held()
             self.register_load_state_dict_pre_hook(unasked)
 
     def motion_outputs(self, tokens: torch.Tensor) -> torch.Tensor:
@@ -1195,7 +1202,8 @@ class EventPolicy(Policy):
             said = self.round_head(rays)
         states = states[:, context - 1]
         if said is not None:
-            told, marks = said, marks_of(rays)
+            told = said
+            marks = torch.cat([marks_of(rays), self.held(rays)], 1)
             if by is not None:
                 told, marks = aside(told, by), marks_aside(marks, by)
             states = states + self.round_in(states, told, marks)

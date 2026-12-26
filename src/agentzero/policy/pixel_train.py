@@ -1209,10 +1209,26 @@ def make_optimizer(
     return torch.optim.AdamW(groups, fused=torch.cuda.is_available())
 
 
-LESSON_PARTS = ("round_head.", "round_in.", "danger_head.", "frame_encoder.rays.")
+LESSON_PARTS = (
+    "round_head.",
+    "round_in.",
+    "danger_head.",
+    "held.",
+    "frame_encoder.rays.",
+)
 """The parameters of ``--lessons`` (:mod:`agentzero.policy.lessons`)."""
 
-LESSON_LOSSES = ("round", "places", "spots", "mark", "now", "pose", "moved", "danger")
+LESSON_LOSSES = (
+    "round",
+    "places",
+    "spots",
+    "mark",
+    "now",
+    "pose",
+    "moved",
+    "danger",
+    "held",
+)
 """What a lesson teaches the eye (:meth:`~agentzero.policy.lessons.Lesson.next`)."""
 
 NEW_PARTS = ("idm_proj.", "encoder.", "flow.", "motion_head.", *LESSON_PARTS)

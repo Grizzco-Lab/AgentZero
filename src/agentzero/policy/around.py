@@ -114,6 +114,9 @@ before, the pose, and the :class:`Mark` in it."""
 MARKS = 3
 """The newest pictures whose marks the hands are told: where it goes shows too."""
 
+HELD = 16
+"""The newest pictures :class:`Held` goes by."""
+
 FADES = (0.5, 2.0, 8.0)
 """Seconds over which a remembered picture fades, three memories side by side."""
 
@@ -605,10 +608,12 @@ def aside(said: torch.Tensor, by: torch.Tensor) -> torch.Tensor:
 
 
 def marks_aside(marks: torch.Tensor, by: torch.Tensor) -> torch.Tensor:
-    """The same of the marks ``[N, MARKS * MARK]`` (:func:`marks_of`)."""
+    """The same of the marks ``[N, (MARKS + 1) * MARK]``: the pictures' own
+    (:func:`marks_of`), whose places count by their chance, and :class:`Held`'s."""
     left, up = torch.deg2rad(by.to(marks.dtype)).split(1, -1)
     there, way, rise, *rest = marks.unflatten(1, (-1, MARK)).unbind(-1)
-    way, rise = way + 2 * left * there, rise - 4 * up * there
+    whole = torch.cat([there[:, :MARKS], torch.ones_like(there[:, MARKS:])], 1)
+    way, rise = way + 2 * left * whole, rise - 4 * up * whole
     return torch.stack([there, way, rise, *rest], -1).flatten(1)
 
 
@@ -648,11 +653,8 @@ def remembered(rays: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     the picture, how near it was and how long ago, and that weight."""
     now, seen, moved, _ = parts_of(rays.flip(1))  # the newest first
     water, rings, close = len(WATER_AT), len(NEAR) - 1, slice(len(CLOSE_AT))
-    turn, right, ahead = moved.unbind(-1)
-    way = turn - turn.cumsum(1)  # where each camera looked, from the newest's
+    way, x, y = trail(moved)
     sin, cos = way.sin(), way.cos()
-    x, y = right * cos + ahead * sin, ahead * cos - right * sin
-    x, y = x - x.cumsum(1), y - y.cumsum(1)  # where the player stood
 
     middles = [(a + b) / 2 for a, b in pairwise(NEAR)]
     basket = (BASKET_NEAR / 2, 1.5 * BASKET_NEAR)
@@ -690,6 +692,80 @@ def remembered(rays: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     total = torch.einsum("ntws,ft->nfws", weight, fades)
     mean = torch.einsum("ntws,ft->nfws", weight * said, fades)
     return mean / total.clamp(min=1e-4), total
+
+
+def trail(moved: torch.Tensor) -> tuple[torch.Tensor, ...]:
+    """Where the camera looked at each of a window's pictures, the newest first, and where
+    the player stood, to the right and ahead: all from where they do at the newest, of the
+    steps ``[N, T, 3]`` before each."""
+    turn, right, ahead = moved.unbind(-1)
+    way = turn - turn.cumsum(1)
+    sin, cos = way.sin(), way.cos()
+    x, y = right * cos + ahead * sin, ahead * cos - right * sin
+    return way, x - x.cumsum(1), y - y.cumsum(1)
+
+
+class Held(nn.Module):
+    """The Salmonid to face, held on to. A picture's own :class:`Mark` comes and goes: in
+    ten games, one to aim at being in the picture, it said so in 0.68 of the moments, for a
+    third of a second at a time. The likeliest place was right in 0.83 of them, whatever its
+    chance; yet with no mark the hands stood still or turned the wrong way (0.33), were it
+    gone for a tenth of a second. So the marks of the last :data:`HELD` pictures are carried
+    to where they are now by the player's own steps, and read together: whether there is one,
+    in the picture or just out of it, and where, a mean of those places set right."""
+
+    def __init__(self, hidden: int = 96, layers: int = 2):
+        super().__init__()
+        self.register_load_state_dict_pre_hook(anew)
+        self.enter = nn.Linear(9, hidden)
+        self.age = nn.Parameter(torch.randn(1, HELD, hidden) * 0.02)
+        layer = nn.TransformerEncoderLayer(
+            hidden, 4, 2 * hidden, 0.0, "gelu", batch_first=True, norm_first=True
+        )
+        self.body = nn.TransformerEncoder(layer, layers, enable_nested_tensor=False)
+        self.pick = nn.Sequential(nn.LayerNorm(hidden), nn.Linear(hidden, 1))
+        self.out = nn.Sequential(nn.LayerNorm(hidden), nn.Linear(hidden, 5))
+        nn.init.zeros_(self.out[-1].weight)
+        nn.init.zeros_(self.out[-1].bias)
+
+    @staticmethod
+    def carried(rays: torch.Tensor) -> torch.Tensor:
+        """``[N, T, 9]`` of the maps ``[N, T, RAYS]`` of windows, the newest first: the
+        logit of each mark's chance; where it is now, to the right and ahead of one unit,
+        its rise and the log of how far off; how old it is, and what the player did since."""
+        _, moved, pose, mark = split(rays.float().flip(1))
+        chance = mark[..., 0].clamp(1e-3, 0.999)
+        way, rise = mark[..., 1] / chance / 2, mark[..., 2] / chance / 4
+        far = (mark[..., 4] * 10).clamp(0.3, 30)
+        look, x, y = trail(moved)
+        x, y = x + far * (look + way).sin(), y + far * (look + way).cos()
+        far = (x.square() + y.square()).sqrt().clamp(min=0.3)
+        rise = rise + torch.deg2rad(pose[..., 0] - pose[:, :1, 0])
+        age = torch.arange(rays.shape[1], device=rays.device) * STEP
+        parts = [torch.logit(chance) / 3, x / far, y / far, 2 * rise, far.log()]
+        parts += [age.expand_as(far), look, 3 * moved[..., 1], 3 * moved[..., 2]]
+        return torch.stack(parts, -1)
+
+    def said(self, rays: torch.Tensor) -> torch.Tensor:
+        """``[N, 5]``: the logit of there being one, where it is, to the right and ahead,
+        its rise (twice, in radians) and the log of how far off."""
+        with torch.autocast(rays.device.type, enabled=False):
+            marks = self.carried(rays[:, -HELD:].detach())
+            x = self.body(self.enter(marks) + self.age[:, : marks.shape[1]])
+            share = self.pick(x)[..., 0] + 1.5 * marks[..., 0]
+            place = (torch.softmax(share, 1)[..., None] * marks[..., 1:5]).sum(1)
+            more = self.out(x[:, 0])
+            step = more.new_tensor([0.1, 0.1, 0.1, 0.2])
+            return torch.cat([more[:, :1], place + step * more[:, 1:]], 1)
+
+    def forward(self, rays: torch.Tensor) -> torch.Tensor:
+        """``[N, MARK]``, a mark as :func:`marks_of` has them, but that its place counts
+        whole, whatever its chance; the hands learn from it, not it from the hands."""
+        there, right, ahead, rise, far = self.said(rays).detach().unbind(-1)
+        chance, far = there.sigmoid(), far.clamp(-1, 3.5).exp()
+        way = torch.atan2(right, ahead)
+        near = chance / (1 + far / CLOSER)
+        return torch.stack([chance, 2 * way, 2 * rise, near, far / 10], -1)
 
 
 def hears_more(_, state: dict, prefix: str, *__) -> None:

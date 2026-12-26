@@ -87,7 +87,6 @@ from agentzero.policy.around import (
     aside,
     facing,
     in_picture,
-    marks_of,
     parts_of,
     places_round,
     split,
@@ -610,6 +609,8 @@ class Truth:
     danger: torch.Tensor
     """float ``[N, WAYS + 1]``: how dangerous it is to go each way and, the last, to stay
     (:func:`agentzero.rl.drill.dangers`), NaN where it is not known."""
+    faced: torch.Tensor
+    """float ``[N, 4]``: the Salmonid the rules face (:func:`faced`)."""
 
     def take(self, rows) -> Truth:
         return Truth(*(getattr(self, k)[rows] for k in self.__dataclass_fields__))
@@ -627,6 +628,7 @@ class Truth:
         self.spots = self.spots * self.spots.new_tensor([-1.0, 1.0, 1.0, 1.0, 1.0, 1.0])
         self.moved = self.moved * self.moved.new_tensor([-1.0, -1.0, 1.0])
         self.mark = self.mark * self.mark.new_tensor([-1.0, 1.0, 1.0, 1.0])
+        self.faced = self.faced * self.faced.new_tensor([-1.0, 1.0, 1.0, 1.0])
         self.danger = torch.cat([self.danger[:, back], self.danger[:, WAYS:]], 1)
         middle = on_device("rest", self.sticks.device)[0]
         self.sticks = self.sticks.clone()
@@ -771,6 +773,7 @@ def targets_of(truth: dict[str, np.ndarray], rows: np.ndarray, terrain=None) -> 
         torch.from_numpy(np.nan_to_num(spots)),
         torch.from_numpy(marked(truth, rows, alive)),
         torch.from_numpy(endangered(truth, rows, alive, terrain)),
+        torch.from_numpy(faced(truth, rows, alive)),
     )
 
 
@@ -864,6 +867,41 @@ def marked(truth: dict, rows: np.ndarray, alive: np.ndarray) -> np.ndarray:
     return out
 
 
+def faced(truth: dict, rows: np.ndarray, alive: np.ndarray) -> np.ndarray:
+    """float ``[N, 4]``: of the Salmonids a player can know of at the rows, in the picture
+    or not, the one that the rules of :mod:`agentzero.rl.drill` face: how far the camera has
+    to turn to it, to the right and up (radians), how far off the player it stands and
+    whether there is one (1; 0: none; -1: not known)."""
+    from agentzero.rl.drill import Moment, towards, wrap
+
+    out = np.tile(np.float32([0, 0, 1, -1]), (len(rows), 1))
+    film = {k[len(DRILL) :]: v for k, v in truth.items() if k.startswith(DRILL)}
+    if "aims" not in film:
+        return out
+    at = 2 + EVERY * rows
+    ok = alive & (rows >= 0) & (at < len(film["fit"]))
+    film = {k: v[at.clip(0, len(film["fit"]) - 1)] for k, v in film.items()}
+    known = film["known"]
+    m = Moment(
+        film["feet"].astype(float),
+        np.where(known[..., None], film["foes"].astype(float), np.nan),
+        np.where(known, film["kinds"], -1),
+        film["idle"],
+        film["open"] & known,
+        *(film[k] for k in ("shot", "level", "ink", "falls")),
+    )
+    pick, far = m.nearest()
+    aims = np.nan_to_num(film["aims"][np.arange(len(rows)), pick].astype(float))
+    yaw, pitch = film["view"].astype(float).T
+    to_yaw, to_pitch = towards(film["back"].astype(float), m.feet, aims)
+    some = np.stack([wrap(yaw - to_yaw), to_pitch - pitch, far, np.ones(len(rows))], 1)
+    ok &= film["fit"]
+    out[ok, 3] = 0
+    here = ok & (pick >= 0)
+    out[here] = some[here]
+    return out
+
+
 def drilled(truth: dict, rows: np.ndarray, alive: np.ndarray, terrain) -> list:
     """:class:`Truth`'s fields of what the rules would do from the rows' frames on
     (:func:`agentzero.rl.drill.ahead`), from the buttons held then."""
@@ -901,12 +939,15 @@ class Told(nn.Module):
     whom it would aim at: read together, for what to do about the water ahead hangs on
     where one was going; added to the state, nothing at first."""
 
+    MARKS = (MARKS + 1) * MARK
+    """The newest pictures' marks, and the one held on to."""
+
     def __init__(self, width: int, hidden: int = 512):
         super().__init__()
         self.register_load_state_dict_pre_hook(unshown)
         self.norm = nn.LayerNorm(width)
         self.net = nn.Sequential(
-            nn.Linear(width + WAYS * SAID + MARKS * MARK, hidden),
+            nn.Linear(width + WAYS * SAID + self.MARKS, hidden),
             nn.GELU(),
             nn.Linear(hidden, hidden),
             nn.GELU(),
@@ -920,19 +961,23 @@ class Told(nn.Module):
     ) -> torch.Tensor:
         """``[N, width]`` for the states ``[N, width]``,
         :class:`~agentzero.policy.around.RoundHead`'s logits, which learn nothing from
-        it, and :func:`~agentzero.policy.around.marks_of` the newest pictures."""
+        it, and :func:`~agentzero.policy.around.marks_of` the newest pictures with the
+        one that :class:`~agentzero.policy.around.Held` says after them."""
         chances = torch.sigmoid(said.detach()).flatten(1)
         x = [self.norm(states), chances.to(states.dtype), marks.to(states.dtype)]
         return self.net(torch.cat(x, -1)).to(states.dtype)
 
 
 def unshown(told: nn.Module, state: dict, prefix: str, *_) -> None:
-    """A policy from before :class:`~agentzero.policy.around.Mark` or
-    :data:`~agentzero.policy.around.CLOSE_AT` loads as it was: it reads none."""
+    """A policy from before :class:`~agentzero.policy.around.Mark`,
+    :data:`~agentzero.policy.around.CLOSE_AT` or :class:`~agentzero.policy.around.Held`
+    loads as it was: it reads none."""
     name, width = f"{prefix}net.0.weight", told.norm.normalized_shape[0]
     if name in state and state[name].shape[1] == width + WAYS * WAS:
         state[name] = F.pad(state[name], (0, MARKS * MARK))
     wider(state, name, 1, width, *[0] * WAYS, MARKS * MARK)
+    if name in state and state[name].shape[1] == width + WAYS * SAID + MARKS * MARK:
+        state[name] = F.pad(state[name], (0, MARK))
 
 
 # What they are graded by
@@ -1143,6 +1188,21 @@ def mark_loss(
     return (each * known).sum() / known.sum().clamp(min=1)
 
 
+def held_loss(said: torch.Tensor, faced: torch.Tensor) -> torch.Tensor:
+    """How well :class:`~agentzero.policy.around.Held` (its ``said`` ``[N, 5]``) knows whom
+    to face (``[N, 4]``: :func:`faced`), over the moments it is known of: whether there is
+    one, and of those there are where (five degrees out cost 0.4) and how far off."""
+    way, rise, far, there = faced.unbind(-1)
+    known, there = there >= 0, there.clamp(min=0)
+    each = F.binary_cross_entropy_with_logits(said[:, 0], there, reduction="none")
+    true = torch.stack([way.sin(), way.cos(), 2 * rise], -1)
+    off = F.smooth_l1_loss(said[:, 1:4], true, beta=0.03, reduction="none").sum(-1)
+    away = far.clamp(min=0.3).log()
+    off = 6 * off + F.smooth_l1_loss(said[:, 4], away, beta=0.1, reduction="none")
+    found = (off * there * known).sum() / (there * known).sum().clamp(min=1)
+    return (each * known).sum() / known.sum().clamp(min=1) + found
+
+
 PIXELS_A_DEGREE = 7.237 / 3.0
 """The labels' pixels of a degree the camera turns to the left (negative: to the
 right)."""
@@ -1209,11 +1269,11 @@ def swung(truth: Truth, by: torch.Tensor) -> Truth:
 def asides(truth: Truth, marks: torch.Tensor, gen: torch.Generator) -> torch.Tensor:
     """``[N, 2]``: how far aside (:data:`ASIDE`) the camera of each row is taken to look: 0,
     but for :data:`SWUNG` of those whose teacher turns to the one marked within a second and
-    whose policy sees it there, by its own marks ``[N, MARKS * MARK]``."""
+    whose policy has it there, by the mark ``[N, MARK]`` it holds on to."""
     x, y, far, there = truth.mark.T
     way = torch.rad2deg(facing(x, y, far, truth.pose.nan_to_num())[0])
-    seen, at = marks[:, -MARK:].float()[:, :2].T
-    at = torch.rad2deg(at / 2 / seen.clamp(min=0.5))
+    seen, at = marks.float()[:, :2].T
+    at = torch.rad2deg(at / 2)
     turn = truth.turn[:, 1:31].float().sum(1) / PIXELS_A_DEGREE
     aims = (there > 0) & (seen > 0.5) & truth.played.all(1) & (turn.abs() < 60).all(1)
     aims = aims & ((turn[:, 0] + way).abs() < 6) & ((at - way).abs() < 6)
@@ -1489,7 +1549,7 @@ class Lesson:
                 pick = torch.randint(len(alive), (n,), generator=self.gen)
                 some.append((frames.numpy(), t, alive[pick]))
         none = torch.zeros((), device=device)
-        eyes = ("places", "spots", "mark", "now", "pose", "moved", "danger")
+        eyes = ("places", "spots", "mark", "now", "pose", "moved", "danger", "held")
         out = {k: none for k in eyes}
         with torch.autocast(device.type, torch.bfloat16):
             views, looks = windows, None if newest is None else newest[ends]
@@ -1525,7 +1585,7 @@ class Lesson:
 
             truth, by = Truth.together(truths), None
             if self.graded is not None:  # the rules teach the hands
-                by = asides(truth, marks_of(maps), self.gen)
+                by = asides(truth, model.held(maps), self.gen)
             states, said = model.window_states(
                 views,
                 looks,
@@ -1534,6 +1594,8 @@ class Lesson:
                 by=by,
             )
             out["round"] = round_loss(said, truth)
+            own = len(windows)  # the others are single pictures: what they show is all
+            out["held"] = held_loss(model.held.said(maps[:own]), truth.faced[:own])
             if by is not None:
                 said, truth = aside(said, by), swung(truth, by)
             outputs = model.direct_outputs(states[:, None], said)

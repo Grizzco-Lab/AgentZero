@@ -18,6 +18,7 @@ from agentzero.policy.around import (
     BASKET,
     CLOSE_AT,
     FALLS,
+    HELD,
     LOOKED,
     MARK,
     MARKS,
@@ -28,6 +29,7 @@ from agentzero.policy.around import (
     TURN_REACH,
     TURN_STEP,
     WAS,
+    Held,
     Mark,
     Rays,
     Turned,
@@ -63,7 +65,9 @@ from agentzero.policy.lessons import (
     asides,
     danger_loss,
     delays_of,
+    faced,
     hands_of,
+    held_loss,
     into_water,
     mark_loss,
     marked,
@@ -548,7 +552,7 @@ def truth_with(shore: torch.Tensor) -> Truth:
     nothing = torch.full((n, 19, 6), -1.0)
     mark = torch.tensor([0.0, 0.0, 1.0, -1.0]).repeat(n, 1)
     danger = torch.full((n, WAYS + 1), torch.nan)
-    seen = (unknown, unknown.clone(), nothing, mark, danger)
+    seen = (unknown, unknown.clone(), nothing, mark, danger, mark.clone())
     return Truth(alive, said, shore, xy, kind, *hands, *seen)
 
 
@@ -954,6 +958,72 @@ def test_the_marks_of_the_newest_pictures():
     assert marks_of(rays[:, -1:]).view(2, MARKS, MARK)[0, :, 0].tolist() == [4, 4, 4]
 
 
+def held_windows(count: int, seed: int = 0) -> tuple[torch.Tensor, torch.Tensor]:
+    """Windows of a player that walks and turns, half of them with a Salmonid that stands
+    still, each picture's mark on it but now and then without a chance; and the truth."""
+    gen = torch.Generator().manual_seed(seed)
+    step = torch.randn(count, HELD, 3, generator=gen) * torch.tensor([0.15, 0.2, 0.3])
+    yaw = -step[..., 0].cumsum(1)
+    ahead = torch.stack([yaw.sin(), yaw.cos()], -1)
+    right = torch.stack([-yaw.cos(), yaw.sin()], -1)
+    stood = (step[..., 1:2] * right + step[..., 2:] * ahead).cumsum(1)
+    foe = stood[:, -1] + 6 * ahead[:, -1] + 4 * torch.randn(count, 2, generator=gen)
+    off = foe[:, None] - stood
+    way = torch.atan2((off * right).sum(-1), (off * ahead).sum(-1))
+    far = off.norm(dim=-1)
+    there = torch.rand(count, generator=gen) < 0.5
+    chance = torch.where(torch.rand(count, HELD, generator=gen) < 0.4, 0.05, 0.9)
+    chance = torch.where(there[:, None], chance, 0.05)
+    way_said = torch.where(there[:, None], way, torch.randn_like(way))
+    rays = torch.zeros(count, HELD, RAYS)
+    mark = [chance, chance * way_said * 2, 0 * chance, chance / (1 + far / 6), far / 10]
+    rays[..., -MARK:] = torch.stack(mark, -1)
+    rays[..., -MARK - 6 : -MARK - 3] = step
+    true = [way[:, -1], 0 * far[:, -1], far[:, -1], there.float()]
+    return rays, torch.stack(true, -1)
+
+
+def test_the_one_to_face_is_held_on_to():
+    rays, true = held_windows(600)
+    there = true[:, 3] > 0
+    places = Held.carried(rays[there])  # wherever it was seen from, it stands there now
+    assert torch.allclose(places[..., 1:3], places[:, :1, 1:3], atol=1e-3)
+    assert torch.allclose(places[:, 0, 1], true[there, 0].sin(), atol=1e-3)
+    held = Held()
+    optimizer = torch.optim.Adam(held.parameters(), 0.003)
+    for _ in range(120):
+        loss = held_loss(held.said(rays), true)
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+    rays, true = held_windows(300, seed=1)
+    there = true[:, 3] > 0
+    chance, way = held(rays)[:, :2].T
+    assert ((chance > 0.5) == there).float().mean() > 0.95  # shown just now or not
+    out = (way / 2 - true[:, 0] + np.pi) % (2 * np.pi) - np.pi
+    assert out[there].abs().median() < np.radians(1)
+    # turned aside with the camera, its place counts whole
+    marks = torch.cat([marks_of(rays), held(rays)], 1)
+    by = torch.tensor([[10.0, 0.0]]).expand(len(rays), 2)
+    more = marks_aside(marks, by)[:, -MARK:] - marks[:, -MARK:]
+    assert torch.allclose(more[:, 1], torch.tensor(2 * np.radians(10.0)).float())
+    # nothing is asked where nothing is known
+    true[:, 3] = -1
+    assert held_loss(held.said(rays), true) == 0
+
+
+def test_the_one_the_rules_face_is_known_out_of_the_picture():
+    truth = truth_of([row(0)] * 40, np.arange(40), Beach())
+    truth |= {f"drill_{k}": v for k, v in film(130, (0.0, 0.0, -6.0)).items()}
+    way, rise, far, there = faced(truth, np.array([5, 39]), np.ones(2, bool)).T
+    assert there.tolist() == [1, 1] and far == pytest.approx([6, 6], abs=0.1)
+    assert np.abs(way) == pytest.approx([np.pi, np.pi], abs=0.01)
+    assert (np.abs(rise) < 0.5).all()
+    truth["drill_known"][:] = False
+    assert faced(truth, np.array([5]), np.ones(1, bool))[0, 3] == 0
+    assert faced(truth, np.array([5]), np.zeros(1, bool))[0, 3] == -1
+
+
 def test_a_policy_that_said_which_way_to_go_loads_without():
     model = ev13_model(truth=True, direct=30)
     state = {k: v for k, v in model.state_dict().items() if "danger_head." not in k}
@@ -966,8 +1036,9 @@ def test_a_policy_that_said_which_way_to_go_loads_without():
 def test_a_policy_from_before_the_walls_loads_as_it_was():
     def kept(parts):  # which columns or rows it had, of these parts
         out = []
-        for part in parts:  # a 0: all the answers of a way
-            out += [True] * WAS + [False] * (SAID - WAS) if not part else [True] * part
+        for part in parts:  # a 0: all the answers of a way; below: none it had
+            out += [True] * WAS + [False] * (SAID - WAS) if not part else []
+            out += [part > 0] * abs(part)
         return torch.tensor(out)
 
     model = ev13_model(truth=True, direct=30)
@@ -978,7 +1049,7 @@ def test_a_policy_from_before_the_walls_loads_as_it_was():
         "round_head.out.1.weight": (0, (0,)),
         "round_head.out.1.bias": (0, (0,)),
         "round_head.project.weight": (1, (0,) * 7 + (len(WATER_AT),)),
-        "round_in.net.0.weight": (1, (width, *(0,) * WAYS, MARKS * MARK)),
+        "round_in.net.0.weight": (1, (width, *(0,) * WAYS, MARKS * MARK, -MARK)),
     }
     old = {k: v.clone() + 1.0 for k, v in model.state_dict().items()}
     for name, (dim, parts) in had.items():
@@ -1002,8 +1073,9 @@ def test_a_policy_from_before_the_mark_reads_none():
     model = ev13_model(truth=True).eval()
     torch.nn.init.normal_(model.round_in.net[-1].weight)
     old = {k: v for k, v in model.state_dict().items() if ".mark." not in k}
+    old = {k: v for k, v in old.items() if not k.startswith("held.")}
     name = "round_in.net.0.weight"
-    width = old[name].shape[1] - WAYS * SAID - MARKS * MARK
+    width = old[name].shape[1] - WAYS * SAID - (MARKS + 1) * MARK
     ways = old[name][:, width : width + WAYS * SAID].unflatten(1, (WAYS, SAID))
     old[name] = torch.cat([old[name][:, :width], ways[..., :WAS].flatten(1)], 1)
     model.load_state_dict(old)
@@ -1013,7 +1085,7 @@ def test_a_policy_from_before_the_mark_reads_none():
     other[:, -1, -MARK:] += 1
     want = model.window_read(windows, newest, rays=rays)
     assert torch.equal(model.window_read(windows, newest, rays=other), want)
-    model.round_in.net[0].weight.data[:, -MARKS * MARK :] = 1
+    model.round_in.net[0].weight.data[:, -(MARKS + 1) * MARK :] = 1
     assert not torch.equal(model.window_read(windows, newest, rays=other), want)
 
 
@@ -1683,10 +1755,10 @@ def test_only_those_who_turn_to_the_one_they_see_are_swung():
     way = facing(*truth.mark.T[:3], truth.pose)[0]
     truth.turn[:, 1:31, 0] = -torch.rad2deg(way)[:, None] * PIXELS_A_DEGREE / 30
     truth.turn[:, :, 1] = 0.0
-    marks = torch.zeros(200, 15)
-    marks[:, 10], marks[:, 11] = 1.0, 2 * way
-    marks[:50, 10:] = 0.0  # it sees none
-    marks[50:100, 11] += 0.5  # it takes another
+    marks = torch.zeros(200, MARK)
+    marks[:, 0], marks[:, 1] = 1.0, 2 * way
+    marks[:50, 0] = 0.0  # it sees none
+    marks[50:100, 1] += 0.5  # it takes another
     by = asides(truth, marks, torch.Generator().manual_seed(0))
     some = (by != 0).any(1)
     assert not some[:100].any() and 0.6 < some[100:].float().mean() < 0.95
