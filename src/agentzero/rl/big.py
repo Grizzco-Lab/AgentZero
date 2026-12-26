@@ -73,7 +73,7 @@ class BigDriver(Driver2):
             return super().position(frames, o, main, index)
         base = self.policy.base
         with torch.autocast("cuda", torch.bfloat16):
-            x = base.frame_encoder(frames[None])
+            x = V.tokens_of(base.frame_encoder(frames[None]))
             self.raw = x.detach().float().view(33, 512)
             token = x.unflatten(-1, (-1, self.config.d_model))[:, 0]
             fused = base.fuse(token[:, None], {})[:, 0]

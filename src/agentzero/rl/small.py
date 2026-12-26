@@ -502,7 +502,7 @@ class SmallDriver(Driver2):
         base = self.policy.base
         weapon = torch.tensor([weapon_expert(base, main)], device=self.device)
         with torch.autocast("cuda", torch.bfloat16):
-            x = base.frame_encoder(frames[None])
+            x = V.tokens_of(base.frame_encoder(frames[None]))
             self.raw = x.detach().float().view(33, 512)
             x = x.unflatten(-1, (-1, self.config.d_model))
             token, newest = x[:, 0], x[:, 1:]

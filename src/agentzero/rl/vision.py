@@ -42,7 +42,7 @@ def extract(checkpoint: Path, out: Path) -> None:
     weights = {
         k[len("frame_encoder.") :]: v.clone().half() if v.is_floating_point() else v.clone()
         for k, v in saved["model"].items()
-        if k.startswith("frame_encoder.")
+        if k.startswith("frame_encoder.") and not k.startswith("frame_encoder.rays.")
     }
     torch.save(
         {
@@ -59,6 +59,12 @@ def extract(checkpoint: Path, out: Path) -> None:
         },
         out,
     )
+
+
+def tokens_of(coded: torch.Tensor) -> torch.Tensor:
+    """An encoder's output ``[N, ...]`` without the picture's map, which follows the
+    tokens where a policy has one (:mod:`agentzero.policy.around`)."""
+    return coded[:, : TOKENS * WIDTH]
 
 
 def load_encoder(path: Path, device: str) -> FrameEncoder:

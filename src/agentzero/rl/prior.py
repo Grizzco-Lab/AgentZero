@@ -24,6 +24,7 @@ from agentzero.policy.actions import (
     camera_as_gyro,
     joint_stick,
 )
+from agentzero.policy.around import RAYS
 from agentzero.policy.chunks import direct_probs
 from agentzero.policy.commit import Mode
 from agentzero.policy.future import load_any_policy, stream_for
@@ -62,8 +63,11 @@ class Driver:
     def _keep_tokens(self, _module, _input, output) -> None:
         output = output.detach().float()
         # Another checkpoint's encoder may have other sizes: then no tokens for the
-        # replay, which a run of plain jobs does without
-        self.raw = output.view(33, 512) if output.numel() == 33 * 512 else None
+        # replay, which a run of plain jobs does without. After them there may be the
+        # picture's map (agentzero.policy.around)
+        tokens = 33 * 512
+        known = output.numel() in (tokens, tokens + RAYS)
+        self.raw = output.flatten()[:tokens].view(33, 512) if known else None
 
     def start(self) -> None:
         """A new job: nothing seen, nothing drawn."""

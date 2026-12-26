@@ -1452,3 +1452,21 @@ def test_the_jobs_take_the_weapons_in_turn(tmp_path):
     choices.append(loop.next_choice("prior", fixed=True))
     assert [c.weapon for c in choices] == [25010, 23000]
     assert choices[0].seed == [1, 2, 3, 4]
+
+
+def test_the_driver_keeps_the_tokens_and_not_the_map():
+    import torch
+
+    from agentzero.policy.around import RAYS
+    from agentzero.rl.prior import Driver
+    from agentzero.rl.vision import tokens_of
+
+    driver = Driver.__new__(Driver)
+    tokens = torch.arange(33 * 512.0)[None]
+    with_map = torch.cat([tokens, torch.full((1, RAYS), -1.0)], 1)
+    for output in (tokens, with_map):
+        driver._keep_tokens(None, None, output)
+        assert torch.equal(driver.raw, tokens.view(33, 512))
+        assert torch.equal(tokens_of(output), tokens)
+    driver._keep_tokens(None, None, torch.zeros(1, 33 * 256))
+    assert driver.raw is None
