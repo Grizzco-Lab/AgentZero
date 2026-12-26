@@ -16,13 +16,18 @@ from agentzero.data.controller import BUTTON_NAMES
 from agentzero.policy.around import (
     ASPECT,
     LOOKED,
+    MARK,
+    MARKS,
     RAYS,
     TAN_HALF_FOV,
     TURN_REACH,
     TURN_STEP,
+    Mark,
     Rays,
     Turned,
+    facing,
     in_picture,
+    marks_of,
     places_round,
     remembered,
     turns,
@@ -48,6 +53,8 @@ from agentzero.policy.lessons import (
     delays_of,
     hands_of,
     into_water,
+    mark_loss,
+    marked,
     next_inputs,
     nowhere,
     paths,
@@ -57,12 +64,13 @@ from agentzero.policy.lessons import (
     shows,
     spots_loss,
     targets_of,
+    to_come,
     truth_of,
     waters,
     wet_ahead,
 )
 from agentzero.policy.pixel_train import LESSON_LOSSES, LESSON_PARTS
-from agentzero.policy.pixels import PixelLive
+from agentzero.policy.pixels import SHORTEST, PixelLive, cut_context
 from agentzero.policy.totals import (
     TOTAL_INDEX,
     held_runs,
@@ -70,16 +78,23 @@ from agentzero.policy.totals import (
     totals_loss,
 )
 from agentzero.rl.drill import (
+    BACK,
     BOMB,
+    EGG,
+    FLEE,
     MISSILE,
     PRESS,
+    PUT,
     PUTS,
     WALK,
     Drill,
     Falls,
     Weapon,
     ahead,
+    refuge,
+    towards,
     weapon_of,
+    wrap,
 )
 from agentzero.rl.rows import Player, Row
 from agentzero.rl.terrain import Terrain
@@ -234,6 +249,31 @@ def test_the_tide_comes_in_during_the_countdown():
     # and one as before: the same all the way
     same = [*rows, end, *count(9200, high, 1, wave=1)]
     assert (waters(same)[len(rows) :] == high).all()
+    # what will be under within three seconds is called water already
+    soon = dict(zip([r.f - 2000 for r in rows], to_come(rows, waters(rows)).tolist()))
+    assert np.isnan(soon[-900]) and soon[-800] == normal
+    assert soon[-400] == pytest.approx(12 + 6 * 150 / 500) and soon[-300] == high
+
+
+def test_a_beach_about_to_go_under_is_water_on_the_map():
+    class Slope(Beach):
+        def ground(self, x, z, feet):
+            return 11.0 - np.asarray(x) / 2  # up to the camera's right (x < 0)
+
+    rows = [
+        row(f, water_line=15.0, wave=0, timer_frames=6000 if f < 2000 else 5999)
+        for f in range(1184, 2002, 2)
+    ]
+    for r in rows:
+        r.players[0].position = np.array([0.0, 11.0, 0.0])
+    truth = truth_of(rows, np.full(3, 1500), Slope())  # 10.8 high; 12.96 three on
+    wet, under = (
+        np.unpackbits(truth[k])[: 24 * 6].reshape(24, 6) for k in ("wet", "under")
+    )
+    assert wet[6].tolist() == [1, 1, 0, 0, 0, 0] and not under[6].any()
+    assert wet[18].all() and under[18].tolist() == [1] * 6  # down to the left
+    t = targets_of(truth, np.zeros(1, int))
+    assert t.said[0, 6, :2].tolist() == [1, 1] and not (t.kind[0, 36:42] == 1).any()
 
 
 def test_a_mirrored_picture_has_its_truth_mirrored():
@@ -269,7 +309,8 @@ def maps_of(truth: Truth, seen: torch.Tensor) -> torch.Tensor:
     n = len(truth.said)
     seen = seen[..., None].float().expand(-1, -1, len(WATER_AT))
     looked = torch.cat([(truth.said - 0.5) * 12, seen], -1).flatten(1)
-    return torch.cat([looked, truth.moved.nan_to_num(), torch.zeros(n, 3)], -1)[None]
+    rest = torch.zeros(n, 3 + MARK)
+    return torch.cat([looked, truth.moved.nan_to_num(), rest], -1)[None]
 
 
 @pytest.mark.parametrize("turn", [0.0, 0.05, -0.05])
@@ -422,7 +463,8 @@ def truth_with(shore: torch.Tensor) -> Truth:
     hands = next_inputs({}, np.arange(n), alive.numpy())
     unknown = torch.full((n, 3), torch.nan)
     nothing = torch.full((n, 19, 6), -1.0)
-    return Truth(alive, said, shore, xy, kind, *hands, unknown, unknown, nothing)
+    mark = torch.tensor([0.0, 0.0, 1.0, -1.0]).repeat(n, 1)
+    return Truth(alive, said, shore, xy, kind, *hands, unknown, unknown, nothing, mark)
 
 
 def plan(x: float, y: float, turn: float = 0.0) -> torch.Tensor:
@@ -646,6 +688,117 @@ def test_a_policy_gains_the_heads_as_it_was_and_is_told_what_it_says():
     assert all(p.grad is None for p in told.round_head.parameters())
 
 
+def aimed(foe, yaw: float, pitch: float = -0.2, back=(0.0, 3.3, 6.2)) -> tuple:
+    """A film's frame with a Salmonid at ``foe``, the camera's pose as the maps have
+    it, and the turn to it (right and up) by the rules."""
+    one = film(4, foe, yaw=yaw)
+    one["view"][:, 1] = pitch
+    c, s = np.cos(pitch), np.sin(pitch)
+    side, high, behind = back
+    one["back"][:] = side, high * c + behind * s, behind * c - high * s
+    target = one["aims"][:1, 0].astype(float)
+    to_yaw, to_pitch = towards(one["back"][:1].astype(float), np.zeros((1, 3)), target)
+    pose = torch.tensor([[np.degrees(pitch), behind, high]], dtype=torch.float32)
+    return one, pose, -wrap(to_yaw - yaw)[0], (to_pitch - pitch)[0]
+
+
+@pytest.mark.parametrize("foe", [(1.0, 0.0, 9.0), (-3.0, 0.5, 4.0), (4.0, -0.5, 13.0)])
+def test_the_turn_to_what_is_at_a_place_of_the_picture(foe):
+    one, pose, right, up = aimed(foe, yaw=0.1)
+    truth = {f"drill_{k}": v for k, v in one.items()}
+    mark = marked(truth, np.zeros(1, int), np.ones(1, bool))
+    assert mark[0, 3] == 1 and mark[0, 2] == pytest.approx(np.hypot(foe[0], foe[2]))
+    way, rise = facing(*torch.from_numpy(mark)[:, :3].T, pose)
+    assert float(way) == pytest.approx(right, abs=0.005)
+    assert float(rise) == pytest.approx(up, abs=0.005)
+
+
+def test_whom_to_aim_at():
+    one = film(4, (0.0, 0.0, 9.0))
+    one["foes"][:, 1], one["kinds"][:, 1] = (1.0, 0.0, 6.0), 4  # a Steelhead, nearer
+    one["aims"] = one["foes"] + np.array([0.0, 0.7, 0.0], np.float32)
+    one["open"] = one["kinds"] >= 0
+    one["shot"] = one["kinds"] == 0
+    truth = {f"drill_{k}": v for k, v in one.items()}
+    rows, alive = np.zeros(1, int), np.ones(1, bool)
+    first = marked(truth, rows, alive)[0]
+    assert first[2] == pytest.approx(9)  # no shot hurts the other now
+    one["shot"][:] = one["open"]
+    assert marked(truth, rows, alive)[0, 2] == pytest.approx(np.hypot(1, 6))
+    one["foes"][:, 1, 2] = one["aims"][:, 1, 2] = -8.0  # behind the camera
+    assert marked(truth, rows, alive)[0].tolist() == first.tolist()
+    one["open"][:, 0] = False  # behind a wall
+    assert marked(truth, rows, alive)[0, 3] == 0
+    assert marked(truth, rows, ~alive)[0, 3] == marked({}, rows, alive)[0, 3] == -1
+
+
+def test_the_mark_is_learnt_from_the_cells():
+    torch.manual_seed(0)
+    grid, count = (12, 20), 64
+    cells, truth = torch.randn(count, 8, *grid) * 0.1, torch.zeros(count, 4)
+    truth[:, 0], truth[:, 1] = (torch.rand(2, count) * 1.6 - 0.8).unbind()
+    truth[:, 2], truth[:, 3] = 4 + 8 * torch.rand(count), torch.arange(count) % 4 > 0
+    at = ((truth[:, 1] + 1) * 6).long(), ((truth[:, 0] + 1) * 10).long()
+    there = truth[:, 3] > 0
+    k = torch.arange(count)[there]
+    # what the cell under it knows: that it is there, where in the cell, how far
+    cells[k, 0, at[0][there], at[1][there]] = 6.0
+    cells[k, 1, at[0][there], at[1][there]] = truth[there, 0] * 40 % 4 - 2
+    cells[k, 2, at[0][there], at[1][there]] = truth[there, 2] - 8
+    mark, pose = Mark(8, grid, 32), torch.tensor([[-10.0, 6.2, 3.3]]).expand(count, 3)
+    optimizer = torch.optim.Adam(mark.parameters(), 0.01)
+    first = None
+    for _ in range(300):
+        loss = mark_loss(*mark(cells, pose), truth, grid)
+        first = first or float(loss.detach())
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+    assert first > 5 and loss < 2.2
+    chance, way, rise, far = mark.taken(*mark(cells, pose), pose).detach().T
+    assert (chance[there] > 0.8).float().mean() > 0.9 and (chance[~there] < 0.5).all()
+    want = facing(*truth[there, :3].T, pose[there])
+    assert (way[there] - want[0]).abs().median() < np.radians(2)
+    assert (rise[there] - want[1]).abs().median() < np.radians(2)
+    assert (far[there] / truth[there, 2]).log().abs().median() < 0.2
+    # of a picture it knows nothing of nothing is asked
+    truth[:, 3] = -1
+    assert mark_loss(*mark(cells, pose), truth, grid) == 0
+
+
+def test_the_marks_of_the_newest_pictures():
+    rays = torch.zeros(2, 5, RAYS)
+    rays[:, :, -MARK] = torch.arange(5.0)
+    got = marks_of(rays).view(2, MARKS, MARK)
+    assert got[0, :, 0].tolist() == [2, 3, 4] and not got[:, :, 1:].any()
+    assert marks_of(rays[:, -1:]).view(2, MARKS, MARK)[0, :, 0].tolist() == [4, 4, 4]
+
+
+def test_a_policy_from_before_the_mark_reads_none():
+    model = ev13_model(truth=True).eval()
+    torch.nn.init.normal_(model.round_in.net[-1].weight)
+    old = {k: v for k, v in model.state_dict().items() if ".mark." not in k}
+    name = "round_in.net.0.weight"
+    old[name] = old[name][:, : -MARKS * MARK]
+    model.load_state_dict(old)
+    windows, newest = torch.randn(2, EV13.context, 32), torch.randn(2, 4, 32)
+    rays = torch.randn(2, EV13.context, RAYS)
+    other = rays.clone()
+    other[:, -1, -MARK:] += 1
+    want = model.window_read(windows, newest, rays=rays)
+    assert torch.equal(model.window_read(windows, newest, rays=other), want)
+    model.round_in.net[0].weight.data[:, -MARKS * MARK :] = 1
+    assert not torch.equal(model.window_read(windows, newest, rays=other), want)
+
+
+def test_some_windows_are_as_short_as_a_games_first():
+    gen = torch.Generator().manual_seed(0)
+    assert {cut_context(80, 0.0, gen) for _ in range(20)} == {80}
+    cut = [cut_context(80, 0.5, gen) for _ in range(400)]
+    assert 0.4 < np.mean([c == 80 for c in cut]) < 0.6
+    assert min(cut) >= SHORTEST and min(cut) < 10
+
+
 def command(f: int, buttons=(), stick=(2100, 1847), mode="teacher"):
     return {"f": f, "mode": mode, "buttons": list(buttons), "left_stick": stick}
 
@@ -739,6 +892,7 @@ def film(frames: int, foe, ink: float = 0.9, yaw: float = 0.0) -> dict:
         "falls": np.full((n, 6, 3), np.nan, np.float32),
         "basket": np.tile(np.array([0.0, 0.0, 30.0], np.float32), (n, 1)),
         "held": np.zeros(n, bool),
+        "errand": np.zeros(n, np.int8),
         "goal": np.full((n, 3), np.nan, np.float32),
         "fit": np.ones(n, bool),
     }
@@ -891,7 +1045,10 @@ def test_the_rules_fetch_an_egg_and_put_it_in():
     assert not nothing["says"].any()
     # an egg in sight ahead to the left, the basket behind it
     egg = np.tile(np.array([2.0, 0.0, 3.0], np.float32), (70, 1))
-    said = ahead(nobody | {"goal": egg}, np.array([0]), 60, plain_land())
+    errand = np.full(70, EGG)
+    said = ahead(
+        nobody | {"goal": egg, "errand": errand}, np.array([0]), 60, plain_land()
+    )
     assert said["says"].all() and not (said["puts"] | said["fires"]).any()
     x, z = walked(said, 0)
     assert np.hypot(x - 2, z - 3).min() < 0.8 and z[-1] > 5  # and on to the basket
@@ -899,6 +1056,7 @@ def test_the_rules_fetch_an_egg_and_put_it_in():
     # with one in hand near it: there, a press, and that is that
     basket = np.tile(np.array([0.0, 0.0, 7.0], np.float32), (70, 1))
     carries = nobody | {"goal": basket, "basket": basket, "held": np.ones(70, bool)}
+    carries["errand"] = np.full(70, PUT)
     at, pressed = np.zeros(3, int), np.array([0, 2, 200])
     said = ahead(carries, at, 60, plain_land(), pressed)
     (x, z), puts = walked(said, 0), said["puts"][0]
@@ -911,6 +1069,38 @@ def test_the_rules_fetch_an_egg_and_put_it_in():
     )
     assert said["puts"][:, 0].tolist() == [True, True, False]  # held too long: again
     assert said["puts"].sum(1).tolist() == [PRESS, PRESS - 2, PRESS]
+
+
+def test_the_rules_go_back_to_the_basket():
+    nobody = film(70, (np.nan, np.nan, np.nan)) | {"kinds": np.full((70, 8), -1)}
+    home = nobody | {"goal": nobody["basket"], "errand": np.full(70, BACK)}
+    said = ahead(home, np.array([0]), 60, plain_land())
+    x, z = walked(said, 0)
+    assert said["says"].all() and z[-1] > 8 and np.abs(x).max() < 1
+    near = np.tile(np.array([0.0, 0.0, 7.0], np.float32), (70, 1))
+    said = ahead(home | {"goal": near}, np.array([0]), 60, plain_land())
+    x, z = walked(said, 0)  # about it is near enough
+    assert 0.5 < z[-1] < 2 and not said["puts"].any()
+
+
+def test_the_rules_leave_the_beach_before_the_tide():
+    class Slope(Beach):
+        def ground(self, x, z, feet):
+            return np.broadcast_to(np.asarray(z) / 5, np.shape(x)).astype(float)
+
+        def steep(self, x, z, feet):
+            return np.zeros(np.shape(x), bool)
+
+    feet = np.array([0.0, 0.0, 0.0])
+    assert refuge(Slope(), feet, -1.0) is None  # it stays dry here
+    dry = refuge(Slope(), feet, 1.0)
+    assert dry == pytest.approx([0.0, 1.3, 6.5], abs=0.3)
+    assert refuge(Slope(), feet, 9.0) is None  # nowhere near
+    # and that before all else, with a Salmonid on the way
+    one = film(70, (0.0, 1.0, 5.0))
+    one |= {"goal": np.tile(dry, (70, 1)), "errand": np.full(70, FLEE)}
+    x, z = walked(ahead(one, np.array([0]), 60, Slope()), 0)
+    assert z[-1] > 6 and np.abs(x).max() < 1
 
 
 def played(seconds: float, foes=(), held: int = 0, basket=(0.0, 0.0, 30.0), attacks=()):
@@ -1013,6 +1203,31 @@ def test_the_rules_hands_are_labels():
     assert graded.nonzero()[:, 0].tolist() == sorted([zr, BUTTON_NAMES.index("zl")])
 
 
+def test_every_plan_aims_where_there_is_something_to_aim_at():
+    truth = truth_with(sea_to_the_right())
+    truth.played[:] = True
+    truth.sticks[..., :] = torch.tensor([2048.0, 2048.0 + 1400])  # straight ahead
+    truth.turn[:, 1:, 0] = 2.0
+    walks = torch.cat([plan(0.0, 1.0), plan(1.0, 0.0)], 1)[None]  # there, elsewhere
+
+    def learnt(**more):
+        plans = walks.clone().requires_grad_(True)
+        logits = torch.zeros(1, 1, AHEAD, direct_width(totals=True, plans=True))
+        scores = torch.zeros(1, 1, 2, requires_grad=True)
+        outputs = {"plans": plans, "scores": scores, "direct": logits}
+        labels = truth.labels() | {"ahead_graded": torch.ones(8)} | more
+        loss = totals_loss(outputs, labels, AHEAD, 0, "forward", 0.0, 1.0)
+        loss["totals"].backward()
+        way, turn = plans.grad[0, 0].abs().sum(1).split(2, -1)
+        return way.sum(-1) > 0, turn[:, 0], scores.grad[0, 0]
+
+    _, turn, _ = learnt()
+    assert turn[0] > 0 and turn[1] == 0  # the nearest alone
+    _, turn, better = learnt(ahead_aimed=True)
+    assert turn[0] == turn[1] > 0  # whichever way it walks
+    assert better[0] < 0 < better[1]  # and its walk alone says which is the nearest
+
+
 def lessons_in(folder, frames: int = 240):
     """A folder of one made-up game filmed for eight seconds, a teacher's."""
     make_video(folder / "film.mp4", frames / 30)
@@ -1051,6 +1266,11 @@ def test_a_lesson_reads_the_films_and_teaches_the_trunk(tmp_path):
     assert out["hands"] > 0 and not out["hands_stick"].requires_grad
     out["hands"].backward()
     assert model.plan_head.weight.grad.abs().sum() > 0
+    # as few pictures behind it as in a game's first seconds
+    lesson = Lesson(lessons, 6, 0, hands=hands, short=1.0)
+    for _ in range(4):
+        out = lesson.next(model, torch.device("cpu"))
+        assert out["round"] > 0 and all(torch.isfinite(v) for v in out.values())
 
 
 def test_a_resumed_run_gains_the_lessons_with_its_optimizer_state():

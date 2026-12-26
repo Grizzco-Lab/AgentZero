@@ -1166,6 +1166,8 @@ class EventPolicy(Policy):
         """:meth:`window_read`'s states and, with ``truth`` and ``rays``, what the
         policy says is round the player (:class:`~agentzero.policy.around.RoundHead`,
         logits ``[N, WAYS, SAID]``; else None), which the states hold."""
+        from agentzero.policy.around import marks_of
+
         context = windows.shape[1]
         parts = [windows]
         if newest is not None:
@@ -1188,7 +1190,7 @@ class EventPolicy(Policy):
             said = self.round_head(rays)
         states = states[:, context - 1]
         if said is not None:
-            states = states + self.round_in(states, said)
+            states = states + self.round_in(states, said, marks_of(rays))
         if self.experts is not None and weapon is not None:
             states = self.route(states, weapon.long())
         return states, said

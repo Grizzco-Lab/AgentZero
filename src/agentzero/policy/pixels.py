@@ -679,6 +679,21 @@ def clip_windows(tokens: torch.Tensor, length: int, stride: int = 1) -> torch.Te
     return tokens.unfold(1, length, stride).movedim(-1, 2)
 
 
+SHORTEST = 3
+"""The fewest positions a window is cut to (:func:`cut_context`)."""
+
+
+def cut_context(context: int, share: float, gen: torch.Generator) -> int:
+    """How many positions the windows of a training step have: all ``context`` or, in
+    a ``share`` of the steps, as few as at some moment of a game's first seconds,
+    when live play has seen no more (:data:`SHORTEST` and up). Always taught with
+    eight seconds behind it, the memory of what is round the player said for the first
+    six of every game that there was no water anywhere."""
+    if share <= 0 or torch.rand((), generator=gen) >= share:
+        return context
+    return int(torch.randint(SHORTEST, context, (), generator=gen))
+
+
 def position_frames(frames: torch.Tensor, every: int, count: int) -> torch.Tensor:
     """Consecutive frames ``[..., N, 3, H, W]`` (30 a second) as positions of
     ``count`` frames each, every ``every``-th: ``[..., P, count, 3, H, W]``

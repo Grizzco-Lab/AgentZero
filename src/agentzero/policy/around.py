@@ -89,10 +89,14 @@ TURN_BANDS = ((0, 10), (8, 18), (16, 25), (25, 39))
 how many), and which rows are laid over one another together."""
 
 LOOKED = WAYS * (SAID + len(WATER_AT))
-RAYS = LOOKED + len(MOVE_SCALE) + len(POSE)
+MARK = 5
+RAYS = LOOKED + len(MOVE_SCALE) + len(POSE) + MARK
 """The numbers of a picture's map: what it says of each way and whether the ground
 at each of the water's distances is in the picture, the step since the picture
-before, the pose."""
+before, the pose, and the :class:`Mark` in it."""
+
+MARKS = 3
+"""The newest pictures whose marks the hands are told: where it goes shows too."""
 
 FADES = (0.5, 2.0, 8.0)
 """Seconds over which a remembered picture fades, three memories side by side."""
@@ -293,12 +297,108 @@ class Turned(nn.Module):
         return own + out[:, 1:] * self.scale + F.pad(turn[:, None], (0, 2))
 
 
+class Mark(nn.Module):
+    """The Salmonid to face, in the picture: which of the trunk's cells show it, where
+    on the screen to aim at it and how far off the player it stands. The one the rules of
+    :mod:`agentzero.rl.drill` would, the nearest worth a shot. A way of the map is 15
+    degrees wide and the likeliest cells for an enemy lay 3 to 6 degrees off where to aim
+    at one; hands told nothing better were 6 degrees off half a second later, where not to
+    turn at all was as good. From the true place on the screen and how far off it is, a
+    small network tells the turn to 0.3 degrees (:func:`facing` does it by geometry)."""
+
+    def __init__(self, channels: int, grid: tuple[int, int], hidden: int = 128):
+        super().__init__()
+        self.grid = grid
+        rows, columns = grid
+        self.look = nn.Sequential(nn.LayerNorm(channels), nn.Linear(channels, hidden))
+        self.where = nn.Parameter(torch.zeros(1, rows * columns, hidden))
+        self.pose = nn.Linear(len(POSE), hidden)
+        self.net = nn.Sequential(nn.GELU(), nn.Linear(hidden, hidden), nn.GELU())
+        self.said = nn.Linear(hidden, 4)
+        self.none = nn.Linear(hidden, 1)
+        y = (torch.arange(rows) + 0.5) * 2 / rows - 1
+        x = (torch.arange(columns) + 0.5) * 2 / columns - 1
+        middle = torch.stack(torch.meshgrid(x, y, indexing="xy"), -1).flatten(0, 1)
+        self.register_buffer("middle", middle, persistent=False)  # each cell's
+        reach = torch.tensor([6 / columns, 6 / rows])  # three cells
+        self.register_buffer("reach", reach, persistent=False)
+        for name, value in (("start", POSE), ("scale", POSE_SCALE)):
+            self.register_buffer(name, torch.tensor(value), persistent=False)
+
+    def forward(
+        self, cells: torch.Tensor, pose: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """For the maps ``[N, C, rows, columns]`` of cameras in ``pose`` ``[N, 3]``: ``[N,
+        cells + 1]``, the logits of its being at each cell, row after row, or nowhere in
+        the picture; and ``[N, cells, 3]``: by each cell, where to aim (-1 to 1, right and
+        down) and the logarithm of how far off it stands."""
+        with torch.autocast(cells.device.type, enabled=False):
+            x = self.look(cells.float().flatten(2).transpose(1, 2)) + self.where
+            pose = (pose.detach().float() - self.start) / self.scale
+            x = self.net(x + self.pose(pose.clamp(-4, 4))[:, None])
+            chance, off, far = self.said(x).split([1, 2, 1], -1)
+            where = self.middle + self.reach * off
+            logits = torch.cat([chance[..., 0], self.none(x.mean(1))], 1)
+            return logits, torch.cat([where, far + math.log(8.0)], -1)
+
+    def taken(
+        self, logits: torch.Tensor, about: torch.Tensor, pose: torch.Tensor
+    ) -> torch.Tensor:
+        """``[N, 4]`` of what :meth:`forward` says: the chance of the likeliest place, by
+        the cells within two of its surest, and by these together the turn that puts the
+        reticle on it (:func:`facing`, from the camera's ``pose``) and how far off it
+        is."""
+        rows, columns = self.grid
+        chance = torch.softmax(logits, -1)[:, :-1]
+        best = chance.argmax(-1, keepdim=True)
+        at = torch.arange(rows * columns, device=logits.device)[None]
+        near = (at // columns - best // columns).abs() <= 2
+        near = near & ((at % columns - best % columns).abs() <= 2)
+        weight = chance * near
+        whole = weight.sum(-1, keepdim=True)
+        x, y, far = ((weight[..., None] * about).sum(1) / whole.clamp(min=1e-6)).T
+        far = far.clamp(-1, 4).exp()
+        return torch.stack([whole[:, 0], *facing(x, y, far, pose), far], -1)
+
+
+def facing(
+    x: torch.Tensor, y: torch.Tensor, far: torch.Tensor, pose: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """How far the camera has to turn to the right and up (radians) for its axis to meet
+    what a picture shows at ``x`` and ``y`` (-1 to 1, right and down) and what stands
+    ``far`` off the player (all ``[N]``), being in ``pose`` ``[N, 3]``: it swings round
+    the player as it turns (as :func:`agentzero.rl.drill.towards`)."""
+    pitch, behind, high = pose.float().unbind(-1)
+    pitch = torch.deg2rad(pitch)
+    right, up = x * TAN_HALF_FOV * ASPECT, -y * TAN_HALF_FOV
+    ahead, rise = (
+        pitch.cos() - up * pitch.sin(),
+        up * pitch.cos() + pitch.sin(),
+    )
+    # the ray from the camera leaves the circle of what is that far off here
+    square = (right.square() + ahead.square()).clamp(min=1e-4)
+    half = behind * ahead
+    root = (half.square() - square * (behind.square() - far.square())).clamp(min=0)
+    along = ((half + root.sqrt()) / square).clamp(min=0)
+    way = torch.atan2(along * right, along * ahead - behind)
+    height = high + along * rise
+    over = behind * pitch.sin() + high * pitch.cos()
+    back = behind * pitch.cos() - high * pitch.sin()
+    look = torch.zeros_like(pitch)
+    for _ in range(4):
+        cos, sin = look.cos(), look.sin()
+        flat = far + back * cos + over * sin
+        look = torch.atan2(height - over * cos + back * sin, flat)
+    return way, look - pitch
+
+
 def unmeasured(rays: nn.Module, state: dict, prefix: str, *_) -> None:
-    """The weights of a policy from before :class:`Turned` hold none of it: it starts
-    as it does, and the policy says what it said."""
-    prefix = f"{prefix}turned."
-    if rays.turned is not None and not any(k.startswith(prefix) for k in state):
-        state.update(rays.turned.state_dict(prefix=prefix))
+    """The weights of a policy from before :class:`Turned` or :class:`Mark` hold none of
+    it: it starts as it does, and the policy says what it said."""
+    for name, part in (("turned.", rays.turned), ("mark.", rays.mark)):
+        name = f"{prefix}{name}"
+        if part is not None and not any(k.startswith(name) for k in state):
+            state.update(part.state_dict(prefix=name))
 
 
 class Rays(nn.Module):
@@ -318,6 +418,7 @@ class Rays(nn.Module):
         super().__init__()
         rows, columns = grid
         self.places = PlacesHead(channels)
+        self.mark = Mark(channels, grid)
         self.pose = nn.Sequential(
             nn.LayerNorm(channels),
             nn.Linear(channels, 48),
@@ -409,9 +510,15 @@ class Rays(nn.Module):
             ways = self.ways + self.ray(torch.cat(parts, -1).flatten(2))
             every = self.look(cells.flatten(2).transpose(1, 2)) + self.where
             every = torch.cat([self.token(token.float())[:, None], every], 1)
+            with torch.no_grad():  # the hands learn from it, not it from the hands
+                found = self.mark(cells, pose)
+                chance, way, rise, far = self.mark.taken(*found, pose).unbind(-1)
+                near = chance / (1 + far / CLOSER)
+                mark = [chance, chance * way * 2, chance * rise * 4, near, far / 10]
         now = self.out(self.body(ways, every)).float()
         looked = torch.cat([now, seen], -1).flatten(1)
-        return torch.cat([looked, self.moved_of(cells, pose, frames), pose], -1)
+        moved = self.moved_of(cells, pose, frames)
+        return torch.cat([looked, moved, pose, torch.stack(mark, -1)], -1)
 
 
 def grey_of(frames: torch.Tensor) -> torch.Tensor:
@@ -424,16 +531,31 @@ def parts_of(rays: torch.Tensor) -> tuple[torch.Tensor, ...]:
     """The parts of maps ``[..., RAYS]``: what each picture says of the ways
     (``[..., WAYS, SAID]``, logits), whether the ground there is in it (``[..., WAYS,
     len(WATER_AT)]``), the step before it and its camera's pose (``[..., 3]``)."""
-    looked, moved, pose = rays.split([LOOKED, len(MOVE_SCALE), len(POSE)], -1)
+    looked, moved, pose = split(rays)[:3]
     looked = looked.unflatten(-1, (WAYS, SAID + len(WATER_AT)))
     return *looked.split([SAID, len(WATER_AT)], -1), moved, pose
+
+
+def split(rays: torch.Tensor) -> tuple[torch.Tensor, ...]:
+    """Maps ``[..., RAYS]`` in their four pieces, the last the :class:`Mark`'s."""
+    return rays.split([LOOKED, len(MOVE_SCALE), len(POSE), MARK], -1)
+
+
+def marks_of(rays: torch.Tensor) -> torch.Tensor:
+    """``[N, MARKS * MARK]``: the marks of the newest pictures of windows of maps ``[N,
+    T, RAYS]``, the oldest of them first (fewer pictures: the first again)."""
+    marks = split(rays[:, -MARKS:])[-1]
+    if marks.shape[1] < MARKS:
+        first = marks[:, :1].expand(-1, MARKS - marks.shape[1], -1)
+        marks = torch.cat([first, marks], 1)
+    return marks.flatten(1)
 
 
 def standing(rays: torch.Tensor, count: int) -> torch.Tensor:
     """Pictures' maps ``[N, RAYS]`` as windows of ``count`` of each, the player and
     the camera at rest."""
-    looked, moved, pose = rays.split([LOOKED, len(MOVE_SCALE), len(POSE)], -1)
-    rays = torch.cat([looked, torch.zeros_like(moved), pose], -1)
+    looked, moved, pose, mark = split(rays)
+    rays = torch.cat([looked, torch.zeros_like(moved), pose, mark], -1)
     return rays[:, None].expand(-1, count, -1)
 
 

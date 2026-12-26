@@ -145,6 +145,7 @@ from agentzero.policy.pixels import (
     WaveTokens,
     clip_source,
     clip_windows,
+    cut_context,
     epoch_clips,
     idm_tokens,
     mirror_,
@@ -547,6 +548,7 @@ def forward_clips(
     still_grad: float = 0.0,
     still_hide: float = 0.0,
     still_blind: float = 0.0,
+    context: int | None = None,
 ) -> tuple[dict, torch.Tensor | None]:
     """A step's forward pass: the clips' tokens, every ``stride``-th window's
     newest state and its outputs (``[B * W, 1, ...]`` each, as the running
@@ -557,7 +559,8 @@ def forward_clips(
     (bool ``[B * W]``) made still (:func:`still_windows`), the encodings of
     ``still_grad`` of them with gradients, ``still_hide`` of them without
     the player's figure and ``still_blind`` of them with the reader's tokens
-    alone; with a motion head, its outputs of each position among the outputs
+    alone; the windows cut to their last ``context`` positions
+    (:func:`~agentzero.policy.pixels.cut_context`); with a motion head, its outputs of each position among the outputs
     (``motion``, ``[B, L, lags, parts]``)."""
     c = model.config
     tokens, newest, rays = model.eye(rgb, idm, grad)
@@ -587,6 +590,9 @@ def forward_clips(
             still_hide,
             still_blind,
         )
+    if context is not None:
+        windows = windows[:, -context:]
+        rays = None if rays is None else rays[:, -context:]
     states = model.window_read(windows, newest, prefix, delay, route, rays)
     outputs = model.direct_outputs(states[:, None])
     if motion is not None:
@@ -1205,7 +1211,7 @@ def make_optimizer(
 LESSON_PARTS = ("round_head.", "round_in.", "frame_encoder.rays.")
 """The parameters of ``--lessons`` (:mod:`agentzero.policy.lessons`)."""
 
-LESSON_LOSSES = ("round", "places", "spots", "now", "pose", "moved")
+LESSON_LOSSES = ("round", "places", "spots", "mark", "now", "pose", "moved")
 """What a lesson teaches the eye (:meth:`~agentzero.policy.lessons.Lesson.next`)."""
 
 NEW_PARTS = ("idm_proj.", "encoder.", "flow.", "motion_head.", *LESSON_PARTS)
@@ -1640,6 +1646,13 @@ def main() -> None:
         help=f"the share of the training windows made still (ev6-still8's "
         f"{FREEZE_WHOLE:g}): every position the window's newest frame shown still, "
         "no differences in the motion stem, the player's next frames its targets",
+    )
+    parser.add_argument(
+        "--short",
+        type=float,
+        default=0.0,
+        help="the share of the steps whose windows are cut to some of their last "
+        "positions, as a game's are in its first seconds (the lessons' too)",
     )
     parser.add_argument(
         "--still-grad",
@@ -2180,7 +2193,11 @@ def main() -> None:
         if args.hands_weight:  # a drill's hands know no techniques
             hands = loss_args if args.hands == "coach" else (*loss_args[:3], 0.0, 1.0)
         lesson = Lesson(
-            films, args.lesson_moments, args.seed + state["step"], hands=hands
+            films,
+            args.lesson_moments,
+            args.seed + state["step"],
+            hands=hands,
+            short=args.short,
         )
         since = state["lessons_from"]
         print(
@@ -2264,6 +2281,7 @@ def main() -> None:
                     args.still_grad,
                     args.still_hide,
                     args.still_blind,
+                    cut_context(config.context, args.short, stills),
                 )
             losses = step_totals(outputs, labels)
             losses["total"] = losses["totals"]

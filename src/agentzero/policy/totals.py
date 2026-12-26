@@ -110,6 +110,11 @@ PATH_UNITS = {"stick": 3.0, "camera": 20.0}
 """Where Huber's loss turns linear for each path: three frames of a full push
 of the left stick, 20 pixels of the camera."""
 
+AIM_UNIT = 5.0
+"""Where it turns linear for a camera that has something to aim at (two degrees), at the
+slope the other paths' have there: under 20 pixels an error hardly counted, and a shot has
+to be within 12."""
+
 GROUP_WEIGHTS = {"buttons": 4.0, "others": 4.0, "stick": 0.5, "camera": 1.0}
 """Each group's weight: the totals' buttons (their mean, about 1 at the prior)
 and the other buttons (a frame's cross-entropy, as the IDM's), the stick's
@@ -502,7 +507,12 @@ def totals_loss(
     A teacher's labels (:mod:`agentzero.policy.lessons`) may say less than a
     player's: a chunk with a stick (or a camera) unknown at any frame, NaN, is
     not graded for it, and ``batch["ahead_graded"]`` (float ``[8]``) is 1 at the
-    totals' buttons the labels speak of (then the others are not graded)."""
+    totals' buttons the labels speak of (then the others are not graded). With
+    ``batch["ahead_aimed"]`` its camera goes where there is something to aim at,
+    whichever way it walks: every plan is graded for it, and the nearest is the one
+    whose stick is. Taught as a player's, the eight had shared out the aims among them:
+    the best was 2 degrees off half a second later and the one taken 7, where not to turn
+    at all was 6 off; and a plan taken for its way, off the water, aimed elsewhere."""
     from agentzero.idm.actions import STICK_RANGE
     from agentzero.policy.chunks import strip_windows
     from agentzero.policy.events import MOVE_FROM, split_direct
@@ -527,7 +537,7 @@ def totals_loss(
     held = take(batch["ahead_held"])  # [B, T', H + 1, 8]
     run = take(batch["ahead_run"]).long()
     total_index = on_device("total_index", q.device)
-    graded = batch.get("ahead_graded")
+    graded, aimed = batch.get("ahead_graded"), bool(batch.get("ahead_aimed", False))
     delay = batch.get("ahead_delay")
     after = None  # [B, T', H]: the frames graded (from each chunk's delay on)
     q_total = q[..., total_index]
@@ -600,13 +610,17 @@ def totals_loss(
         d_camera = path_distance(
             plans[..., 2:],
             camera[:, :, None].expand(each),
-            PATH_UNITS["camera"],
+            AIM_UNIT if aimed else PATH_UNITS["camera"],
             weights,
             both,
         )
         d_camera = d_camera * known[..., None]
+        if aimed:
+            d_camera = d_camera * (AIM_UNIT / PATH_UNITS["camera"])
         d_stick = d_stick * steered[..., None]
-        joint = GROUP_WEIGHTS["stick"] * d_stick + GROUP_WEIGHTS["camera"] * d_camera
+        joint = GROUP_WEIGHTS["stick"] * d_stick
+        if not aimed:
+            joint = joint + GROUP_WEIGHTS["camera"] * d_camera
         best = joint.detach().argmin(-1)  # [B, T']
 
         def picked(x):  # the best plan's of [B, T', K, ...]
@@ -616,13 +630,12 @@ def totals_loss(
         losses["totals_stick"] = (
             picked(d_stick) * steered
         ).sum() / steered.sum().clamp(min=1)
-        losses["totals_camera"] = (picked(d_camera) * known).sum() / known.sum().clamp(
-            min=1
-        )
+        d_camera = d_camera.mean(-1) if aimed else picked(d_camera)
+        losses["totals_camera"] = (d_camera * known).sum() / known.sum().clamp(min=1)
         ce = F.cross_entropy(
             outputs["scores"].float().flatten(0, 1), best.flatten(), reduction="none"
         ).view_as(best)
-        shown = known | steered  # a plan is nearest to something
+        shown = steered if aimed else known | steered  # a plan is nearest to something
         losses["totals_scores"] = (ce * shown).sum() / shown.sum().clamp(min=1)
         pushed = (stick.norm(dim=-1) >= MOVE_FROM / STICK_RANGE).float()
         bce = F.binary_cross_entropy_with_logits(

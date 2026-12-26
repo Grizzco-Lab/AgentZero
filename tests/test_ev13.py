@@ -482,6 +482,15 @@ def test_ev13_live_play_reads_the_window_training_reads_and_commits():
     assert torch.allclose(
         live["plans"][0, 0, 0], trained["plans"][0, 0, best], atol=1e-4
     )
+    # a window cut short is what a game has shown by then
+    early = stream_for(model)
+    early.weapon = 2
+    with torch.no_grad():
+        cut, _ = forward_clips(model, clip, None, route=torch.tensor([2]), context=4)
+        for n, frame in enumerate(frames[18:]):
+            live = early.step(frame, index=n)
+    assert not torch.allclose(cut["direct"], trained["direct"], atol=1e-3)
+    assert torch.allclose(live["direct"], cut["direct"], atol=1e-4)
     # committed: BID and the soft mask, the last plan's frames given as done
     stream.mode = Mode("bid", "bid", 0.9, 1.0, delay=2, mask=True)
     with torch.no_grad():
