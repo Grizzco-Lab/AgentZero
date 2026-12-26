@@ -2,6 +2,7 @@
 
 import json
 import struct
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -1410,3 +1411,27 @@ def test_the_accelerometer_tilts_with_the_gyro():
     assert (x, z) == (3547, 2048)
     line = Action(gyro=(21, -28, 4), accel=(x, 0, z)).line()
     assert json.loads(line)["accel"] == [3547, 0, 2048]
+
+
+def test_a_coach_takes_the_controller_in_turn():
+    from agentzero.rl.train import Relay
+
+    class Teacher:
+        rows = 0
+
+        def new_job(self):
+            self.rows = 0
+
+        def answer(self, raw):
+            self.rows += 1
+            return {"buttons": ["zr"], "left_stick": [2100, 3000]}
+
+    teacher = Teacher()
+    relay = Relay(teacher, np.random.default_rng(0), (2.0, 2.0), (1.0, 1.0))
+    rows = [SimpleNamespace(f=f, raw=b"") for f in range(1000, 1000 + 6 * 60)]
+    actions = [relay.look(row) for row in rows]
+    assert teacher.rows == len(rows)  # it sees every row, whoever plays
+    held = [a is not None for a in actions]
+    assert held == ([False] * 120 + [True] * 60) * 2
+    assert actions[120].buttons == ["zr"] and actions[120].left_stick == (2100, 3000)
+    assert relay.taken == 2 and 116 <= relay.presents <= 120

@@ -81,6 +81,8 @@ QUIET_XID_NAME = "name=GUI.RenderLoop"
 QUIET_XIDS = {13, 31}
 SAVE_EVERY_S = 180.0
 """A trainer that crashes loses this much at most; the emulator's crash nothing."""
+COACH = "teacher"
+"""What the log calls a coach's commands (:data:`agentzero.policy.lessons.TEACHER`)."""
 STOP_PATIENCE_S = 150.0
 """How long a STOP file lets the job under way go on."""
 FRAMES_PER_ROW = 2
@@ -102,6 +104,40 @@ def to_action(continuous: np.ndarray, buttons: np.ndarray) -> C.Action:
         right_stick=(stick(STICK_REST[1][0], rx), STICK_REST[1][1]),
         gyro=tuple(int(v) for v in np.rint(gyro)),
     )
+
+
+class Relay:
+    """A game the policy shares with a coach (``--coach``: ``grizzco-bot serve``): the
+    policy plays some seconds, then the coach the next, in turn. What the coach does from
+    where the policy left it is what the policy lacks: recordings of good play hold few of
+    the states it gets itself into. The coach sees every row, whoever plays."""
+
+    def __init__(self, teacher, rng: np.random.Generator, policy_s, coach_s):
+        self.teacher = teacher
+        self.rng = rng
+        self.spans = {False: policy_s, True: coach_s}
+        self.holds = False  # the coach has the controller
+        self.until: int | None = None  # the present of the next change
+        self.taken = 0
+        self.presents = 0  # held by the coach
+        self.before: int | None = None
+        teacher.new_job()
+
+    def look(self, row) -> C.Action | None:
+        """The coach's action for this row where it has the controller."""
+        from agentzero.rl.small import numbers_of
+
+        if self.until is None or row.f >= self.until:
+            if self.until is not None:
+                self.holds = not self.holds
+                self.taken += self.holds
+            low, high = self.spans[self.holds]
+            self.until = row.f + int(60 * self.rng.uniform(low, high))
+        line = self.teacher.answer(row.raw)
+        if self.holds and self.before is not None:
+            self.presents += min(row.f - self.before, 8)
+        self.before = row.f
+        return numbers_of(line)[2] if self.holds else None
 
 
 def as_tensors(o: O.Obs, vision: torch.Tensor | None, device: str) -> dict:
@@ -437,6 +473,7 @@ class Loop:
             lab_frames=None if args.no_lab else C.E / "frames-lab.sock",
             resolution_scale=args.resolution_scale,
             emulator=args.emulator_build,
+            textures=args.textures,
         )
         self.jobs_dir = J.prepare(self.out / "jobs", args.replay.parent / f"{self.out.name}-jobs")
         self.store = J.VideoStore(
@@ -452,6 +489,7 @@ class Loop:
         self.env = Environment(paths, args.procon, self.say)
         self.env.stop_check = self.stop_check
         self.env.on_wrong_scene = self.wrong_scene
+        self.teacher = None
         self.signalled = False
         for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             signal.signal(number, self.on_signal)
@@ -589,6 +627,37 @@ class Loop:
             time.sleep(0.001)
         raise Crash("no state rows")
 
+    def relay(self) -> Relay | None:
+        """Who shares the next game with the policy: with ``--coach`` its program."""
+        a = self.args
+        if a.coach is None:
+            return None
+        if self.teacher is None:
+            from agentzero.rl.small import Teacher
+
+            header = self.env.state.header_bytes
+            self.teacher = Teacher(a.coach, a.coach_grid, header, tuple(a.coach_args.split()))
+        return Relay(self.teacher, self.rng, a.policy_seconds, a.coach_seconds)
+
+    def next_frame(self, number: int, relay: Relay | None, log: J.JobLog) -> int | None:
+        """The next present the loop looks at. A coach looks at each before it too."""
+        frames = self.env.frames
+        last = number + FRAMES_PER_ROW - 1
+        if relay is None:
+            return frames.wait_newer(last, NO_FRAME_S)
+        while True:
+            n = frames.wait_newer(number, NO_FRAME_S)
+            if n is None:
+                return None
+            row = self.fresh_row(n)
+            action = relay.look(row)
+            if action is not None:
+                self.env.pad.send(action)
+                log.action(row, action, COACH)
+            if n > last:
+                return n
+            number = n
+
     def episode(self, mode: str, log: J.JobLog) -> dict:
         """One job from the hand-over to its end: dying, the job's end, or the cap. A
         row is read every 2 presents, for the job's log and the reward; the policy decides
@@ -624,6 +693,7 @@ class Loop:
         go_f, go_t = None, None  # GO itself, from which seconds alive count
         steps = 0
         tilt = C.Tilt()
+        relay = self.relay()
         gaps, latencies, skips = [], [], []
         cleared = False
         first_wave_banked = 0
@@ -634,7 +704,7 @@ class Loop:
         stop_seen: float | None = None
         looks = 0
         while True:
-            n = frames.wait_newer(number + FRAMES_PER_ROW - 1, NO_FRAME_S)
+            n = self.next_frame(number, relay, log)
             if n is None:
                 raise Crash(f"no frame for {NO_FRAME_S} s")
             t_pick = time.monotonic()
@@ -771,11 +841,14 @@ class Loop:
 
             cont, press = self.pick(o, tokens, mode)
             action = to_action(cont, press)
-            pitch = (action.gyro[1] - GYRO_REST[1]) * GYRO_LSB_DPS
-            action.accel = tilt.read(float(pitch), row.f)
-            env.pad.send(action)
+            if relay is not None and relay.holds:
+                tilt = C.Tilt()  # the coach holds the controller level
+            else:
+                pitch = (action.gyro[1] - GYRO_REST[1]) * GYRO_LSB_DPS
+                action.accel = tilt.read(float(pitch), row.f)
+                env.pad.send(action)
+                log.action(row, action, mode)
             measures.action(press, self.args.frames_per_decision)
-            log.action(row, action, mode)
             latencies.append(time.monotonic() - t_pick)
 
             last = np.concatenate([press.astype(np.float32), cont])
@@ -826,6 +899,7 @@ class Loop:
             "frames_between_decisions": _spread(skips),
             "decision_ms": _spread([v * 1000 for v in latencies]),
             "prior_ms": _spread(prior_ms),
+            **({"coach_took": relay.taken, "coach_s": round(relay.presents / 60, 1)} if relay else {}),
             **measures.result(),
         }
 
@@ -1199,6 +1273,12 @@ def main() -> None:
     parser.add_argument("--residual", action="store_true", help="with --prior: learn a residual on it, KL to it")
     parser.add_argument("--plain-jobs", type=int, default=0, help="first these jobs of the prior with no noise")
     parser.add_argument("--stop-after-jobs", type=int, default=0)
+    parser.add_argument("--coach", type=Path, help="a bot (grizzco-bot) that takes the controller for a while, over and over")
+    parser.add_argument("--coach-grid", type=Path, help="the stage's height map it reads")
+    parser.add_argument("--coach-args", default="", help="its further arguments")
+    parser.add_argument("--policy-seconds", type=float, nargs=2, default=(1.0, 5.0), help="how long the policy plays, from and to")
+    parser.add_argument("--coach-seconds", type=float, nargs=2, default=(4.0, 8.0), help="and then the coach")
+    parser.add_argument("--textures", type=Path, help="the emulator's texture socket, for a coach that reads the map of ink")
     parser.add_argument("--emulator-build", default="ryubing-next3")
     parser.add_argument("--frames-per-decision", type=int, default=FRAMES_PER_DECISION)
     parser.add_argument("--all-video", action="store_true", help="keep every job's video")
@@ -1222,7 +1302,7 @@ def main() -> None:
     parser.add_argument("--collect-tokens", type=int, default=0, help="keep this many frames' raw tokens")
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
-    for name in ("out", "replay", "procon", "lab", "proxy", "encoder", "pca", "prior"):
+    for name in ("out", "replay", "procon", "lab", "proxy", "encoder", "pca", "prior", "coach", "coach_grid"):
         value = getattr(args, name)
         if value is not None:
             setattr(args, name, value.resolve())
@@ -1239,6 +1319,8 @@ def main() -> None:
         raise
     finally:
         loop.env.down()  # never an emulator left without its run
+        if loop.teacher is not None:
+            loop.teacher.close()
 
 
 if __name__ == "__main__":
