@@ -724,3 +724,62 @@ plan goes. Taught with the true map for 1,200 steps, on moments of games held ba
 (Danger is `drill.danger`: how near the Salmonids would come, and how deep that leads
 into what comes down; standing still 4.0, any way 3.2.) Told the policy's state as well it did worse (0.64): it learnt
 the films' habits. The water a plan leads to counts within 1.1 seconds now, not 1.9.
+
+## What its teacher knew and it could not (26 December, noon)
+
+The next ones, ten games each with the same seeds (seconds with their standard error):
+
+| | alive | kills | drowned |
+|---|---|---|---|
+| the run's first epoch (`ev13r3`) | 14.1 s | 0.2 | 6 |
+| what the section before taught (`s8`) | 24.0 ± 4.9 s | 2.9 | 0 |
+| the same with the game's own memory for its eye | 26.8 ± 7.4 s | 5.1 | 0 |
+| taught on from its own games, twice (`s10`) | 27.3 ± 6.4 s | 3.1 | 1 |
+| hands of the labels below, the game's own memory for their eye | 44.0 ± 9.2 s | 9.3 | 0 |
+| and taught with the camera swung aside, on the eye of `s10` | 26.5 ± 5.0 s | 6.2 | 0 |
+| the rules, which know of all | 50.8 ± 9.2 s | 14.9 | 0 |
+| the rules, which know of those a player can | 48.9 ± 9.1 s | 10.6 | 1 |
+
+With a perfect eye the hands had been no better than with their own, so the hands were at
+fault, or what they were taught.
+
+**The label turned to those it could not see.** The rules turned to the nearest Salmonid
+there was. In 46% of the moments with one in the picture that was another, behind the
+player or behind the stage, and nothing the policy sees tells of it: it learnt the middle
+of the two. `Sight` says now whom a player can know of: who is in the picture and not
+behind the stage, who was within the last three seconds (`IN_MIND`), and one that has just
+struck from close by. With nobody known the rules look round. They play as well so.
+
+**What the map did not say.** On 1,312 held-back moments of danger, a head taught which way
+to go from the true map alone:
+
+| the map says | goes where the rules go | danger there |
+|---|---|---|
+| the water, the Salmonids, the basket | 0.71 | 1.76 |
+| and how far each way is open | 0.75 | 1.56 |
+| and what comes down there | 0.82 | 1.14 |
+| the rules | 1 | 1.1 |
+
+So each way has 8 more answers: whether it is shut (`SHUT`) and whether something comes down
+on it (`FALLS`: missiles, bombs, a Steel Eel's showers) within 1.5, 3, 5 and 8 units.
+
+**The stick was let go.** Plans are means, and the middle of two pushes is a short one: the
+stick was full 0.60 of the time, the rules' always. A push that is meant (`StickSmoother`'s
+`turns`) is now a full one, and turns instead of shrinking: 0.99.
+
+**Close to its target the aim came no closer.** Asked 30 times a second about a Salmonid that
+stands still, with a picture two frames old (`aimloop.py`, offline), the hands were within 5
+degrees of it in 0.18 of the moments a second and a half later, the rules in all: they went by
+the rest of the state as much as by the mark, and an error of two degrees cost them little.
+`swung` teaches four in five of these moments as they would be with the camera swung aside,
+and the first ten frames of a plan's turn are graded to a pixel (`AIM_FINE`): 0.78. In play,
+on the old eye, the reticle lay on a target in reach twice as often (0.24 of the time for
+0.12), and it killed twice as many. It lived no longer.
+
+**What keeps it from dodging is the map.** Of 386 held-back moments with a Salmonid within 5
+units the way it says to go is right in 0.46 by its own map, 0.66 by the true one; with the
+true bosses alone 0.60, the true water alone 0.50, the true lessers alone 0.45. Of all
+moments (0.61, and 0.69) it is the basket it misses (0.68 with that alone): it does not
+recognize the place it is at. And the plan it then takes goes that way less often than it
+says, 0.35 by its own map. The scores are taught the next two seconds; `--prior-heed 3` counts
+the way three times and makes that 0.43 (by the true map 0.62 and 0.71).
