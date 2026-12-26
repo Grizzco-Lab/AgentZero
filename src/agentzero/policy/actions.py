@@ -568,7 +568,8 @@ class FairDraws:
 
     A chance of 0.7 so takes 0.4 seconds to be taken up. Whom the rules of
     :mod:`agentzero.rl.drill` taught to fire has the reticle on an enemy for less:
-    what is likelier than ``sure`` is done at once (1: only what is certain)."""
+    what is likelier than ``sure`` is done at once and kept up (1: only what is
+    certain)."""
 
     def __init__(
         self, count: int, rng: np.random.Generator | None = None, sure: float = 1.0
@@ -589,6 +590,7 @@ class FairDraws:
         other = np.where(self.held, 1 - p, p)
         change = 1 - (1 - other / d) ** frames
         change = np.where(other >= self.sure, 1.0, change)
+        change = np.where(1 - other >= self.sure, 0.0, change)
         self.held = self.held ^ (self.rng.random(len(p)) < change)
         return self.held.copy()
 

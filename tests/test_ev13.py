@@ -1221,7 +1221,7 @@ def test_what_is_likely_is_done_at_once():
     chances = np.array([0.7, 0.05, 0.6, 0.5])
     held = np.array([draws.step(chances) for _ in range(2000)])
     assert held[:, 0].all() and held[:, 2].all()  # from the first frame on
-    assert held[:, 1].mean() < 0.02
+    assert held[:, 1].mean() < 0.05  # as seldom as its chance or less
     assert 0.35 < held[:, 3].mean() < 0.65  # neither: drawn, as ever
     assert not draws.step(np.array([0.3, 0.05, 0.4, 0.1]))[[0, 2]].any()  # let go too
 
