@@ -25,7 +25,7 @@ import subprocess
 import threading
 import time
 from collections import Counter, deque
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 # Before torch: its kernels loaded as used, about 300 MB less of the little there is
@@ -643,13 +643,17 @@ class Loop:
         return Relay(self.teacher, self.rng, a.policy_seconds, a.coach_seconds)
 
     def send(self, action: C.Action, row, log: J.JobLog, mode: str, tilts: bool = True) -> None:
-        """A command to the game and into the log, the controller tilting with it."""
+        """A command to the game, the controller tilting with it, and into the log."""
+        sent = action
         if tilts:
-            pitch = (action.gyro[1] - GYRO_REST[1]) * GYRO_LSB_DPS if action.gyro else 0.0
-            action.accel = self.tilt.read(float(pitch), row.f)
+            _, pitch, turn = (np.array(action.gyro or GYRO_REST) - GYRO_REST) * GYRO_LSB_DPS
+            accel = self.tilt.read(float(pitch), row.f)
+            roll, yaw = self.tilt.upright(float(turn))
+            gyro = GYRO_REST + np.array((roll, pitch, yaw)) / GYRO_LSB_DPS
+            sent = replace(action, accel=accel, gyro=tuple(int(v) for v in np.rint(gyro)))
         else:
             self.tilt = C.Tilt()
-        self.env.pad.send(action)
+        self.env.pad.send(sent)
         log.action(row, action, mode)
 
     def next_frame(self, number: int, relay: Relay | None, log: J.JobLog) -> int | None:

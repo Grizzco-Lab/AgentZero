@@ -326,7 +326,9 @@ close to it, and the deadzone in the input profile covers the difference."""
 
 @dataclass
 class Action:
-    """One decision as the controller sees it, in raw units."""
+    """One decision as the controller sees it, in raw units. One with a tilt (``accel``)
+    is all there is: of a line mixed with a person's controller the replay port keeps
+    that one's accelerometer, and with nobody there it lies flat."""
 
     buttons: list[str] = field(default_factory=list)
     left_stick: tuple[int, int] | None = None
@@ -337,7 +339,7 @@ class Action:
     def line(self) -> bytes:
         if not BUTTONS_ALLOWED.issuperset(self.buttons):
             raise ValueError(f"the policy may not press {self.buttons}")
-        out: dict = {"buttons": list(self.buttons), "mix": True}
+        out: dict = {"buttons": list(self.buttons), "mix": self.accel is None}
         if self.left_stick is not None:
             out["left_stick"] = list(self.left_stick)
         if self.right_stick is not None:
@@ -350,7 +352,7 @@ class Action:
 
 
 class Tilt:
-    """What the accelerometer reads of a controller that its gyro tilts.
+    """A controller that its gyro tilts: what its accelerometer reads, and how it turns.
 
     The game holds the two against each other. With the stand-in's own reading, a
     controller that lies flat whatever its gyro says, it drew the camera back to level
@@ -376,6 +378,13 @@ class Tilt:
         self.at, self.rate = f, rate
         a = math.radians(self.angle)
         return -round(math.sin(a) * self.G), 0, round(math.cos(a) * self.G)
+
+    def upright(self, turn: float) -> tuple[float, float]:
+        """The gyro's roll and yaw, degrees a second, as it turns by ``turn`` about the
+        upright, as a person does. Turned about its own axis what it is tilted goes into
+        roll, and the camera with it back to level."""
+        a = math.radians(self.angle)
+        return -math.sin(a) * turn, math.cos(a) * turn
 
 
 class Pad:

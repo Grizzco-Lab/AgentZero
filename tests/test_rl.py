@@ -1409,8 +1409,26 @@ def test_the_accelerometer_tilts_with_the_gyro():
     assert tilt.read(-400.0, 160) == (-2048, 0, 3547)  # held there
     x, _, z = tilt.read(0.0, 220)  # no farther than a hand goes, the other way
     assert (x, z) == (3547, 2048)
-    line = Action(gyro=(21, -28, 4), accel=(x, 0, z)).line()
-    assert json.loads(line)["accel"] == [3547, 0, 2048]
+    line = json.loads(Action(gyro=(21, -28, 4), accel=(x, 0, z)).line())
+    assert line["accel"] == [3547, 0, 2048]
+    assert not line["mix"]  # mixed with a controller lying flat, that one's would count
+    assert json.loads(Action(gyro=(21, -28, 4)).line())["mix"]
+
+
+def test_a_tilted_controller_turns_about_the_upright():
+    """What the gyro says and what the accelerometer reads are one controller's: the
+    upright, carried along by the gyro, stays where the accelerometer has it."""
+    from agentzero.rl.console import Tilt
+
+    tilt, up = Tilt(), np.array([0.0, 0.0, 1.0])
+    for f, (pitch, turn) in enumerate([(-90.0, 0.0)] * 20 + [(0.0, 200.0)] * 60 + [(60.0, -90.0)] * 30):
+        read = np.array(tilt.read(pitch, f)) / Tilt.G
+        assert np.allclose(up, read, atol=0.01)
+        roll, yaw = tilt.upright(turn)
+        rate = np.radians([roll, pitch, yaw])
+        for _ in range(10):
+            up = up - np.cross(rate, up) / 600
+    assert abs(tilt.angle) < 30.1 and np.hypot(roll, yaw) == pytest.approx(90.0)
 
 
 def test_a_coach_takes_the_controller_in_turn():
