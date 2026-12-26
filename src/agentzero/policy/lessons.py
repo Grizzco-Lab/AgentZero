@@ -136,8 +136,9 @@ Flipper-Flopper are not). Measured on pictures cut out to one scale."""
 UNKNOWN = ((2.0, 2.5, 3.0, 0),)
 """Any other's."""
 
-EEL, EEL_BODY = 11, (1.4, 1.5, 1.6, 1)
-"""The state's attacks that are points of a Steel Eel's body, and what is there."""
+EEL, EEL_BODY = 11, (0.0, 0.95, 0.75, 1)
+"""The state's attacks that are points of a Steel Eel's body, each the middle of one of
+its showers, and what is there."""
 
 MOST_SPOTS = 48
 """Ellipses kept of a picture, those of the nearest Salmonids first."""
