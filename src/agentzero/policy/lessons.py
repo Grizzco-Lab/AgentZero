@@ -98,27 +98,80 @@ FIGURE_BOX = (0.12, -0.1, 0.65)
 bottom, of the picture's from -1 to 1."""
 
 
+WAVE_FRAMES = 6000
+"""What a wave's timer reads until it begins (the game's 60 a second)."""
+
+COUNTDOWN = 816
+"""Frames from where the harness hands a game over, the player on the ground,
+to its first wave's beginning."""
+
+TIDE_TURNS = (650, 150)
+"""The frames before a wave begins between which its tide comes in."""
+
+
 # The truth of a game
 
 
-def _row(r, terrain) -> dict[str, np.ndarray] | None:
-    """A state row's truth, a row of :func:`truth_of`'s (None: the player is
-    dead or in the water)."""
+def waters(rows: list) -> np.ndarray:
+    """How high the water stands at each of a game's state rows, NaN where that
+    is not known. A row has its wave's tide from the start of the countdown to
+    it, but the water moves during the countdown: a high tide floods a beach
+    that people still walk on. How it comes in was fitted to where 280 of the
+    harness's players went under before their first wave (their feet end 2.6
+    below the surface): evenly over :data:`TIDE_TURNS`. No other change of the
+    water was measured, so rows while it lasts are not known."""
+    from agentzero.rl.rows import SPAWNING_GROUNDS, WATER_LINES
+
+    f, wave, timer = (
+        np.array([getattr(r, k) for r in rows], np.int64)
+        for k in ("f", "wave", "timer_frames")
+    )
+    line = np.array([r.water_line for r in rows], float)
+    stage = WATER_LINES.get(rows[0].stage, WATER_LINES[SPAWNING_GROUNDS])
+    on = (timer > 0) & (timer < WAVE_FRAMES)
+    out = np.where(on, line, np.nan)
+    for w in np.unique(wave[timer == WAVE_FRAMES]):
+        count = (timer == WAVE_FRAMES) & (wave == w)
+        begun, last = f[on & (wave == w)], line[wave == w - 1]
+        begins = begun[0] if len(begun) else f[count][0] + COUNTDOWN
+        old = stage[1] if w == 0 else last[-1] if len(last) else np.nan
+        first, done = TIDE_TURNS
+        come = np.clip((f - begins + first) / (first - done), 0, 1)
+        if (old, line[count][0]) == stage[1:]:
+            level = old + come * (line - old)
+        else:
+            level = np.where(come == 0, old, np.where(come == 1, line, np.nan))
+            level = np.where(line == old, line, level)
+        landed = (w > 0) | (f >= begins - COUNTDOWN - 10)  # flown in until then
+        out = np.where(count & landed, level, out)
+    for w in np.unique(wave[on]):  # the end of a wave, its water still there
+        over = (timer == 0) & (wave == w) & (f > f[on & (wave == w)][-1])
+        out = np.where(over, line, out)
+    return out
+
+
+def _row(r, water: float, terrain) -> dict[str, np.ndarray] | None:
+    """A state row's truth, a row of :func:`truth_of`'s, the water standing at
+    ``water`` (None: the player is dead or in the water)."""
     from agentzero.rl.reward import is_dead
     from agentzero.rl.terrain import camera_yaw
 
     me = r.player.position
-    if r.player.hp <= 0 or is_dead(r) or me[1] < r.water_line - 0.2:
+    if r.player.hp <= 0 or is_dead(r) or me[1] < water - 0.2:
         return None
     yaw = camera_yaw(r.rotation)
     half = np.array((r.tan_half_fov * r.aspect, r.tan_half_fov))
 
     def seen(p, up=0.0):
-        v = (p + np.array((0, up, 0)) - r.camera_position) @ r.rotation.T
+        p = p + np.array((0, up, 0))
+        v = (p - r.camera_position) @ r.rotation.T
         ahead = -v[..., 2]
         xy = np.stack([v[..., 0], -v[..., 1]], -1)
         xy = xy / np.maximum(ahead, 0.3)[..., None] / half
         xy[ahead <= 0.3] = 9
+        look = (np.abs(xy) < 1).all(-1)
+        look[look] = terrain.hides(r.camera_position, p[look])
+        xy[look] = 9  # behind the stage
         return xy.clip(-9, 9)
 
     def way(p):
@@ -135,13 +188,13 @@ def _row(r, terrain) -> dict[str, np.ndarray] | None:
     def ground_at(far):
         x, z = me[0] + np.sin(ways) * far, me[2] + np.cos(ways) * far
         ground = terrain.ground(x, z, me[1])
-        return x, z, ground, ~(ground >= r.water_line)
+        return x, z, ground, ~(ground >= water)
 
     steps = np.arange(SHORE_STEP, SHORE_FAR + SHORE_STEP / 2, SHORE_STEP)
     sea = ground_at(steps)[3]
     shore = np.where(sea.any(1), steps[sea.argmax(1)] - SHORE_STEP / 2, 2 * SHORE_FAR)
     x, z, ground, wet = ground_at(np.array(WATER_AT))
-    y = np.where(wet, r.water_line, ground)
+    y = np.where(wet, water, ground)
     foes = np.full((MOST_FOES, 5), np.nan)
     alive = [s for s in r.salmonids or () if any(h > 0 for h in s.hp)]
     found, p = nearest(alive, MOST_FOES)
@@ -152,7 +205,7 @@ def _row(r, terrain) -> dict[str, np.ndarray] | None:
     basket = np.full(4, np.nan)
     if r.basket is not None:
         p = np.asarray(r.basket, float)
-        basket[:] = (*way(p), *seen(p, 1.0))
+        basket[:] = (*way(p), *seen(p[None], 1.0)[0])
     return {
         "wet": wet,
         "shore": shore,
@@ -167,13 +220,14 @@ def truth_of(rows: list, frames: np.ndarray, terrain) -> dict[str, np.ndarray] |
     """A game's truth, a row for every third frame of its film from the third
     on, from its state's rows (:func:`agentzero.rl.jobs.read_rows`), the game's
     frame each picture shows (``frames``) and the stage's height map: ``alive``
-    (the player in the job, and the row known), ``wet`` (:data:`WAYS` ways at
+    (the player in the job, and the row known, its water too: :func:`waters`),
+    ``wet`` (:data:`WAYS` ways at
     :data:`WATER_AT`, packed bits) and where those places are in the picture
     (``places``), how far off the water begins each way (``shore``; none: twice
     :data:`SHORE_FAR`), the nearest Salmonids (``foes``: way in degrees, distance,
     kind, place), the eggs (``eggs``) and the basket (``basket``: way, distance,
     place). Places run from -1 to 1, to the right and down; past 1: not in the
-    picture. None: the game never began."""
+    picture, or behind the stage. None: the game never began."""
     rows = [
         r
         for r in rows
@@ -189,7 +243,8 @@ def truth_of(rows: list, frames: np.ndarray, terrain) -> dict[str, np.ndarray] |
     n, back = len(shown), np.searchsorted(of, shown).clip(0, len(of) - 1)
     before = (back - 1).clip(0)
     at = np.where(np.abs(of[before] - shown) < np.abs(of[back] - shown), before, back)
-    alive = np.abs(of[at] - shown) <= 2
+    level = waters(rows)[at]
+    alive = (np.abs(of[at] - shown) <= 2) & np.isfinite(level)
     wet = np.zeros((n, WAYS, len(WATER_AT)), bool)
     out = {
         "shore": np.full((n, WAYS), 2 * SHORE_FAR, np.float16),
@@ -199,7 +254,7 @@ def truth_of(rows: list, frames: np.ndarray, terrain) -> dict[str, np.ndarray] |
         "basket": np.full((n, 4), np.nan, np.float16),
     }
     for i in np.flatnonzero(alive):
-        row = _row(rows[at[i]], terrain)
+        row = _row(rows[at[i]], level[i], terrain)
         alive[i] = row is not None
         if row is not None:
             wet[i] = row.pop("wet")

@@ -85,3 +85,22 @@ def test_one_call_is_well_under_a_millisecond():
         world.around((0.0, 10.0, 0.0), 0.3, 9.0)
         best = min(best, time.perf_counter() - start)
     assert best < 1e-3
+
+
+def test_what_stands_between_an_eye_and_a_place_hides_it():
+    heights = np.full((80, 80, 3), np.nan, np.float32)
+    heights[..., 0] = 0.0
+    heights[40, :, 0] = 3.0  # a block 3 high at z 0 to 0.5
+    walls = np.zeros((80, 80), np.uint64)
+    walls[20, :] = np.uint64(1) << np.uint64(4)  # a face at z -10, from 0.9 to 1.5 up
+    ground = T.Terrain(heights, walls, (-20.0, -20.0), 0.5, 0.6, -1.5)
+    eye = np.array([0.0, 4.0, 5.0])
+    near, behind, far = [2.0, 0.0, 3.0], [0.0, 0.0, -1.5], [0.0, 0.0, -9.0]
+    over = [0.0, 3.0, -9.0]
+    got = ground.hides(eye, np.array([near, behind, far, over]))
+    assert got.tolist() == [False, True, True, False]
+    # past the face, over it and through it
+    low = np.array([0.0, 1.2, -7.0])
+    past = np.array([[0.0, 1.2, -13.0], [0.0, 3.0, -13.0]])
+    assert ground.hides(low, past).tolist() == [True, False]
+    assert not ground.hides(eye, np.zeros((0, 3))).any()

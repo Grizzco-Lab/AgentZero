@@ -30,6 +30,12 @@ WALL_TO = 1.8
 any point of the straight, level line there, so that a kerb to step on is no wall and
 a drop's face below the feet neither."""
 
+SIGHT_STEPS = 48
+"""Samples along a line of sight (:meth:`Terrain.hides`): a cell apart at the
+farthest places asked about."""
+SIGHT_ENDS = (0.5, 0.75)
+"""What of it is left out next to the eye and to the place."""
+
 _ANGLES = np.arange(DIRECTIONS) * (2.0 * np.pi / DIRECTIONS)
 _SAMPLES = np.arange(1, int(DISTANCES[-1] / RAY_STEP) + 1) * RAY_STEP
 _AT_DISTANCE = np.array([int(d / RAY_STEP) - 1 for d in DISTANCES])
@@ -90,6 +96,22 @@ class Terrain:
         pick = np.where(reachable.any(-1), first, lowest)
         out = np.take_along_axis(surfaces, pick[..., None], -1)[..., 0]
         return np.where(inside, out, np.nan)
+
+    def hides(self, eye: np.ndarray, places: np.ndarray) -> np.ndarray:
+        """bool ``[N]``: whether the stage may stand between an eye and each of the
+        ``places`` ``[N, 3]``: somewhere on the line there the highest surface lies
+        above it, or a steep face passes through it. A roof one looks under counts as
+        well: what this calls hidden may be seen, what it does not is."""
+        way = places - eye
+        far = np.linalg.norm(way, axis=-1, keepdims=True).clip(1e-6)
+        first, last = SIGHT_ENDS[0] / far, 1 - SIGHT_ENDS[1] / far
+        line = first + (last - first) * np.linspace(0, 1, SIGHT_STEPS)
+        x, y, z = (eye[i] + way[:, i, None] * line for i in range(3))
+        row, col, inside = self._cells(x, z)
+        slices = np.floor((y - self.y_min) / self.slice).astype(np.int64)
+        faces = (self.walls[row, col] >> slices.clip(0, 63).astype(np.uint64)) & np.uint64(1)
+        steep = (faces > 0) & (slices >= 0) & (slices < 64)
+        return (((self.heights[row, col, 0] > y) | steep) & inside).any(1)
 
     def _body(self, feet: float) -> np.uint64:
         """The bits of the wall mask that a body with its feet at ``feet`` fills."""

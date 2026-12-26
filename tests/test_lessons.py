@@ -31,6 +31,7 @@ from agentzero.policy.lessons import (
     shore_at,
     targets_of,
     truth_of,
+    waters,
     wet_ahead,
 )
 from agentzero.policy.pixels import PixelLive
@@ -39,10 +40,16 @@ needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffm
 
 
 class Beach:
-    """Ground at 0 where x < 4, nothing past it."""
+    """Ground at 0 where x < 4, nothing past it; what is farther off than ``sight``
+    is behind something."""
+
+    sight = 99.0
 
     def ground(self, x, z, feet):
         return np.where(np.asarray(x) < 4.0, 0.0, np.nan)
+
+    def hides(self, eye, places):
+        return np.linalg.norm(places - eye, axis=-1) > self.sight
 
 
 def row(f: int, yaw: float = 0.0, **more):
@@ -53,6 +60,9 @@ def row(f: int, yaw: float = 0.0, **more):
     given = {
         "f": f,
         "in_job": True,
+        "stage": 0,
+        "wave": 0,
+        "timer_frames": 3000,
         "camera_ok": True,
         "water_line": -1.0,
         "rotation": np.stack([right, [0.0, 1.0, 0.0], -forward]),
@@ -107,6 +117,13 @@ def test_the_truth_is_told_from_where_the_camera_looks():
     assert abs(x) < 1e-3 and 0 < y < 0.5  # straight ahead, below the camera's level
     assert t.xy[0, kinds.index(2), 0] > 0.2  # to the right in the picture too
     assert (t.kind[2:] == -1).all()
+    # what the stage hides is in no place of the picture, but still round the player
+    fog = Beach()
+    fog.sight = 10.0
+    hidden = targets_of(truth_of(rows, shown, fog), np.zeros(1, int))
+    assert torch.equal(hidden.said, t.said[:1])
+    assert (hidden.kind[0] == 3).sum() == 0 and (hidden.kind[0] == 2).sum() == 1
+    assert (hidden.kind[0] >= 0).sum() < (t.kind[0] >= 0).sum()
     # turned to face the sea
     turned = targets_of(
         truth_of([row(0, np.pi / 2)], np.zeros(3), Beach()), np.zeros(1, int)
@@ -114,6 +131,34 @@ def test_the_truth_is_told_from_where_the_camera_looks():
     assert turned.said[0, 0, : len(WATER_AT)].tolist() == [
         float(d > 4) for d in WATER_AT
     ]
+
+
+def test_the_tide_comes_in_during_the_countdown():
+    def count(begins, w, now, wave=0, frames=range(0, 900, 50)):
+        rows = [
+            row(begins - 900 + f, water_line=w, wave=wave, timer_frames=6000)
+            for f in frames
+        ]
+        return rows + [row(begins, water_line=w, wave=wave, timer_frames=5999)] * now
+
+    high, normal, low = 15.0, 9.0, 6.5
+    rows = count(2000, high, 1)
+    got = dict(zip([r.f - 2000 for r in rows], waters(rows).tolist()))
+    assert np.isnan(got[-900])  # still flying in
+    assert got[-800] == got[-650] == normal and got[-400] == pytest.approx(12)
+    assert got[-150] == got[-50] == got[0] == high
+    # over before it began: the countdown from the hand-over
+    cut = waters([r for r in rows if -816 <= r.f - 2000 <= -400])
+    assert cut[0] == normal and cut[-1] == pytest.approx(12, abs=0.6)
+    # a wave more, its tide low: how that one goes out is not known
+    end = row(8000, water_line=high, timer_frames=0)
+    more = [*rows, end, *count(9200, low, 1, wave=1)]
+    after = waters(more)[len(rows) :]
+    assert after[0] == after[1] == high and after[-1] == low
+    assert np.isnan(after[8]) and after[-3] == low
+    # and one as before: the same all the way
+    same = [*rows, end, *count(9200, high, 1, wave=1)]
+    assert (waters(same)[len(rows) :] == high).all()
 
 
 def test_a_mirrored_picture_has_its_truth_mirrored():
