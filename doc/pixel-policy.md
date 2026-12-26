@@ -477,15 +477,52 @@ camera 0.9 to 1.2 degrees where a person's turns it 1.9, and the camera fell
 back to level. The policy looked 13 to 1 degrees down, the player from 37 down
 to 37 up. `rl/console.py`'s `Tilt` sends the reading that belongs to the turn.
 
-**The coach's hands** (`--hands-weight`). 5.8 h of the filmed games were played
-by the coach, every command logged. `hands_of` makes them the same labels as a
-player's, three presents after each command, when the picture shows it, and
-the lessons grade the policy's plans by them where the coach plays.
-`agentzero.rl.train --coach BOT` films games the two share: the policy plays 1
-to 5 seconds, the coach goes on for 4 to 8 from wherever it was left.
+**Whose hands to copy.** 5.8 h of the filmed games were played by the coach,
+every command logged; `hands_of` makes them the same labels as a player's,
+three presents after each command, when the picture shows it (`--hands coach`).
+A copy of ev13r4 taught by them for 1,000 steps learnt its trigger (0.60 to
+0.75, the area under the curve) and nothing of its camera: it turned to the
+same side as the coach at 0.49 of the moments. Nor could a network told the
+truth of the moment foresee it (0.55). The coach follows a route in its mind,
+and a picture does not show that.
+
+**The drill** (`rl/drill.py`) plays by what can be seen: face the nearest
+Salmonid, fire with the reticle on it, back off from what is near along dry
+ground, dive on an empty tank and, in peace, on a half-empty one; with nothing
+near, fetch an egg in sight or take the one in hand to the basket and press A.
+A first version without the eggs played nine games: 38.8 s alive, 10 kills,
+2 drowned.
+
+For any moment of any filmed game, whoever played it, `ahead` says what the
+next two seconds should have been, the Salmonids moving as they did. So the
+policy's own games teach it too, in the states it gets itself into, and no
+game has to be played for the labels. The lessons grade the policy's plans by
+them (`--hands drill`): the camera, ZR, ZL and A, and the stick where something
+is near enough to keep away from or an egg or the basket is in sight. The rules
+are silent about what the picture does not show: a Salmonid that the stage
+hides farther than 8 units off, one that turns up only later, a basket out of
+the view. They know the weapon in hand from the game's table and teach with the
+30 of 70 that fire while ZR is held and reach far enough; the stage is still
+one, Spawning Grounds.
+
+They are basics, not good play. Held against real games over the next half
+second (chance in brackets):
+
+| | the player, 4 games | the coach, 23 games |
+| --- | --- | --- |
+| goes within 45 degrees of the rules' way | 0.38 (0.26) | 0.56 (0.25) |
+| turns to the side the rules turn to | 0.69 (0.5) | 0.67 (0.5) |
+| fills the tank where the rules dive, and elsewhere | 0.40, 0.18 | 0.37, 0.14 |
+
+The player often goes past or around an enemy that the rules back off from. So
+the recordings stay the larger part of the training and the rules' weight small.
 
 ```bash
-# The truth of every filmed game under runs/rl (half a minute), then a run with it
+# The truth of every filmed game under runs/rl (a minute), then a run with it
 python -m agentzero.policy.lessons make --runs runs/rl --terrain STAGE.npz --out runs/lessons
-python -m agentzero.policy.pixel_train ... --resume --lessons runs/lessons --hands-weight 0.5
+python -m agentzero.policy.pixel_train ... --resume --lessons runs/lessons --hands-weight 0.3
 ```
+
+`agentzero.rl.train --prior CHECKPOINT --coach drill --coach-grid STAGE.npz`
+films games the two share, the policy 1 to 5 seconds at a time and the rules 4
+to 8; `--policy-seconds 0 0 --coach-seconds 999 999` has the rules play alone.
