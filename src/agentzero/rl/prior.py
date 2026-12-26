@@ -43,9 +43,9 @@ the pink noise), overrules ev13 on that button."""
 class Driver:
     def __init__(self, checkpoint, device: str, noise: float, rng: np.random.Generator,
                  view: str = "window", fair: bool = False, shun: float = 0.0, lead: int = 0,
-                 sure: float = 1.0):
+                 sure: float = 1.0, heed: float = 1.0):
         self.view = view  # PixelLive.view
-        self.shun = shun  # PixelLive.shun
+        self.shun, self.heed = shun, heed  # PixelLive's
         # Which frame of its plan it plays now. A plan's first frame is what the next
         # picture shows, and a command sent now shows 6 to 7 presents after the picture
         # it was decided on (one until it is sent, 4 to 5 until the state turns with it,
@@ -89,7 +89,7 @@ class Driver:
             self.pushes = FairStick(self.rng, self.sure)
             self.holds = FairDraws(len(BUTTON_NAMES), self.rng, self.sure)
         self.stream.view = self.view
-        self.stream.shun = self.shun
+        self.stream.shun, self.stream.heed = self.shun, self.heed
         self.probs = None
         self.last_index = None
 

@@ -673,6 +673,23 @@ def test_live_play_shuns_the_plan_its_own_map_shows_in_the_water():
     assert (chosen(right, 100.0), chosen(left, 100.0)) == (1, 0)
 
 
+def test_live_play_heeds_the_way_it_says():
+    model = ev13_model(truth=True, direct=30).eval()
+    model.plan_anchors[:, :, :2] = torch.tensor([[[1.0, 0.0]], [[-1.0, 0.0]]])
+    model.plan_head.bias.data[-2:] = torch.tensor([0.0, 2.0])  # rather to the left
+    ways = torch.zeros(1, WAYS)
+    ways[:, 5:8] = 1.5  # to the right
+    model.way_head.forward = lambda said: ways
+
+    def chosen(heed: float) -> int:
+        live = PixelLive(model)
+        live.heed = heed
+        live.step(torch.zeros(3, *SIZE, dtype=torch.uint8))
+        return live.chosen
+
+    assert (chosen(1.0), chosen(3.0)) == (1, 0)
+
+
 def test_every_cell_says_whether_it_shows_an_enemy():
     truth = truth_of([row(0, salmonids=[thing(-3.0, 3.0)])], np.zeros(3), Beach())
     t = targets_of(truth, np.zeros(1, int))

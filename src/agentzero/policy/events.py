@@ -1302,8 +1302,9 @@ class EventPolicy(Policy):
         (:data:`PLAN_PARTS`, the anchors plus the head's residuals) and
         ``scores`` ``[..., plans]`` (logits). With what the policy says is round the
         player (``said``, :meth:`window_states`), ``ways`` ``[..., WAYS]``, which way
-        it would go now (:class:`~agentzero.policy.around.WayHead`), and what that gives
-        each plan's own way counts in its score, which teaches it nothing."""
+        it would go now (:class:`~agentzero.policy.around.WayHead`), and ``chances``
+        ``[..., plans]``, the logarithm of what that gives each plan's own way, which
+        counts in its score and teaches it nothing."""
         out = {"direct": self.direct(x)}
         if self.plan_head is not None:
             c = self.config
@@ -1320,6 +1321,7 @@ class EventPolicy(Policy):
                 way = heading(out["plans"].detach())[0].view(len(said), -1)
                 chance = chance_of(ways.detach(), way).view(out["scores"].shape)
                 out["ways"] = ways.view(*x.shape[:-1], -1)
+                out["chances"] = chance
                 out["scores"] = out["scores"].float() + chance
         return out
 
