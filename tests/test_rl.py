@@ -1414,6 +1414,7 @@ def test_the_accelerometer_tilts_with_the_gyro():
 
 
 def test_a_coach_takes_the_controller_in_turn():
+    from agentzero.rl.console import Action
     from agentzero.rl.train import Relay
 
     class Teacher:
@@ -1422,13 +1423,13 @@ def test_a_coach_takes_the_controller_in_turn():
         def new_job(self):
             self.rows = 0
 
-        def answer(self, raw):
+        def act(self, row):
             self.rows += 1
-            return {"buttons": ["zr"], "left_stick": [2100, 3000]}
+            return Action(buttons=["zr"], left_stick=(2100, 3000))
 
     teacher = Teacher()
     relay = Relay(teacher, np.random.default_rng(0), (2.0, 2.0), (1.0, 1.0))
-    rows = [SimpleNamespace(f=f, raw=b"") for f in range(1000, 1000 + 6 * 60)]
+    rows = [SimpleNamespace(f=f) for f in range(1000, 1000 + 6 * 60)]
     actions = [relay.look(row) for row in rows]
     assert teacher.rows == len(rows)  # it sees every row, whoever plays
     held = [a is not None for a in actions]

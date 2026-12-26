@@ -113,6 +113,18 @@ class Terrain:
         steep = (faces > 0) & (slices >= 0) & (slices < 64)
         return (((self.heights[row, col, 0] > y) | steep) & inside).any(1)
 
+    def steep(self, x: np.ndarray, z: np.ndarray, feet: np.ndarray) -> np.ndarray:
+        """bool: whether a wall stands at each point in the way of a body with its feet
+        at ``feet``, one for each."""
+        row, col, inside = self._cells(x, z)
+        low, high = (
+            np.floor((feet + h - self.y_min) / self.slice).astype(np.int64).clip(0, 63)
+            for h in (WALL_FROM, WALL_TO)
+        )
+        ones = np.uint64(0xFFFFFFFFFFFFFFFF)
+        body = (ones >> (63 - high).astype(np.uint64)) & (ones << low.astype(np.uint64))
+        return ((self.walls[row, col] & body) != 0) & inside
+
     def _body(self, feet: float) -> np.uint64:
         """The bits of the wall mask that a body with its feet at ``feet`` fills."""
         low = int(np.floor((feet + WALL_FROM - self.y_min) / self.slice))

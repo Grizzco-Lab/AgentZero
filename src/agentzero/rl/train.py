@@ -43,6 +43,8 @@ from agentzero.rl import vision as V
 from agentzero.rl.model import BUTTONS, CONTINUOUS, ModelConfig, Actor
 from agentzero.rl.noise import Exploration
 from agentzero.rl.replay import Replay
+from agentzero.rl.drill import Drill
+from agentzero.rl.terrain import Terrain
 from agentzero.rl.sac import Sac, SacConfig
 
 STOP = "STOP"
@@ -121,23 +123,22 @@ class Relay:
         self.taken = 0
         self.presents = 0  # held by the coach
         self.before: int | None = None
+        self.tilts = getattr(teacher, "tilts", False)  # it means the controller to tilt
         teacher.new_job()
 
     def look(self, row) -> C.Action | None:
         """The coach's action for this row where it has the controller."""
-        from agentzero.rl.small import numbers_of
-
         if self.until is None or row.f >= self.until:
             if self.until is not None:
                 self.holds = not self.holds
                 self.taken += self.holds
             low, high = self.spans[self.holds]
             self.until = row.f + int(60 * self.rng.uniform(low, high))
-        line = self.teacher.answer(row.raw)
+        action = self.teacher.act(row)
         if self.holds and self.before is not None:
             self.presents += min(row.f - self.before, 8)
         self.before = row.f
-        return numbers_of(line)[2] if self.holds else None
+        return action if self.holds else None
 
 
 def as_tensors(o: O.Obs, vision: torch.Tensor | None, device: str) -> dict:
@@ -632,12 +633,24 @@ class Loop:
         a = self.args
         if a.coach is None:
             return None
-        if self.teacher is None:
+        if self.teacher is None and a.coach == "drill":
+            self.teacher = Drill(Terrain.load(a.coach_grid))
+        elif self.teacher is None:
             from agentzero.rl.small import Teacher
 
             header = self.env.state.header_bytes
-            self.teacher = Teacher(a.coach, a.coach_grid, header, tuple(a.coach_args.split()))
+            self.teacher = Teacher(Path(a.coach), a.coach_grid, header, tuple(a.coach_args.split()))
         return Relay(self.teacher, self.rng, a.policy_seconds, a.coach_seconds)
+
+    def send(self, action: C.Action, row, log: J.JobLog, mode: str, tilts: bool = True) -> None:
+        """A command to the game and into the log, the controller tilting with it."""
+        if tilts:
+            pitch = (action.gyro[1] - GYRO_REST[1]) * GYRO_LSB_DPS if action.gyro else 0.0
+            action.accel = self.tilt.read(float(pitch), row.f)
+        else:
+            self.tilt = C.Tilt()
+        self.env.pad.send(action)
+        log.action(row, action, mode)
 
     def next_frame(self, number: int, relay: Relay | None, log: J.JobLog) -> int | None:
         """The next present the loop looks at. A coach looks at each before it too."""
@@ -652,8 +665,7 @@ class Loop:
             row = self.fresh_row(n)
             action = relay.look(row)
             if action is not None:
-                self.env.pad.send(action)
-                log.action(row, action, COACH)
+                self.send(action, row, log, COACH, relay.tilts)
             if n > last:
                 return n
             number = n
@@ -692,7 +704,7 @@ class Loop:
         next_decision = number
         go_f, go_t = None, None  # GO itself, from which seconds alive count
         steps = 0
-        tilt = C.Tilt()
+        self.tilt = C.Tilt()
         relay = self.relay()
         gaps, latencies, skips = [], [], []
         cleared = False
@@ -841,13 +853,8 @@ class Loop:
 
             cont, press = self.pick(o, tokens, mode)
             action = to_action(cont, press)
-            if relay is not None and relay.holds:
-                tilt = C.Tilt()  # the coach holds the controller level
-            else:
-                pitch = (action.gyro[1] - GYRO_REST[1]) * GYRO_LSB_DPS
-                action.accel = tilt.read(float(pitch), row.f)
-                env.pad.send(action)
-                log.action(row, action, mode)
+            if relay is None or not relay.holds:
+                self.send(action, row, log, mode)
             measures.action(press, self.args.frames_per_decision)
             latencies.append(time.monotonic() - t_pick)
 
@@ -1273,8 +1280,8 @@ def main() -> None:
     parser.add_argument("--residual", action="store_true", help="with --prior: learn a residual on it, KL to it")
     parser.add_argument("--plain-jobs", type=int, default=0, help="first these jobs of the prior with no noise")
     parser.add_argument("--stop-after-jobs", type=int, default=0)
-    parser.add_argument("--coach", type=Path, help="a bot (grizzco-bot) that takes the controller for a while, over and over")
-    parser.add_argument("--coach-grid", type=Path, help="the stage's height map it reads")
+    parser.add_argument("--coach", help="who takes the controller for a while, over and over: a bot (grizzco-bot), or 'drill', the rules of rl/drill.py")
+    parser.add_argument("--coach-grid", type=Path, help="the stage's height map it reads: the bot's .grid, the drill's .npz")
     parser.add_argument("--coach-args", default="", help="its further arguments")
     parser.add_argument("--policy-seconds", type=float, nargs=2, default=(1.0, 5.0), help="how long the policy plays, from and to")
     parser.add_argument("--coach-seconds", type=float, nargs=2, default=(4.0, 8.0), help="and then the coach")
@@ -1302,7 +1309,7 @@ def main() -> None:
     parser.add_argument("--collect-tokens", type=int, default=0, help="keep this many frames' raw tokens")
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
-    for name in ("out", "replay", "procon", "lab", "proxy", "encoder", "pca", "prior", "coach", "coach_grid"):
+    for name in ("out", "replay", "procon", "lab", "proxy", "encoder", "pca", "prior", "coach_grid"):
         value = getattr(args, name)
         if value is not None:
             setattr(args, name, value.resolve())
@@ -1319,7 +1326,7 @@ def main() -> None:
         raise
     finally:
         loop.env.down()  # never an emulator left without its run
-        if loop.teacher is not None:
+        if loop.teacher is not None and args.coach != "drill":
             loop.teacher.close()
 
 

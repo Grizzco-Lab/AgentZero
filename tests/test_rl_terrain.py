@@ -104,3 +104,9 @@ def test_what_stands_between_an_eye_and_a_place_hides_it():
     past = np.array([[0.0, 1.2, -13.0], [0.0, 3.0, -13.0]])
     assert ground.hides(low, past).tolist() == [True, False]
     assert not ground.hides(eye, np.zeros((0, 3))).any()
+
+
+def test_a_wall_stands_in_the_way_of_a_body_at_its_height():
+    world = small_map()
+    x, z = np.array([-8.0, -8.0, 3.0, -8.0]), np.array([3.2, 3.2, 3.2, 6.0])
+    assert world.steep(x, z, np.array([10.0, 16.0, 10.0, 10.0])).tolist() == [True, False, False, False]

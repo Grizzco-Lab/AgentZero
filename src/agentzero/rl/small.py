@@ -566,6 +566,10 @@ class Teacher:
         line, self.buffer = self.buffer.split(b"\n", 1)
         return json.loads(line)
 
+    def act(self, row) -> C.Action:
+        """Its action for a row, without the buttons the policy may not press."""
+        return numbers_of(self.answer(row.raw))[2]
+
     def close(self) -> None:
         self.process.kill()
         self.process.wait()

@@ -1,0 +1,359 @@
+"""The basics, played from the game's state by a few rules: face the nearest Salmonid and
+fire while the reticle is on it, back off from what comes near along ground that stays dry,
+dive while the tank is low.
+
+It plays as :class:`Drill` where a coach does (``train --coach drill``), which is how the
+rules are judged, and says for any moment of a filmed game what the next two seconds should
+have been (:func:`ahead`), which is what they are for: labels for the states a policy gets
+itself into, a function of what can be seen from there. The bot's own commands follow a
+route in its mind and cannot be foreseen from the picture.
+"""
+
+import math
+from dataclasses import dataclass
+
+import numpy as np
+
+from agentzero.rl.terrain import STEP_UP, Terrain, camera_yaw
+
+WAYS = 24
+"""Ways of the world, 15 degrees apart, the first along z."""
+_WAY = np.arange(WAYS) * 2 * np.pi / WAYS
+_UNIT = np.stack([np.sin(_WAY), np.cos(_WAY)], 1)
+
+WALK = 4.6
+"""Units a second on foot."""
+SWIM = 8.0
+STRIDE = 0.25
+FAR = 6.0
+"""How far ahead the ground is looked at, and between two looks."""
+SHORE = 0.4
+"""Kept from the edge."""
+CHASE = 3.0
+"""Units a second a Salmonid comes on with."""
+WHEN = np.array([0.25, 0.5, 0.75, 1.0, 1.25])
+"""Seconds ahead the danger of a way is weighed at."""
+
+SEES = 15.0
+"""How far off a Salmonid is faced, and fired at (the test weapon reaches 11.7)."""
+FIRES = 11.0
+BODY = 0.7
+"""Half its width, and how high above its place it is aimed at."""
+AT_LEAST = 4.0
+"""Degrees off the reticle that count as on it from any distance."""
+LOW, FULL = 0.12, 0.6
+"""The tank it dives at, and comes up at."""
+TOO_NEAR = 3.0
+"""With one this near it comes up as soon as the tank holds :data:`ENOUGH`."""
+ENOUGH = 0.25
+TURN = 5.0
+"""Per second: the share of the angle closed, and the most degrees a second."""
+FASTEST = 400.0
+
+
+def bodies(kind: np.ndarray) -> np.ndarray:
+    """How far from its place a Salmonid of each kind reaches: the lesser ones a pan's
+    swing, a boss its bulk."""
+    return np.where(kind <= 2, 1.5, 3.0)
+
+
+def free(terrain: Terrain, feet: np.ndarray, level: np.ndarray) -> np.ndarray:
+    """``[N, WAYS]``: how far one walks each way from ``feet`` ``[N, 3]`` before water that
+    stands at ``level`` ``[N]``, an edge with nothing under it or a wall, at most
+    :data:`FAR`."""
+    steps = np.arange(1, int(FAR / STRIDE) + 1) * STRIDE
+    x = feet[:, None, None, 0] + _UNIT[:, 0, None] * steps
+    z = feet[:, None, None, 2] + _UNIT[:, 1, None] * steps
+    y = np.broadcast_to(feet[:, None, None, 1], x.shape)
+    ground = terrain.ground(x, z, y[..., None])
+    before = np.concatenate([y[..., :1], ground[..., :-1]], -1)
+    bad = ~(ground > level[:, None, None] + 0.1) | (ground - before > STEP_UP)
+    bad |= terrain.steep(x, z, y)
+    first = np.where(bad.any(-1), bad.argmax(-1), len(steps))
+    return np.maximum(first * STRIDE - SHORE, 0.0)
+
+
+def danger(feet, foes, reach, room, speed) -> np.ndarray:
+    """``[N, 1 + WAYS]``: how near the Salmonids ``[N, M, 3]`` (NaN: none) would come to
+    one who stands, or goes each way as far as there is ``room`` ``[N, WAYS]``."""
+    gone = np.minimum(speed[:, None, None] * WHEN, room[..., None])  # [N, WAYS, T]
+    me = feet[:, None, None, [0, 2]] + _UNIT[:, None] * gone[..., None]
+    still = np.broadcast_to(feet[:, None, None, [0, 2]], (len(feet), 1, len(WHEN), 2))
+    me = np.concatenate([still, me], 1)[:, :, None]  # [N, 1 + WAYS, 1, T, 2]
+    apart = me - foes[:, None, :, None, [0, 2]]
+    left = np.linalg.norm(apart, axis=-1) - CHASE * WHEN - reach[:, None, :, None]
+    each = np.exp(-np.maximum(left, -2.0) / 1.5).max(-1)  # its nearest
+    return np.nansum(np.where(np.isfinite(each), each, 0.0), -1)
+
+
+@dataclass
+class Moment:
+    """N moments: the ``feet`` ``[N, 3]``, the Salmonids ``[N, M, 3]`` with their
+    ``kinds`` ``[N, M]`` (NaN and -1: none), which of them can be shot at (``open``), the
+    water's ``level`` and the ``ink`` left."""
+
+    feet: np.ndarray
+    foes: np.ndarray
+    kinds: np.ndarray
+    open: np.ndarray
+    level: np.ndarray
+    ink: np.ndarray
+
+    def nearest(self) -> tuple[np.ndarray, np.ndarray]:
+        """The Salmonid to face at each moment, the nearest that is ``open``, else the
+        nearest (its index; -1 with none within :data:`SEES`), and how far off it is."""
+        far = np.linalg.norm(self.foes - self.feet[:, None], axis=-1)
+        far = np.where(np.isfinite(far) & (far < SEES), far, np.inf)
+        shut = np.where(self.open, 0.0, SEES)
+        pick = (far + shut).argmin(1)
+        far = far[np.arange(len(far)), pick]
+        return np.where(np.isfinite(far), pick, -1), far
+
+
+def way_to_go(m: Moment, terrain: Terrain, before, speed) -> np.ndarray:
+    """Which of the :data:`WAYS` to go, -1 to stand: least danger, least haste to turn
+    (``before``: the way gone so far) and no dead end."""
+    room = free(terrain, m.feet, m.level)
+    cost = danger(m.feet, m.foes, bodies(m.kinds), room, speed)
+    cost[:, 1:] += 0.25 * np.clip(2.5 - room, 0, None)
+    turn = np.abs((np.arange(WAYS) - before[:, None] + WAYS // 2) % WAYS - WAYS // 2)
+    cost[:, 1:] += np.where(before[:, None] >= 0, 0.02 * turn, 0.0)
+    cost[:, 0] += 0.1
+    return cost.argmin(1) - 1
+
+
+def towards(back, feet, target) -> tuple[np.ndarray, np.ndarray]:
+    """The camera's yaw and pitch (radians, up positive) with the reticle on ``target``
+    ``[N, 3]``, the camera being ``back`` ``[N, 3]`` (right, up, behind) from the feet."""
+    d = target - feet
+    yaw = np.arctan2(d[:, 0], d[:, 2])
+    pitch = np.zeros(len(d))
+    for _ in range(4):  # it swings round the player as it turns
+        c, s = np.cos(pitch), np.sin(pitch)
+        up = back[:, 1] * c - back[:, 2] * s
+        behind = back[:, 2] * c + back[:, 1] * s
+        flat = np.hypot(d[:, 0], d[:, 2]) + behind
+        pitch = np.arctan2(d[:, 1] - up, flat)
+    return yaw, pitch
+
+
+def camera_of(row) -> tuple[float, float, np.ndarray]:
+    """The camera's yaw and pitch, radians, and where it is from the feet: to its right,
+    up and behind, in its own frame."""
+    ahead = -row.rotation[2]
+    pitch = math.asin(float(np.clip(ahead[1], -1, 1)))
+    return camera_yaw(row.rotation), pitch, row.rotation @ (row.camera_position - row.player.position)
+
+
+YAW_GAIN, PITCH_GAIN = 3.0, 1.86
+"""The camera's degrees a degree of the gyro, the controller tilting as it turns."""
+
+
+def wrap(a):
+    """An angle in radians from -pi to pi."""
+    return (a + np.pi) % (2 * np.pi) - np.pi
+
+
+class Drill:
+    """The rules at the controller, a coach (:class:`agentzero.rl.train.Relay`): an action
+    for each row. With nothing near it goes for the eggs, straight."""
+
+    tilts = True
+
+    def __init__(self, terrain: Terrain):
+        self.terrain = terrain
+        self.new_job()
+
+    def new_job(self) -> None:
+        self.way = -1
+        self.dives = False
+        self.steady = 0
+
+    def goal(self, row) -> np.ndarray | None:
+        """Where to go with nothing near: with an egg to the basket, else to the next
+        egg, else to the next Salmonid."""
+        me = row.player.position
+        near = lambda things: min(things, key=lambda e: np.linalg.norm(e.position - me), default=None)
+        if 0 < row.egg_counts[0][0] < 100:
+            return row.basket
+        found = near(row.eggs or ()) or near([s for s in row.salmonids or () if any(h > 0 for h in s.hp)])
+        return row.basket if found is None else found.position
+
+    def act(self, row):
+        from agentzero.rl.console import Action
+        from agentzero.rl.train import GYRO_FULL_DPS, to_action
+
+        me = row.player
+        if me is None or not row.camera_ok or row.water_line is None:
+            return Action()
+        feet = np.asarray(me.position, float)[None]
+        found = [s for s in row.salmonids or () if any(h > 0 for h in s.hp) and s.kind != 3]
+        foes = np.array([s.position for s in found] or [[np.nan] * 3], float)[None]
+        kinds = np.array([s.kind for s in found] or [-1])[None]
+        head = feet[0] + (0, 1.2, 0)
+        shut = self.terrain.hides(head, foes[0] + (0, BODY, 0)) if found else np.ones(1, bool)
+        m = Moment(feet, foes, kinds, ~shut[None], np.array([row.water_line]), np.array([me.ink]))
+        yaw, pitch, back = camera_of(row)
+        pick, far = m.nearest()
+        speed = np.array([SWIM if self.dives else WALK])
+        go = way_to_go(m, self.terrain, np.array([self.way]), speed)[0]
+        risk = danger(feet, foes, bodies(kinds), np.zeros((1, WAYS)), speed)[0, 0]
+        if risk < CALM:
+            goal = self.goal(row)
+            room = free(self.terrain, feet, m.level)[0]
+            off = np.abs(wrap(_WAY - np.arctan2(goal[0] - feet[0, 0], goal[2] - feet[0, 2])))
+            go = int(np.where(room > 1.5, off, 9.0).argmin()) if room.max() > 1.5 else int(room.argmax())
+        self.way = int(go)
+        fires, turn_yaw, turn_pitch = False, 0.0, 0.0
+        if pick[0] >= 0:
+            target = foes[:, pick[0]] + (0, BODY, 0)
+            to_yaw, to_pitch = towards(back[None], feet, target)
+            turn_yaw, turn_pitch = wrap(to_yaw[0] - yaw), to_pitch[0] - pitch
+            off = math.degrees(math.hypot(turn_yaw, turn_pitch))
+            on = max(AT_LEAST, math.degrees(math.atan2(BODY, far[0])))
+            fires = off < on and far[0] < FIRES + float(bodies(kinds[0, pick[0]])) and not shut[pick[0]]
+        elif go >= 0:
+            turn_yaw, turn_pitch = wrap(_WAY[go] - yaw), -0.1 - pitch
+        self.dives = dives(self.dives, me.ink, far[0])
+        rate = lambda a, gain: np.clip(math.degrees(a) * TURN, -FASTEST, FASTEST) / gain
+        root = lambda r: float(np.sign(r) * np.sqrt(min(abs(r) / GYRO_FULL_DPS, 1.0)))
+        side = yaw - _WAY[go]
+        lx, ly = (math.sin(side), math.cos(side)) if go >= 0 else (0.0, 0.0)
+        numbers = np.array((lx, ly, root(rate(turn_yaw, YAW_GAIN)), root(-rate(turn_pitch, PITCH_GAIN)), 0.0))
+        action = to_action(numbers, np.zeros(0))
+        action.buttons = ["zl"] if self.dives else ["zr"] if fires else []
+        return action
+
+
+MOST = 8
+"""The nearest Salmonids of a moment that a game's film keeps."""
+
+
+def film_of(rows: list, frames: np.ndarray, level: np.ndarray, terrain: Terrain) -> dict[str, np.ndarray]:
+    """What the rules read, for each frame of a game's film: the ``feet``, the camera's
+    yaw and pitch (``view``) and where it is from them (``back``), the ``ink``, the water's
+    ``level`` (given for each row) and the :data:`MOST` nearest Salmonids that can harm
+    (``foes`` in the world, ``kinds``, ``open``: the stage does not stand between);
+    ``fit``: the row known and the player alive."""
+    from agentzero.rl.reward import is_dead
+
+    use = [i for i, r in enumerate(rows) if r.in_job and r.player is not None and r.camera_ok]
+    of = np.array([rows[i].f for i in use])
+    shown = frames.astype(np.int64)
+    back = np.searchsorted(of, shown).clip(0, len(of) - 1)
+    before = (back - 1).clip(0)
+    at = np.where(np.abs(of[before] - shown) < np.abs(of[back] - shown), before, back)
+    n = len(shown)
+    out = {
+        "feet": np.zeros((n, 3), np.float32),
+        "view": np.zeros((n, 2), np.float32),
+        "back": np.zeros((n, 3), np.float32),
+        "ink": np.zeros(n, np.float32),
+        "level": np.asarray(level, np.float32)[np.array(use)[at]],
+        "foes": np.full((n, MOST, 3), np.nan, np.float32),
+        "kinds": np.full((n, MOST), -1, np.int8),
+        "open": np.zeros((n, MOST), bool),
+        "fit": (np.abs(of[at] - shown) <= 2),
+    }
+    for i in range(n):
+        r = rows[use[at[i]]]
+        me = r.player
+        out["fit"][i] &= me.hp > 0 and not is_dead(r) and np.isfinite(out["level"][i])
+        if not out["fit"][i]:
+            continue
+        yaw, pitch, behind = camera_of(r)
+        out["feet"][i], out["view"][i] = me.position, (yaw, pitch)
+        out["back"][i], out["ink"][i] = behind, me.ink
+        found = [s for s in r.salmonids or () if any(h > 0 for h in s.hp) and s.kind != 3]
+        found = sorted(found, key=lambda s: np.linalg.norm(s.position - me.position))[:MOST]
+        if found:
+            k, places = len(found), np.array([s.position for s in found], float)
+            out["foes"][i, :k], out["kinds"][i, :k] = places, [s.kind for s in found]
+            out["open"][i, :k] = ~terrain.hides(me.position + (0, 1.2, 0), places + (0, BODY, 0))
+    return out
+
+
+AGAIN = 6
+"""Frames of film between two choices of a way."""
+SHOT = 0.0092 / 6 * 2
+"""The tank a frame of film takes, firing, and what one under in one's own ink gives back."""
+FILL = 0.33 / 30
+
+
+def ahead(film: dict, at: np.ndarray, frames: int, terrain: Terrain) -> dict[str, np.ndarray]:
+    """What the rules would do from each moment ``at`` ``[N]`` of a game's film on, for
+    ``frames`` frames (30 a second), the Salmonids moving as they did: ``turn`` (degrees a
+    frame, left and up), ``stick`` (the camera's right and ahead; NaN where nothing is near
+    enough to keep away from), ``fires`` and ``dives``, all ``[N, frames]``, and ``says`` ``[N]``: there was
+    something to do it about, and the film goes on that long. The camera is theirs from the
+    first frame on and the feet go where they say, so what the player did then does not
+    show in them."""
+    n = len(at)
+    last = len(film["fit"]) - 1
+    feet = film["feet"][at].astype(float)
+    yaw, pitch = film["view"][at].astype(float).T
+    back, ink = film["back"][at].astype(float), film["ink"][at].astype(float)
+    under = np.zeros(n, bool)
+    go, room = np.full(n, -1), np.zeros((n, WAYS))
+    out = {
+        "turn": np.zeros((n, frames, 2), np.float32),
+        "stick": np.full((n, frames, 2), np.nan, np.float32),
+        "fires": np.zeros((n, frames), bool),
+        "dives": np.zeros((n, frames), bool),
+    }
+    near = np.zeros(n, bool)
+    each = np.arange(n)
+    for k in range(frames):
+        t = np.minimum(at + 1 + k, last)
+        foes, kinds = film["foes"][t].astype(float), film["kinds"][t]
+        m = Moment(feet, foes, kinds, film["open"][t], film["level"][t].astype(float), ink)
+        speed = np.where(under, SWIM, WALK)
+        if k % AGAIN == 0:
+            go = way_to_go(m, terrain, go, speed)
+            room = free(terrain, feet, m.level)
+        if k == 0:  # they steer as long as they say, or not at all
+            risk = danger(feet, foes, bodies(kinds), np.zeros((n, WAYS)), speed)[:, 0]
+            says = risk >= CALM
+        pick, far = m.nearest()
+        there = pick >= 0
+        near |= there
+        target = np.where(there[:, None], foes[each, pick], feet) + (0, BODY, 0)
+        to_yaw, to_pitch = towards(back, feet, target)
+        off_yaw = np.where(there, wrap(to_yaw - yaw), 0.0)
+        off_pitch = np.where(there, to_pitch - pitch, 0.0)
+        off = np.degrees(np.hypot(off_yaw, off_pitch))
+        on = np.maximum(AT_LEAST, np.degrees(np.arctan2(BODY, far)))
+        under = dives(under, ink, far)
+        reaches = far < FIRES + bodies(kinds[each, pick])
+        fires = there & (off < on) & reaches & m.open[each, pick] & ~under
+        step = np.radians(FASTEST) / 30
+        d_yaw = np.clip(off_yaw * TURN / 30, -step, step)
+        d_pitch = np.clip(off_pitch * TURN / 30, -step, step)
+        side = yaw - _WAY[go]
+        push = np.where(go[:, None] >= 0, np.stack([np.sin(side), np.cos(side)], 1), 0.0)
+        out["stick"][:, k] = np.where(says[:, None], push, np.nan)
+        out["turn"][:, k] = np.degrees(np.stack([d_yaw, d_pitch], 1))
+        out["fires"][:, k], out["dives"][:, k] = fires, under
+        yaw, pitch = yaw + d_yaw, pitch + d_pitch
+        ink = np.clip(ink - SHOT * fires + FILL * under, 0, 1)
+        stride = np.where((go >= 0) & says, speed / 30, 0.0)
+        stride = np.minimum(stride, room[each, go])
+        room[each, go] -= stride
+        feet = feet + stride[:, None] * np.stack([_UNIT[go, 0], np.zeros(n), _UNIT[go, 1]], 1)
+        ground = terrain.ground(feet[:, 0], feet[:, 2], feet[:, 1, None])
+        feet[:, 1] = np.where(np.isfinite(ground), ground, feet[:, 1])
+    whole = film["fit"][np.minimum(at[:, None] + np.arange(frames + 1), last)].all(1)
+    out["says"] = whole & (at + frames <= last) & (near | out["dives"].any(1))
+    return out
+
+
+CALM = 1.0
+"""The danger of standing still under which the rules say nothing of where to go: one chum
+five units off."""
+
+
+def dives(now, ink, far):
+    """Whether it is under to fill the tank: from :data:`LOW` to :data:`FULL`, or while
+    something is near to :data:`ENOUGH`."""
+    up_at = np.where(far < TOO_NEAR, ENOUGH, FULL)
+    return np.where(now, ink < up_at, ink < LOW)

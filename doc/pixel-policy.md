@@ -399,8 +399,9 @@ trained on, cost it nothing, and the water it saw a moment ago is lost on it.
 emulator's games are filmed with the game's state (`agentzero.rl`), 723 of
 them on 25 December, 10 h: the bot's play, ev13's own and that of November's
 reinforcement learning runs.
-Each training step reads 10 s of one and 24 single pictures of the last eight,
-and learns from the state what is there. Nobody's inputs in them are imitated.
+Each training step reads 16 s of one and 24 single pictures of the last eight,
+and learns from the state what is there. Nobody's inputs in them are imitated,
+but the coach's (below).
 
 - `PlacesHead` says what is at a place of the trunk's map: water, a lesser, a
   boss, an egg, the basket.
@@ -436,8 +437,55 @@ player's films with water within 6 units:
 | the same, by the taught eye's map | 0.050 | 0.52 |
 | the same, by the game's truth | 0.021 | 0.54 |
 
+**What the lessons themselves had wrong** (mended in the night to 26 December):
+
+- *The tide.* A row of the game's state names its wave's water level from the
+  start of the countdown on, but high tide comes in over eight seconds of it
+  (from 650 to 150 frames before GO). At 16% of the moments some way's answer
+  was wrong. `lessons.waters` gives the water's real height.
+- *What the stage hides.* 26% of the places asked about, and 36% of the enemies
+  and eggs, stood behind something. `Terrain.hides` leaves them out.
+- *What is behind the player* counted a tenth of what is on the screen. That is
+  what the policy dies of (below), and nine in ten of the near enemies off the
+  screen had been on it within the last eight seconds. It counts fully now.
+
+**Ten games in the emulator** (ev13r3's epoch 1, the same ten seeds; the coach
+is the bot that plays from the game's memory):
+
+| | drowned | alive | kills | eggs |
+| --- | --- | --- | --- | --- |
+| as it is | 6 of 10 | 14.1 s | 0.2 | 0 |
+| choosing by a taught eye's map | 3 of 10 | 19.0 s | 0.7 | 0 |
+| the coach, 184 games | | 116.5 s | 33 | 4.1 |
+
+What it does not do shows beside the player's own games and the coach's:
+
+| | the player | the policy | the coach |
+| --- | --- | --- | --- |
+| hits taken a minute | 1.7 | 13 | 1.2 |
+| the nearest enemy within 10 is behind it | 0.26 | 0.60 | 0.30 |
+| firing, that enemy is within 15 degrees of the camera | 0.37 | 0.09 | 0.47 |
+| the ink tank, on average | 0.67 | 0.20 | 0.80 |
+
+It fires 63% of the time on an empty tank and swims to refill it 17%. On the
+recordings its triggers are as frequent as the players': such states hardly
+occur in them, so nothing there says what to do.
+
+**The test controller lay flat.** The game holds the gyro against the
+accelerometer, and the harness's stand-in never tilted: a pitch turned the
+camera 0.9 to 1.2 degrees where a person's turns it 1.9, and the camera fell
+back to level. The policy looked 13 to 1 degrees down, the player from 37 down
+to 37 up. `rl/console.py`'s `Tilt` sends the reading that belongs to the turn.
+
+**The coach's hands** (`--hands-weight`). 5.8 h of the filmed games were played
+by the coach, every command logged. `hands_of` makes them the same labels as a
+player's, three presents after each command, when the picture shows it, and
+the lessons grade the policy's plans by them where the coach plays.
+`agentzero.rl.train --coach BOT` films games the two share: the policy plays 1
+to 5 seconds, the coach goes on for 4 to 8 from wherever it was left.
+
 ```bash
 # The truth of every filmed game under runs/rl (half a minute), then a run with it
 python -m agentzero.policy.lessons make --runs runs/rl --terrain STAGE.npz --out runs/lessons
-python -m agentzero.policy.pixel_train ... --resume --lessons runs/lessons
+python -m agentzero.policy.pixel_train ... --resume --lessons runs/lessons --hands-weight 0.5
 ```

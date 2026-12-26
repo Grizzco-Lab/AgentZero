@@ -46,6 +46,8 @@ from agentzero.policy.totals import (
     stick_vectors,
     totals_loss,
 )
+from agentzero.rl.drill import WALK, ahead
+from agentzero.rl.terrain import Terrain
 
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 
@@ -364,6 +366,102 @@ def test_a_teachers_commands_are_labels_like_a_players():
         assert losses["totals_stick"] == losses["totals_camera"] == 0
         assert losses["totals_scores"] == pytest.approx(np.log(2))
     assert stick[3, -1, 0] < -0.8 and labels["ahead_turn"][3, -1, 0] < -4
+
+
+def plain_land(side: float = 40.0) -> Terrain:
+    """Level ground at 0, a wall along x = 6, nothing past x = -5."""
+    cells = int(2 * side / 0.5)
+    heights = np.zeros((cells, cells, 1), np.float32)
+    heights[:, : int((side - 5) / 0.5)] = np.nan
+    walls = np.zeros((cells, cells), np.uint64)
+    walls[:, int((side + 6) / 0.5)] = np.uint64(0xFF)
+    return Terrain(heights, walls, (-side, -side), 0.5, 0.25, 0.0)
+
+
+def film(frames: int, foe, ink: float = 0.9, yaw: float = 0.0) -> dict:
+    """The player at the origin looking along ``yaw``, a Salmonid at ``foe``."""
+    n = frames
+    foes = np.full((n, 8, 3), np.nan, np.float32)
+    foes[:, 0] = foe
+    kinds = np.full((n, 8), -1, np.int8)
+    kinds[:, 0] = 0
+    return {
+        "feet": np.zeros((n, 3), np.float32),
+        "view": np.tile(np.array([yaw, 0.0], np.float32), (n, 1)),
+        "back": np.tile(np.array([0.0, 2.0, 5.0], np.float32), (n, 1)),
+        "ink": np.full(n, ink, np.float32),
+        "level": np.full(n, -1.0, np.float32),
+        "foes": foes,
+        "kinds": kinds,
+        "open": kinds >= 0,
+        "fit": np.ones(n, bool),
+    }
+
+
+def test_the_rules_turn_to_an_enemy_and_fire_once_on_it():
+    # one behind and to the left, out of reach of its pan
+    said = ahead(film(70, (-3.0, 0.0, -8.0)), np.array([0, 15]), 60, plain_land())
+    assert said["says"].tolist() == [True, False]  # the film ends in the second's
+    turned = said["turn"][0].cumsum(0)
+    way = np.degrees(np.arctan2(-3.0, -8.0)) % 360  # its heading, left the short way?
+    way = (way + 180) % 360 - 180
+    assert turned[-1, 0] == pytest.approx(way, abs=2)
+    assert not said["fires"][0, :5].any() and said["fires"][0, -20:].all()
+    assert said["turn"][0, -1, 1] == pytest.approx(0, abs=0.1) and turned[-1, 1] < -5
+    assert np.isnan(said["stick"][0]).all()  # nothing is near: not the rules' affair
+
+
+def test_the_rules_back_off_on_dry_ground():
+    # one close by on the side of the wall: away from it lies the edge
+    at = np.array([0])
+    for foe in ((2.0, 0.0, 0.0), (-2.0, 0.0, 0.0)):
+        said = ahead(film(70, foe), at, 60, plain_land())
+        stick, yaw = said["stick"][0], np.radians(said["turn"][0, :, 0].cumsum())
+        yaw = np.concatenate([[0], yaw[:-1]])
+        x = (np.sin(yaw) * stick[:, 1] - np.cos(yaw) * stick[:, 0]) * WALK / 30
+        z = (np.cos(yaw) * stick[:, 1] + np.sin(yaw) * stick[:, 0]) * WALK / 30
+        x, z = x.cumsum(), z.cumsum()
+        assert (x > -5).all() and (x < 6).all()
+        assert np.hypot(x - foe[0], z - foe[2])[-1] > 5
+
+
+def test_the_rules_dive_with_an_empty_tank():
+    said = ahead(film(70, (0.0, 0.0, 9.0), ink=0.05), np.array([0]), 60, plain_land())
+    dives, fires = said["dives"][0], said["fires"][0]
+    assert dives[0] and not (dives & fires).any()
+    assert 45 <= dives.sum() < 60  # full enough again, and back to it
+    assert fires[-1]
+
+
+def test_the_rules_hands_are_labels():
+    rows = [row(f, salmonids=[thing(-3.0, 6.0)]) for f in range(0, 480, 2)]
+    shown = np.arange(0, 480, 2)
+    actions = [command(f, ["zr"], mode="prior") for f in range(480)]
+    truth = truth_of(rows, shown, Beach()) | hands_of(actions, rows, shown)
+    assert not truth["played"].any()
+    truth |= {f"drill_{k}": v for k, v in film(240, (-3.0, 0.0, 6.0)).items()}
+    held = np.unpackbits(truth["buttons"], 1, count=len(BUTTON_NAMES)) > 0
+    truth["run"] = held_runs(held[:, TOTAL_INDEX])
+    t = targets_of(truth, np.array([5, 60, -1]), plain_land())
+    assert t.played.all(1).tolist() == [True, False, False]  # past the film's end
+    zr = BUTTON_NAMES.index("zr")
+    assert t.buttons[0, 0, zr] and not t.buttons[0, 1, zr] and t.buttons[0, -1, zr]
+    assert t.run[0, 0, 0] == 16 and t.run[0, 1, 0] == 0 and t.run[0, -1, 0] > 20
+    assert torch.isnan(t.sticks[0, 1:]).all() and torch.isfinite(t.turn[0]).all()
+    # graded by them, only the camera, ZR and ZL count
+    t = t.take(torch.tensor([0]))
+    labels = t.labels() | {"ahead_graded": torch.tensor([1.0, 1, 0, 0, 0, 0, 0, 0])}
+    plans = torch.zeros(1, 1, 2, AHEAD, 4)
+    plans[0, 0, 1, :, 2:] = t.turn[0, 1:]
+    plans.requires_grad_(True)
+    logits = torch.zeros(1, 1, AHEAD, direct_width(totals=True, plans=True))
+    logits.requires_grad_(True)
+    outputs = {"plans": plans, "scores": torch.zeros(1, 1, 2), "direct": logits}
+    losses = totals_loss(outputs, labels, AHEAD, 0, "forward", 0.0, 1.0)
+    assert losses["totals_camera"] == losses["totals_stick"] == 0
+    losses["totals"].backward()
+    graded = logits.grad[0, 0].abs().sum(0)[: len(BUTTON_NAMES)] > 0
+    assert graded.nonzero()[:, 0].tolist() == sorted([zr, BUTTON_NAMES.index("zl")])
 
 
 def lessons_in(folder, frames: int = 240):

@@ -497,7 +497,12 @@ def totals_loss(
     are graded: the frames before it are the player's own in every series
     (the buttons held, each plan's stick and camera), so that the running
     totals, the nearest plan and its score count from the delay, from the
-    state the given frames leave, and the per-frame losses leave them out."""
+    state the given frames leave, and the per-frame losses leave them out.
+
+    A teacher's labels (:mod:`agentzero.policy.lessons`) may say less than a
+    player's: a chunk with a stick (or a camera) unknown at any frame, NaN, is
+    not graded for it, and ``batch["ahead_graded"]`` (float ``[8]``) is 1 at the
+    totals' buttons the labels speak of (then the others are not graded)."""
     from agentzero.idm.actions import STICK_RANGE
     from agentzero.policy.chunks import strip_windows
     from agentzero.policy.events import MOVE_FROM, split_direct
@@ -522,6 +527,7 @@ def totals_loss(
     held = take(batch["ahead_held"])  # [B, T', H + 1, 8]
     run = take(batch["ahead_run"]).long()
     total_index = on_device("total_index", q.device)
+    graded = batch.get("ahead_graded")
     delay = batch.get("ahead_delay")
     after = None  # [B, T', H]: the frames graded (from each chunk's delay on)
     q_total = q[..., total_index]
@@ -539,7 +545,10 @@ def totals_loss(
         for j, name in enumerate(TOTAL_BUTTONS):
             losses[f"totals_{name}_{total}"] = each[j]
         group.append(each)
-    losses["totals_buttons"] = torch.stack(group).mean()
+    group = torch.stack(group)
+    if graded is not None:
+        group = group * graded * (len(graded) / graded.sum())
+    losses["totals_buttons"] = group.mean()
     others = on_device("other_index", q.device)
     labels = take(batch["ahead_buttons"])[:, :, 1:].float()
     if anchor:  # the totals' buttons' chance held at the mean too
@@ -547,13 +556,21 @@ def totals_loss(
             parts["buttons"][..., total_index],
             held[..., 1:, :].float(),
             reduction="none",
-        ).mean(-1)
+        )
+        if graded is not None:
+            bce = bce * graded * (len(graded) / graded.sum())
+        bce = bce.mean(-1)
         losses["totals_anchor"] = (bce * ok).sum() / ok.sum().clamp(min=1)
     bce = F.binary_cross_entropy_with_logits(
         parts["buttons"][..., others], labels[..., others], reduction="none"
     ).mean(-1)
     losses["totals_others"] = (bce * ok).sum() / ok.sum().clamp(min=1)
+    if graded is not None:
+        losses["totals_others"] = losses["totals_others"] * 0.0
     stick = stick_vectors(take(batch["ahead_sticks"])[:, :, 1:])
+    told = torch.isfinite(stick).all(-1)  # the frames whose stick is known
+    steered = told.all(-1) & m
+    stick = torch.where(told[..., None], stick, 0.0)
     camera = take(batch["ahead_turn"])[:, :, 1:].float()
     known = torch.isfinite(camera).all(-1).all(-1) & m
     camera = torch.where(torch.isfinite(camera), camera, 0.0)
@@ -564,7 +581,7 @@ def totals_loss(
             own = torch.where(after[..., None], own, stick)
             own_camera = torch.where(after[..., None], own_camera, camera)
         d = path_distance(own, stick, PATH_UNITS["stick"], weights, both)
-        losses["totals_stick"] = (d * m).sum() / m.sum().clamp(min=1)
+        losses["totals_stick"] = (d * steered).sum() / steered.sum().clamp(min=1)
         d = path_distance(own_camera, camera, PATH_UNITS["camera"], weights, both)
         losses["totals_camera"] = (d * known).sum() / known.sum().clamp(min=1)
     else:  # the plan nearest the player's paths alone (winner takes all)
@@ -588,6 +605,7 @@ def totals_loss(
             both,
         )
         d_camera = d_camera * known[..., None]
+        d_stick = d_stick * steered[..., None]
         joint = GROUP_WEIGHTS["stick"] * d_stick + GROUP_WEIGHTS["camera"] * d_camera
         best = joint.detach().argmin(-1)  # [B, T']
 
@@ -595,19 +613,24 @@ def totals_loss(
             index = best.view(*best.shape, 1, *([1] * (x.dim() - 3)))
             return x.gather(2, index.expand(*best.shape, 1, *x.shape[3:]))[:, :, 0]
 
-        losses["totals_stick"] = (picked(d_stick) * m).sum() / m.sum().clamp(min=1)
+        losses["totals_stick"] = (
+            picked(d_stick) * steered
+        ).sum() / steered.sum().clamp(min=1)
         losses["totals_camera"] = (picked(d_camera) * known).sum() / known.sum().clamp(
             min=1
         )
         ce = F.cross_entropy(
             outputs["scores"].float().flatten(0, 1), best.flatten(), reduction="none"
         ).view_as(best)
-        losses["totals_scores"] = (ce * m).sum() / m.sum().clamp(min=1)
+        shown = known | steered  # a plan is nearest to something
+        losses["totals_scores"] = (ce * shown).sum() / shown.sum().clamp(min=1)
         pushed = (stick.norm(dim=-1) >= MOVE_FROM / STICK_RANGE).float()
         bce = F.binary_cross_entropy_with_logits(
             parts["pushed"][..., 0], pushed, reduction="none"
         )
-        losses["totals_pushed"] = (bce * ok).sum() / ok.sum().clamp(min=1)
+        losses["totals_pushed"] = (bce * (ok & told)).sum() / (ok & told).sum().clamp(
+            min=1
+        )
         own = picked(plans[..., :2])
         push = torch.sigmoid(parts["pushed"][..., 0])
         with torch.no_grad():  # how often the most chosen plan is the best

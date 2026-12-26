@@ -1685,12 +1685,19 @@ def main() -> None:
         help="the weight of what is round the player and at places of the picture",
     )
     parser.add_argument(
+        "--hands",
+        choices=("drill", "coach"),
+        default="drill",
+        help="whose next two seconds the lessons teach: those of a few rules at "
+        "every moment (agentzero.rl.drill), or those of the bot that played some of "
+        "the games",
+    )
+    parser.add_argument(
         "--hands-weight",
         type=float,
         default=0.0,
-        help="the weight of what the teacher that played a lesson's game did next "
-        "(1: its windows' mean counts as the players' windows' does; 0: only what "
-        "the pictures hold)",
+        help="and how much (1: their windows' mean counts as the players' windows' "
+        "does; 0: the lessons teach only what the pictures hold)",
     )
     parser.add_argument(
         "--lesson-moments",
@@ -2149,16 +2156,18 @@ def main() -> None:
             config.pixel_frames,
             PIXEL_SIZE,
             args.seed + state["step"],
+            drill=args.hands_weight > 0 and args.hands == "drill",
         )
-        hands = loss_args if args.hands_weight else None
+        hands = None
+        if args.hands_weight:  # a drill's hands know no techniques
+            hands = loss_args if args.hands == "coach" else (*loss_args[:3], 0.0, 1.0)
         lesson = Lesson(
             films, args.lesson_moments, args.seed + state["step"], hands=hands
         )
         since = state["lessons_from"]
-        taught = sum(g.get("taught", 0) for g in films.games) / 108000
         print(
             f"lessons from {len(films.games)} filmed games"
-            + (f", the hands of a teacher in {taught:.1f} h of them" if hands else ""),
+            + (f", the hands the {args.hands}'s" if hands else ""),
             flush=True,
         )
     sampler = GpuSampler() if args.bench and device.type == "cuda" else None

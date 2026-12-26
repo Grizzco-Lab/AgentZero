@@ -30,12 +30,14 @@ them what is there, not what the one who played did:
   plans within 500 steps to curl up on the spot (the stick turning 52 degrees a
   frame, a player's 4.5), which keeps out of the water too and needs no eye.
 
-**The hands** (:func:`hands_of`, ``--hands-weight``): some of the games were
-played by a teacher, a bot that plays from the game's memory. What it did next
-is graded as what the players of the recordings did, over the same windows and
-single pictures: what to do with an enemy behind, an empty tank or the water
-near, which good players' recordings hold little of and the policy's own games
-are full of.
+**The hands** (``--hands``, ``--hands-weight``): what to do next is graded too,
+as what the players of the recordings did, over the same windows and single
+pictures: what to do with an enemy behind, an empty tank or the water near,
+which good players' recordings hold little of and the policy's own games are
+full of. ``coach``: some of the games were played by a bot that plays from the
+game's memory, and it is what that did (:func:`hands_of`). ``drill``: what a few
+rules would have done from each moment of any of the games
+(:mod:`agentzero.rl.drill`, :func:`drilled`), whoever played it.
 
 A game's truth is one file (:func:`truth_of`, ``python -m
 agentzero.policy.lessons make``) of a row every third frame of its film, the
@@ -46,6 +48,7 @@ stay where they are.
 import argparse
 import json
 import math
+import shutil
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, replace
@@ -69,6 +72,7 @@ from agentzero.policy.pixels import (
     tint_,
 )
 from agentzero.policy.totals import (
+    RUN_CAP,
     TOTAL_BUTTONS,
     TOTAL_INDEX,
     held_runs,
@@ -363,6 +367,9 @@ class Truth:
     turn: torch.Tensor
     """float ``[N, 1 + AHEAD, 2]``: the camera's turn in the labels' pixels."""
 
+    DRILLED = ("zr", "zl")
+    """The buttons the rules of a drill speak of."""
+
     def take(self, rows) -> Truth:
         return Truth(*(getattr(self, k)[rows] for k in self.__dataclass_fields__))
 
@@ -402,7 +409,7 @@ class Truth:
         return Truth(*(torch.cat([getattr(p, k) for p in parts]) for k in fields))
 
 
-def targets_of(truth: dict[str, np.ndarray], rows: np.ndarray) -> Truth:
+def targets_of(truth: dict[str, np.ndarray], rows: np.ndarray, terrain=None) -> Truth:
     """The rows (past the game's end: not alive) of a game's truth
     (:func:`truth_of`) as :class:`Truth`."""
     n = len(truth["alive"])
@@ -460,8 +467,16 @@ def targets_of(truth: dict[str, np.ndarray], rows: np.ndarray) -> Truth:
         torch.from_numpy(truth["shore"][rows].astype(np.float32)),
         torch.from_numpy(xy),
         torch.from_numpy(what),
-        *next_inputs(truth, rows, alive),
+        *(
+            next_inputs(truth, rows, alive)
+            if terrain is None
+            else drilled(truth, rows, alive, terrain)
+        ),
     )
+
+
+TERRAIN = "terrain.npz"
+"""The stage's height map in a folder of lessons."""
 
 
 def next_inputs(truth: dict, rows: np.ndarray, alive: np.ndarray) -> list:
@@ -479,6 +494,39 @@ def next_inputs(truth: dict, rows: np.ndarray, alive: np.ndarray) -> list:
     buttons = np.unpackbits(truth["buttons"][at], -1, count=len(BUTTON_NAMES)) > 0
     sticks, turn = (truth[k][at].astype(np.float32) for k in ("sticks", "turn"))
     parts = (played, buttons, truth["run"][at], sticks, turn)
+    return [torch.from_numpy(v) for v in parts]
+
+
+DRILL = "drill_"
+"""What a game's file calls the arrays of :func:`agentzero.rl.drill.film_of`."""
+
+
+def drilled(truth: dict, rows: np.ndarray, alive: np.ndarray, terrain) -> list:
+    """:class:`Truth`'s fields of what the rules would do from the rows' frames on
+    (:func:`agentzero.rl.drill.ahead`), from the buttons held then."""
+    from agentzero.idm.actions import STICK_RANGE, stick_rest
+    from agentzero.rl.drill import ahead
+
+    film = {k[len(DRILL) :]: v for k, v in truth.items() if k.startswith(DRILL)}
+    count = len(film["fit"])
+    at = 2 + EVERY * rows
+    inside, at = (rows >= 0) & (at < count), at.clip(0, count - 1)
+    said = ahead(film, at, AHEAD, terrain)
+    says = np.repeat((said["says"] & inside & alive)[:, None], 1 + AHEAD, 1)
+    held = np.zeros((len(rows), 1 + AHEAD, len(BUTTON_NAMES)), bool)
+    run = np.zeros((len(rows), 1 + AHEAD, len(TOTAL_BUTTONS)), np.uint8)
+    held[:, 0] = np.unpackbits(truth["buttons"][at], -1, count=len(BUTTON_NAMES)) > 0
+    run[:, 0] = truth["run"][at]
+    for name, on in zip(Truth.DRILLED, (said["fires"], said["dives"])):
+        held[:, 1:, BUTTON_NAMES.index(name)] = on
+    for k in range(1, 1 + AHEAD):
+        longer = np.minimum(run[:, k - 1].astype(int) + 1, RUN_CAP)
+        run[:, k] = np.where(held[:, k, TOTAL_INDEX], longer, 0)
+    rest = np.asarray(stick_rest(), np.float32)[:2]
+    still = np.zeros((len(rows), 1, 2), np.float32)
+    sticks = rest + STICK_RANGE * np.concatenate([still, said["stick"]], 1)
+    turn = np.concatenate([still, said["turn"] * PIXELS_A_DEGREE], 1)
+    parts = (says, held, run, sticks.astype(np.float32), turn.astype(np.float32))
     return [torch.from_numpy(v) for v in parts]
 
 
@@ -704,10 +752,23 @@ def shore_at(shore: torch.Tensor, x: torch.Tensor, y: torch.Tensor) -> torch.Ten
 class Lessons:
     """The filmed games of a folder that :func:`make` wrote, read piece after
     piece for ever (``length`` positions each, ten a second, with the
-    ``frames - 1`` frames before each), in another order each time round."""
+    ``frames - 1`` frames before each), in another order each time round. Their
+    hands are the ``coach``'s who played some of them, or with ``drill`` the
+    rules' at every moment."""
 
-    def __init__(self, folder: Path, length: int, frames: int, size, seed: int):
+    def __init__(
+        self,
+        folder: Path,
+        length: int,
+        frames: int,
+        size,
+        seed: int,
+        drill: bool = False,
+    ):
+        from agentzero.rl.terrain import Terrain
+
         self.folder = Path(folder)
+        self.terrain = Terrain.load(self.folder / TERRAIN) if drill else None
         self.games = json.loads((self.folder / "games.json").read_text())
         self.names = [g["name"] for g in self.games]
         self.length, self.frames, self.size = length, frames, size
@@ -739,7 +800,7 @@ class Lessons:
         for clip, frames, got in reader:
             rows = (clip.first - 2) // EVERY + np.arange(self.length)
             rows[got:] = -1
-            yield frames, targets_of(self.of(clip.track), rows)
+            yield frames, targets_of(self.of(clip.track), rows, self.terrain)
 
     def of(self, game: int) -> dict:
         """A game's truth, the last few kept."""
@@ -754,7 +815,7 @@ def load(path: Path) -> dict[str, np.ndarray]:
     """A game's truth as :func:`targets_of` reads it, from its file."""
     with np.load(path) as z:
         truth = {k: z[k] for k in z.files}
-    if "played" in truth:
+    if "buttons" in truth:
         held = np.unpackbits(truth["buttons"], 1, count=len(BUTTON_NAMES))
         truth["run"] = held_runs(held[:, TOTAL_INDEX] > 0)
     return truth
@@ -780,6 +841,10 @@ class Lesson:
         self.moments = moments
         self.tint = tint
         self.hands = hands  # totals_loss's settings; None: only the eye's
+        self.graded = None  # the buttons the hands speak of, where not of all
+        if lessons.terrain is not None:
+            names = [n in Truth.DRILLED for n in TOTAL_BUTTONS]
+            self.graded = torch.tensor(names, dtype=torch.float32)
         self.gen = torch.Generator().manual_seed(seed)
         self.pieces = lessons.pieces()
         self.kept: deque = deque(maxlen=self.KEPT)
@@ -837,7 +902,10 @@ class Lesson:
             out["round"] = round_loss(said, truth)
             outputs = model.direct_outputs(states[:, None])
         if self.hands is not None:
-            losses = totals_loss(outputs, truth.labels(c.direct), *self.hands)
+            labels = truth.labels(c.direct)
+            if self.graded is not None:
+                labels["ahead_graded"] = self.graded.to(device)
+            losses = totals_loss(outputs, labels, *self.hands)
             out["hands"] = losses["totals"]
             for part in ("buttons", "stick", "camera", "scores"):
                 out[f"hands_{part}"] = losses[f"totals_{part}"].detach()
@@ -915,25 +983,31 @@ def weapon_route(model, tokens: torch.Tensor, alone: bool = False):
 
 def _one(job: tuple) -> dict | None:
     name, folder, out, stage = job
+    from agentzero.rl.drill import film_of
     from agentzero.rl.jobs import read_rows
     from agentzero.rl.terrain import Terrain
 
     shown = np.fromfile(Path(folder) / "video-01.frames.bin", "<u4")
-    rows = read_rows(Path(folder))
-    truth = truth_of(rows, shown, Terrain.load(stage))
+    rows, terrain = read_rows(Path(folder)), Terrain.load(stage)
+    truth = truth_of(rows, shown, terrain)
     if truth is None or truth["alive"].sum() < 30:
         return None
     log = Path(folder) / "actions.jsonl"
     actions = [json.loads(line) for line in log.read_text().splitlines()]
-    taught = any(a["mode"] == TEACHER for a in actions)
-    if taught:
-        truth |= hands_of(actions, rows, shown)
+    truth |= hands_of(actions, rows, shown)
+    use = [
+        r
+        for r in rows
+        if r.in_job and r.player and r.camera_ok and r.water_line is not None
+    ]
+    film = film_of(use, shown, waters(use), terrain)
+    truth |= {DRILL + k: v for k, v in film.items()}
     np.savez_compressed(Path(out) / f"{name}.npz", **truth)
     alive = np.flatnonzero(truth["alive"])
     ends = [int(alive[0]), int(alive[-1]) + 1]
     video = str((Path(folder) / "video-01.mkv").resolve())
     found = {"name": name, "video": video, "alive": ends, "rows": len(alive)}
-    return found | {"taught": int(truth["played"].sum()) if taught else 0}
+    return found | {"taught": int(truth["played"].sum())}
 
 
 def make(runs: list[Path], out: Path, terrain: Path, workers: int, hold: int) -> dict:
@@ -942,6 +1016,7 @@ def make(runs: list[Path], out: Path, terrain: Path, workers: int, hold: int) ->
     ``games.json`` beside it; every ``hold``-th game of a run is left out of
     that and named in ``held.json`` instead, to be asked about."""
     out.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(terrain, out / TERRAIN)
     jobs, seen = [], set()
     for root in runs:
         for link in sorted(root.glob("**/jobs")):
