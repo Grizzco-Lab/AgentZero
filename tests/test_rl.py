@@ -1405,30 +1405,35 @@ def test_the_accelerometer_tilts_with_the_gyro():
 
     tilt = Tilt()
     assert tilt.read(60.0, 100) == (0, 0, 4096)  # flat, and turning from now on
-    assert tilt.read(0.0, 130) == (-2048, 0, 3547)  # 30 degrees in half a second
-    assert tilt.read(-400.0, 160) == (-2048, 0, 3547)  # held there
-    x, _, z = tilt.read(0.0, 220)  # no farther than a hand goes, the other way
-    assert (x, z) == (3547, 2048)
+    x, _, z = tilt.read(0.0, 130)  # told 30 degrees down in half a second
+    # tilted as far as the camera has to be to rest where that brought it
+    assert np.degrees(np.arctan2(-x, z)) == pytest.approx(30 * 1.86 / 2.43, abs=0.05)
+    assert tilt.read(-400.0, 160) == (x, 0, z)  # held there
+    x, _, z = tilt.read(0.0, 220)  # no farther than the camera goes, the other way
+    assert np.degrees(np.arctan2(x, z)) == pytest.approx(45 / 2.43, abs=0.05)
     line = json.loads(Action(gyro=(21, -28, 4), accel=(x, 0, z)).line())
-    assert line["accel"] == [3547, 0, 2048]
+    assert line["accel"] == [x, 0, z]
     assert not line["mix"]  # mixed with a controller lying flat, that one's would count
     assert json.loads(Action(gyro=(21, -28, 4)).line())["mix"]
 
 
 def test_a_tilted_controller_turns_about_the_upright():
-    """What the gyro says and what the accelerometer reads are one controller's: the
-    upright, carried along by the gyro, stays where the accelerometer has it."""
+    """Held at a tilt, what the gyro says of a turn and what the accelerometer reads are one
+    controller's: the upright, carried along by the gyro, stays where the accelerometer has
+    it."""
     from agentzero.rl.console import Tilt
 
-    tilt, up = Tilt(), np.array([0.0, 0.0, 1.0])
-    for f, (pitch, turn) in enumerate([(-90.0, 0.0)] * 20 + [(0.0, 200.0)] * 60 + [(60.0, -90.0)] * 30):
-        read = np.array(tilt.read(pitch, f)) / Tilt.G
+    tilt = Tilt()
+    tilt.read(-60.0, 0)
+    up = np.array(tilt.read(0.0, 20)) / Tilt.G
+    assert np.degrees(np.arcsin(up[0])) == pytest.approx(20 * 1.86 / 2.43, abs=0.05)
+    for f in range(21, 81):
+        read = np.array(tilt.read(0.0, f)) / Tilt.G
         assert np.allclose(up, read, atol=0.01)
-        roll, yaw = tilt.upright(turn)
-        rate = np.radians([roll, pitch, yaw])
+        roll, yaw = tilt.upright(200.0)
         for _ in range(10):
-            up = up - np.cross(rate, up) / 600
-    assert abs(tilt.angle) < 30.1 and np.hypot(roll, yaw) == pytest.approx(90.0)
+            up = up - np.cross(np.radians([roll, 0.0, yaw]), up) / 600
+    assert np.hypot(roll, yaw) == pytest.approx(200.0)
 
 
 def test_a_coach_takes_the_controller_in_turn():

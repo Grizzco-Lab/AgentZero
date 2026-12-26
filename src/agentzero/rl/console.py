@@ -354,27 +354,40 @@ class Action:
 class Tilt:
     """A controller that its gyro tilts: what its accelerometer reads, and how it turns.
 
-    The game holds the two against each other. With the stand-in's own reading, a
-    controller that lies flat whatever its gyro says, it drew the camera back to level
-    (from 20 degrees down at 8 degrees a second), and a pitch turned it half as far as a
-    person's does: the policy looked 13 to 1 degrees down where a person looks from 37
-    down to 37 up."""
+    The game holds the two against each other (559 moments of a game of nods). For a degree
+    of the gyro's pitch the camera looks :data:`NOW` up or down at once, and from there it
+    comes, by 0.64 of the way a second, to :data:`THEN` for every degree the accelerometer
+    says the controller is tilted, 7 degrees below level. A person's does both, 1.86 for one
+    over a moment (:data:`TOLD`), and all who tell it a pitch reckon with that. With the
+    stand-in's own reading, a controller that lies flat whatever its gyro says, the camera
+    went back to level all the while (from 20 degrees down at 8 a second); with one tilted
+    as far as the gyro had turned, it went on by as much again as it had been told.
 
+    So that the camera does as it is told and stays there, the gyro turns by as much more as
+    it takes, and the accelerometer tells of the tilt at which the camera rests where that
+    has brought it."""
+
+    NOW, THEN, TOLD = 1.26, 2.43, 1.86
     G = 4096
     """Raw units per g."""
-    MOST = 60.0
-    """Degrees no hand tilts it past."""
+    UP, DOWN = 45.0, 75.0
+    """How far up and down the camera looks at most."""
 
     def __init__(self):
-        self.angle = 0.0  # degrees about the gyro's pitch axis
+        self.camera = 0.0  # degrees it was told to look down
         self.rate = 0.0  # degrees a second, since present ``at``
         self.at: int | None = None
 
+    @property
+    def angle(self) -> float:
+        """Degrees it is tilted about the gyro's pitch axis."""
+        return self.camera / self.THEN
+
     def read(self, rate: float, f: int) -> tuple[int, int, int]:
-        """The reading at present ``f``, from which on the gyro's pitch says ``rate``."""
+        """The reading at present ``f``, from which on the pitch told is ``rate``."""
         if self.at is not None:
-            turned = self.angle + self.rate * (f - self.at) / 60.0
-            self.angle = min(max(turned, -self.MOST), self.MOST)
+            turned = self.camera + self.TOLD * self.rate * (f - self.at) / 60.0
+            self.camera = min(max(turned, -self.UP), self.DOWN)
         self.at, self.rate = f, rate
         a = math.radians(self.angle)
         return -round(math.sin(a) * self.G), 0, round(math.cos(a) * self.G)

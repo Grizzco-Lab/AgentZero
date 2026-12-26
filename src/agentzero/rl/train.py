@@ -649,6 +649,7 @@ class Loop:
             _, pitch, turn = (np.array(action.gyro or GYRO_REST) - GYRO_REST) * GYRO_LSB_DPS
             accel = self.tilt.read(float(pitch), row.f)
             roll, yaw = self.tilt.upright(float(turn))
+            pitch *= C.Tilt.TOLD / C.Tilt.NOW
             gyro = GYRO_REST + np.array((roll, pitch, yaw)) / GYRO_LSB_DPS
             sent = replace(action, accel=accel, gyro=tuple(int(v) for v in np.rint(gyro)))
         else:
