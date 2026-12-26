@@ -38,6 +38,7 @@ from agentzero.policy.lessons import (
     into_water,
     next_inputs,
     nowhere,
+    paths,
     places_loss,
     round_loss,
     shore_at,
@@ -368,6 +369,27 @@ def test_a_policy_knows_which_of_its_plans_lead_into_the_water_it_speaks_of():
     assert unsure[0].tolist() == pytest.approx([0.5] * 4, abs=1e-5)
     # standing still leads nowhere
     assert wet_ahead(plan(0.0, 0.0), said) < 0.01
+
+
+def test_water_sooner_on_the_way_is_worse():
+    def ahead_from(distance: float) -> torch.Tensor:  # the map's logits
+        said = torch.full((1, WAYS, SAID), -10.0)
+        for k, far in enumerate(WATER_AT):
+            if far >= distance:
+                said[:, [22, 23, 0, 1, 2], k] = 10.0
+        return said
+
+    straight = torch.zeros(1, 1, 60, 4)
+    straight[..., 1] = 1.0
+    turning = straight.clone()  # a second straight on, then back
+    turning[:, :, 30:, 1] = -1.0
+    plans = torch.cat([straight, turning], 1)
+    soon, later, last = (wet_ahead(plans, ahead_from(d))[0] for d in (3, 8, 12))
+    assert soon[0] > 0.95 and soon[1] > 0.95
+    assert 0.3 < later[0] < 0.6  # a second off: a third to a half of the risk
+    assert 0.1 < last[0] < 0.3 and last[1] < 0.05  # it turns in time
+    # a second ahead at a walk, as it once looked, says nothing of that
+    assert paths(plans)[1].amax() < 8
 
 
 def test_live_play_shuns_the_plan_its_own_map_shows_in_the_water():

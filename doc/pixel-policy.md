@@ -413,7 +413,7 @@ but the coach's (below).
   first: a run resumed with the lessons starts as it was.
 - `wet_ahead` is the chance that each of its plans leads into the water by what
   the policy says itself. Live play takes it off the plan's score
-  (`PixelLive.shun`; in the emulator `agentzero.rl.train --prior-shun 16`).
+  (`PixelLive.shun`; in the emulator `agentzero.rl.train --prior-shun 32`).
 
 An eye taught by single pictures alone for 25 minutes knew water at a place at
 0.92 (0.80) and which ways round the player lead into it at 0.87 (0.73), on
@@ -551,6 +551,47 @@ given:
 What such a memory could tell at best, each picture's map and step taken from the
 truth: the ways that lead to water within 5 units at 0.98 to 0.99, with steps wrong
 by 30% at 0.95 to 0.97, the newest picture alone at 0.89 to 0.94.
+
+**The eye's school** (half an hour, 26 December). The run stood still at step
+15,590 while its encoder, the map and the memory learnt from the lessons alone, the
+tokens the policy reads held to what they were (they moved by 0.3% of their
+variance on the player's films). Which ways lead to water within 5 units, the area
+under the curve on films it never learnt from:
+
+| | the player's films | the coach's | its own games |
+|---|---|---|---|
+| before | 0.58 | 0.61 | 0.39 |
+| after, all round | 0.88 | 0.81 | 0.91 |
+| ahead / beside / behind | 0.89 / 0.90 / 0.78 | 0.89 / 0.78 / 0.77 | 0.99 / 0.93 / 0.95 |
+
+**Ten games each**, the same seeds and the same policy but for its eye (what the old
+map had told the plans was noise by now: in the last row it is left out, and the map
+only chooses among them):
+
+| | alive | drowned | kills a game | its map in play |
+|---|---|---|---|---|
+| the run's first epoch | 14.1 s | 6 | 0.2 | none |
+| the trial above | 11.4 s | 6 | 0 | 0.48 |
+| the taught eye | 14.6 s | 2 | 0.9 | 0.87 |
+| the taught eye, the plans told nothing | 21.4 s | 4 | 2.1 | 0.90 |
+
+Ten games tell a drowning that has become rare, not 15 seconds from 21.
+
+**How far the choice looks.** In each of those six drownings the policy took, step
+after step, a plan that kept dry for the next second, until none of the eight did: it
+looked a second ahead at 6 units a second and went at 8 to 9. How often a policy was
+in the water within 3 seconds, by how soon the path of the plan it had just taken met
+it at 8 units a second (24,772 moments of 30 games):
+
+| within | 0.8 s | 1 s | 1.25 s | 1.5 s | 1.75 s | 2 s | later |
+|---|---|---|---|---|---|---|---|
+| drowned | 0.64 | 0.36 | 0.23 | 0.14 | 0.08 | 0.02 | 0.01 |
+
+So `wet_ahead` follows a plan's whole two seconds at that pace, each place for as
+much as that risk (`RISK`), and the map counts twice what it did (`SHUN` 32). In the
+last 4 to 1 seconds before those drownings a plan that met the water within 1.4 s was
+taken at 0.32 of the moments; it would be at 0.07 so, and the best of the eight met it
+at 0.01.
 
 ```bash
 # The truth of every filmed game under runs/rl (a minute), then a run with it

@@ -778,24 +778,39 @@ second: between a walk and a swim)."""
 FAINT = 0.2
 """A plan's stick shorter than this points nowhere for sure and goes less far."""
 
-SHUN = 16.0
-"""How much the chance that a plan leads into the water counts against its score
-(ev13r3's plans on the player's films: into the water at 0.103 of the moments
-near it by their scores, 0.050 so, as near the player's way as before)."""
+SHUN = 32.0
+"""How much the chance that a plan leads into the water counts against its score.
+In the last 4 to 1 seconds before a drowning (6 of 20 games) one of the eight plans
+nearly always kept clear of the water for 1.4 seconds; one that did not would have
+been taken at 0.36 of those moments by the scores alone, 0.16 at a weight of 16, 0.07
+at 32 and 0.05 at 48, and the plans' own chances are much alike (0.24 on average for
+the likeliest, 0.22 for the one so taken)."""
 
 
-def paths(plans: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+RISK_PACE = 0.27
+RISK = {0.0: 1.0, 0.7: 1.0, 0.9: 0.56, 1.1: 0.36, 1.4: 0.22, 1.6: 0.12, 1.9: 0.03}
+"""How often a policy was in the water within 3 seconds by how soon (in seconds)
+the path of the plan it had just taken met it, at :data:`RISK_PACE` units a frame
+(8 a second, between a walk and a swim): 24,772 moments of 30 games, as a share of
+those that met it at once (0.64). It had looked a second ahead at 6 units a second:
+in each of six drownings it took, step after step, a plan dry for that second, until
+none of the eight was."""
+
+
+def paths(
+    plans: torch.Tensor, frames: int = SEA_FRAMES, pace: float = PACE
+) -> tuple[torch.Tensor, torch.Tensor]:
     """Where the plans ``[..., frames, 4]`` take the player over their first
-    :data:`SEA_FRAMES` frames as live play takes them, the stick pushed all the
-    way along them (:func:`~agentzero.policy.actions.pushed_along`) and the
-    camera turning as they say: ``x`` to the right of where it looks now and
-    ``y`` ahead, ``[..., SEA_FRAMES]``."""
-    stick, turn = plans[..., :SEA_FRAMES, :2].float(), plans[..., :SEA_FRAMES, 2]
+    ``frames`` as live play takes them, the stick pushed all the way along them
+    (:func:`~agentzero.policy.actions.pushed_along`), ``pace`` units a frame, and
+    the camera turning as they say: ``x`` to the right of where it looks now and
+    ``y`` ahead, ``[..., frames]``."""
+    stick, turn = plans[..., :frames, :2].float(), plans[..., :frames, 2]
     left = torch.deg2rad((torch.cumsum(turn.float(), -1) - turn) / PIXELS_A_DEGREE)
     stick = stick / stick.norm(dim=-1, keepdim=True).clamp(min=FAINT)
     x = stick[..., 0] * left.cos() - stick[..., 1] * left.sin()
     y = stick[..., 0] * left.sin() + stick[..., 1] * left.cos()
-    return torch.cumsum(x, -1) * PACE, torch.cumsum(y, -1) * PACE
+    return torch.cumsum(x, -1) * pace, torch.cumsum(y, -1) * pace
 
 
 def into_water(
@@ -818,8 +833,8 @@ def wet_ahead(plans: torch.Tensor, said: torch.Tensor) -> torch.Tensor:
     """The chance ``[N, plans]`` that each plan leads into the water by what the
     policy says is round the player (its map's logits, ``said``): the highest
     it gives any place of the plan's path (:func:`paths`), between its ways and
-    its distances."""
-    x, y = paths(plans)
+    its distances, the later ones for less (:data:`RISK`)."""
+    x, y = paths(plans, plans.shape[-2], RISK_PACE)
     water = len(WATER_AT)
     chance = torch.sigmoid(said[..., :water].float() - math.log(WATER_WEIGHT))
     chance = F.pad(chance, (1, 0)).flatten(1)  # none where the player stands
@@ -835,7 +850,9 @@ def wet_ahead(plans: torch.Tensor, said: torch.Tensor) -> torch.Tensor:
         return chance.gather(1, place.flatten(1)).view(x.shape)
 
     near, next_ = (torch.lerp(at(i, 0), at(i, 1), out) for i in (0, 1))
-    return torch.lerp(near, next_, side).amax(-1)
+    seconds = np.arange(1, x.shape[-1] + 1) / 30
+    risk = np.interp(seconds, list(RISK), list(RISK.values()))
+    return (torch.lerp(near, next_, side) * chance.new_tensor(risk)).amax(-1)
 
 
 def shore_at(shore: torch.Tensor, x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
