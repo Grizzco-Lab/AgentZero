@@ -352,3 +352,68 @@ same ten seeds as epoch 15 above: moved 60% of the time (59%), alive 14.1 s
 painted; two kills again and still no eggs. Ten jobs cannot tell these apart
 (sign-flip tests: p 0.34 for the time alive, 0.12 for the damage, 0.07 for the
 paint), and the second ten were played on a newer build of the emulator.
+
+## What its eye knew (25 December, the evening)
+
+Mended, it still walks into the sea and past the enemies. Its weights and its
+wiring are sound. The question was which part does not know better, and the
+player's own films from the emulator can answer it, since the game's state was
+recorded beside them: the same moments can be put to the policy, to its eye
+alone, and to a small network that is *told* where everything is.
+
+**The goal of training is not at fault.** A network of one hidden layer, taught
+what the player does next by 44 minutes of play, on four films it never saw:
+
+| told | water within 4 units: goes in | an enemy 5 to 20 degrees off: turned to within 1 s |
+| --- | --- | --- |
+| nothing but how the player moves | 0.18 | |
+| what is on the screen now | 0.15 | 0.8 |
+| everything round the player | 0.07 to 0.09 | 0.9 |
+| *ev13r3, epoch 1* | *0.13* | *0.36* |
+| *the player* | *0.05* | *1.0* |
+
+So the water one walks into is mostly not on the screen: it was, some seconds
+ago. And a new head and a new goal on ev13's frozen eye chose no better than
+its own plans.
+
+**The eye is.** Water or ground, an enemy or nothing, at a place of the
+picture (the area under the curve, a linear reader of the trunk's cell there):
+
+| | water | enemy |
+| --- | --- | --- |
+| where it is in the picture, alone | 0.65 | 0.76 |
+| ev13r3's trunk, after 200 h of players' inputs | 0.80 | 0.93 |
+| ImageNet's ResNet-18, which never saw the game | 0.82 | 0.92 |
+
+What a player does next says too little about what the picture holds: imitation
+had taught the trunk nothing about the scene.
+
+**Lessons in seeing** (`policy/lessons.py`, `pixel_train --lessons`). The
+emulator's games are filmed with the game's state (`agentzero.rl`), 723 of
+them on 25 December, 10 h: the bot's play, ev13's own and that of November's
+reinforcement learning runs.
+Each training step reads 10 s of one and 24 single pictures of the last eight,
+and learns from the state what is there. Nobody's inputs in them are imitated.
+
+- `PlacesHead` says what is at a place of the trunk's map: water, a lesser, a
+  boss, an egg, the basket.
+- `RoundHead` says what is round the player, 24 ways: water at six distances,
+  enemies and eggs in three rings, the basket. It reads the whole window's
+  transformer, so the water behind has to be remembered.
+- `Told` adds what the head said to the state the plans are read from, zero at
+  first: a run resumed with the lessons starts as it was.
+- `into_water`: a plan costs as far as it gets past the shore within a second,
+  taken as live play takes it (the stick pushed all the way), by the chance it
+  is chosen with. Its way and its chance learn from that, how hard it pushes
+  does not: standing still would be the easiest way out.
+
+An eye taught by single pictures alone for 25 minutes knew water at a place at
+0.92 (0.80) and which ways round the player lead into it at 0.87 (0.73), on
+the player's films, which it never saw. A small network that hears only what
+this eye says, now and up to 4 s ago, goes into the water 0.11 of the time.
+
+```bash
+# The truth of every filmed game under runs/rl (half a minute), then a run with it
+python -m agentzero.policy.lessons make --runs runs/rl --terrain STAGE.npz --out runs/lessons
+python -m agentzero.policy.pixel_train ... --resume --lessons runs/lessons --sea-weight 10
+```
