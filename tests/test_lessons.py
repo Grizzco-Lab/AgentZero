@@ -25,6 +25,7 @@ from agentzero.policy.around import (
     Mark,
     Rays,
     Turned,
+    chance_of,
     facing,
     in_picture,
     marks_of,
@@ -57,7 +58,6 @@ from agentzero.policy.lessons import (
     marked,
     next_inputs,
     nowhere,
-    paths,
     places_loss,
     round_loss,
     shore_at,
@@ -67,6 +67,7 @@ from agentzero.policy.lessons import (
     to_come,
     truth_of,
     waters,
+    way_loss,
     wet_ahead,
 )
 from agentzero.policy.pixel_train import LESSON_LOSSES, LESSON_PARTS
@@ -502,7 +503,7 @@ def test_a_policy_knows_which_of_its_plans_lead_into_the_water_it_speaks_of():
     said = (truth.said - 0.5) * 20
     wet = wet_ahead(plans, said)
     assert wet.shape == (1, 4)
-    assert (wet[0] > 0.9).tolist() == [True, False, True, False]
+    assert (wet[0] > 0.4).tolist() == [True, False, True, False]
     assert wet[0, 1] < 0.01 and wet[0, 3] < 0.01
     # unsure of everything: as unsure of each plan, its loss's weight taken off
     unsure = wet_ahead(plans, torch.full((1, WAYS, SAID), np.log(3.0)))
@@ -521,15 +522,79 @@ def test_water_sooner_on_the_way_is_worse():
 
     straight = torch.zeros(1, 1, 60, 4)
     straight[..., 1] = 1.0
-    turning = straight.clone()  # a second straight on, then back
-    turning[:, :, 30:, 1] = -1.0
+    turning = straight.clone()  # half a second straight on, then back
+    turning[:, :, 15:, 1] = -1.0
     plans = torch.cat([straight, turning], 1)
-    soon, later, last = (wet_ahead(plans, ahead_from(d))[0] for d in (3, 8, 12))
+    soon, later, last, far = (wet_ahead(plans, ahead_from(d))[0] for d in (3, 5, 8, 12))
     assert soon[0] > 0.95 and soon[1] > 0.95
-    assert 0.3 < later[0] < 0.6  # a second off: a third to a half of the risk
+    assert 0.6 < later[0] < 0.8  # past half a second: it can still turn round
     assert 0.1 < last[0] < 0.3 and last[1] < 0.05  # it turns in time
-    # a second ahead at a walk, as it once looked, says nothing of that
-    assert paths(plans)[1].amax() < 8
+    assert far.amax() < 0.01  # most ways out lead there some time
+
+
+def test_which_way_to_go_is_asked_of_the_map():
+    torch.manual_seed(0)
+    model = ev13_model(truth=True, direct=30).eval()
+    states, said = (
+        torch.randn(3, 1, model.plan_head.in_features),
+        torch.randn(3, WAYS, SAID),
+    )
+    model.plan_head.weight.data.normal_(0, 0.02)
+    alone, asked = model.direct_outputs(states), model.direct_outputs(states, said)
+    assert "ways" not in alone and asked["ways"].shape == (3, 1, WAYS)
+    # nothing at first
+    chance = [torch.softmax(o["scores"].float(), -1) for o in (alone, asked)]
+    assert torch.allclose(*chance, atol=1e-6)
+    # turn the map, and what it says turns along
+    head = model.way_head
+    head.out.weight.data.normal_()
+    ways = head(said)
+    assert ways.std() > 0.01
+    assert torch.allclose(head(said.roll(5, 1)), ways.roll(5, 1), atol=1e-4)
+    # a plan gets what its own way gets, and that teaches the head nothing
+    ways = torch.full((1, WAYS), -9.0)
+    ways[0, WAYS // 4] = 9.0  # to the right
+    head.forward = lambda said: ways
+    model.plan_anchors[:, :, :2] = torch.tensor([[[1.0, 0.0]], [[-1.0, 0.0]]])
+    model.plan_head.weight.data.zero_()
+    states = torch.zeros(1, 1, model.plan_head.in_features)
+    scores = model.direct_outputs(states, said[:1])["scores"][0, 0]
+    assert scores[0] > scores[1] + 9
+
+
+def test_the_chance_of_a_way_is_read_between_its_two():
+    ways = torch.randn(2, WAYS)
+    logs, step = ways.log_softmax(-1), 2 * np.pi / WAYS
+    at = torch.tensor([[0.0, 3 * step, -step, 3.5 * step]]).expand(2, 4)
+    got = chance_of(ways, at)
+    assert torch.allclose(got[:, 0], logs[:, 0], atol=1e-4)
+    assert torch.allclose(got[:, 1], logs[:, 3], atol=1e-4)
+    assert torch.allclose(got[:, 2], logs[:, -1], atol=1e-4)
+    assert torch.allclose(got[:, 3], (logs[:, 3] + logs[:, 4]) / 2, atol=1e-4)
+
+
+def test_the_way_is_learnt_from_where_the_teacher_goes():
+    truth = truth_with(sea_to_the_right().expand(3, -1))
+    truth.played[:] = True
+    truth.sticks[..., :] = torch.tensor([2048.0 + 1400, 2048.0])  # to the right
+    truth.sticks[2] = 2048.0  # one stands
+    truth.turn[:] = 0.0
+    ways = torch.zeros(3, WAYS, requires_grad=True)
+    way_loss(ways, truth).backward()
+    assert abs(ways.grad[0].argmin() - WAYS // 4) < 2  # its stick rests off the middle
+    assert ways.grad[2].abs().sum() == 0
+    assert torch.allclose(ways.grad[0], ways.grad[1])
+    # with one within reach of it it counts for five
+    truth.said[1, 0, len(WATER_AT)] = 1.0
+    ways = torch.zeros(3, WAYS, requires_grad=True)
+    way_loss(ways, truth).backward()
+    assert torch.allclose(ways.grad[1], 5 * ways.grad[0])
+    # the camera turning to the right as it goes ahead is a way to the right too
+    truth.sticks[..., :] = torch.tensor([2048.0, 2048.0 + 1400])
+    truth.turn[:, 1:, 0] = -10.0 * PIXELS_A_DEGREE
+    ways = torch.zeros(3, WAYS, requires_grad=True)
+    way_loss(ways, truth).backward()
+    assert 0 < ways.grad[0].argmin() < WAYS // 4 + 2
 
 
 def test_live_play_shuns_the_plan_its_own_map_shows_in_the_water():
@@ -772,6 +837,14 @@ def test_the_marks_of_the_newest_pictures():
     got = marks_of(rays).view(2, MARKS, MARK)
     assert got[0, :, 0].tolist() == [2, 3, 4] and not got[:, :, 1:].any()
     assert marks_of(rays[:, -1:]).view(2, MARKS, MARK)[0, :, 0].tolist() == [4, 4, 4]
+
+
+def test_a_policy_from_before_the_way_gains_it_as_it_starts():
+    model = ev13_model(truth=True, direct=30)
+    state = {k: v for k, v in model.state_dict().items() if "way_head." not in k}
+    grown = ev13_model(truth=True, direct=30)
+    grown.load_state_dict(state)
+    assert grown.way_head.out.weight.abs().sum() == 0
 
 
 def test_a_policy_from_before_the_mark_reads_none():
@@ -1249,10 +1322,10 @@ def test_a_lesson_reads_the_films_and_teaches_the_trunk(tmp_path):
     lesson = Lesson(lessons, 6, 0)
     for _ in range(2):
         out = lesson.next(model, torch.device("cpu"))
-    assert set(out) == {*LESSON_LOSSES, "sea", "shunned"}
+    assert set(out) == {*LESSON_LOSSES, "sea", "shunned"} - {"way"}
     assert all(torch.isfinite(v) for v in out.values())
     assert not out["sea"].requires_grad and not out["shunned"].requires_grad
-    sum(out[k] for k in LESSON_LOSSES).backward()
+    sum(out[k] for k in LESSON_LOSSES if k != "way").backward()
     assert model.frame_encoder.trunk[0].weight.grad.abs().sum() > 0
     assert model.places_head.net[1].weight.grad.abs().sum() > 0
     assert model.frame_encoder.rays.pose[-1].weight.grad.abs().sum() > 0
@@ -1264,7 +1337,7 @@ def test_a_lesson_reads_the_films_and_teaches_the_trunk(tmp_path):
     hands = (model.config.direct, 0, model.config.totals)
     out = Lesson(lessons, 6, 0, hands=hands).next(model, torch.device("cpu"))
     assert out["hands"] > 0 and not out["hands_stick"].requires_grad
-    out["hands"].backward()
+    (out["hands"] + out["way"]).backward()
     assert model.plan_head.weight.grad.abs().sum() > 0
     # as few pictures behind it as in a game's first seconds
     lesson = Lesson(lessons, 6, 0, hands=hands, short=1.0)

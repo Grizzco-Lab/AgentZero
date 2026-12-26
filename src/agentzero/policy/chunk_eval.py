@@ -599,8 +599,8 @@ def pixel_outputs(
     weapon = torch.zeros(2)
     for a in range(0, len(rows), 256):
         with torch.no_grad(), torch.autocast(device.type, torch.bfloat16):
-            states = wave_window_read(model, tokens, rows[a : a + 256], device)
-            for k, v in model.direct_outputs(states).items():
+            states, said = wave_window_read(model, tokens, rows[a : a + 256], device)
+            for k, v in model.direct_outputs(states, said).items():
                 out.setdefault(k, []).append(v.float())
     if model.weapon_head is not None and data.weapon is not None:
         index = data.offsets[tracks][:, None] + frames
@@ -954,10 +954,10 @@ def pixel_forward(model: EventPolicy, tokens):
                     "delay": delay[take].to(device),
                 }
             with torch.autocast(device.type, torch.bfloat16):
-                states = wave_window_read(
+                states, said = wave_window_read(
                     model, tokens, rows[a : a + WINDOW_BATCH], device, **given
                 )
-                for k, v in model.direct_outputs(states).items():
+                for k, v in model.direct_outputs(states, said).items():
                     out.setdefault(k, []).append(v.float())
         return {k: torch.cat(v) for k, v in out.items()}
 

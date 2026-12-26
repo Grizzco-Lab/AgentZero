@@ -117,6 +117,13 @@ GUESS = 0.05
 """How much a picture's own guess about a place counts that no picture showed."""
 
 
+def anew(part: nn.Module, state: dict, prefix: str, *_) -> None:
+    """The weights of a policy from before one of its parts hold none of it: it starts as
+    it does, and the policy says what it said."""
+    if not any(k.startswith(prefix) for k in state):
+        state.update(part.state_dict(prefix=prefix))
+
+
 class PlacesHead(nn.Module):
     """What is at places of the picture (:data:`KINDS`, logits), off the
     trunk's map there."""
@@ -254,6 +261,7 @@ class Turned(nn.Module):
 
     def __init__(self, pairs: int, hidden: int = 48, width: int = 192):
         super().__init__()
+        self.register_load_state_dict_pre_hook(anew)
         bands = len(TURN_BANDS)
         self.pairs = pairs
         self.bands = nn.Parameter(torch.tensor([1.0, 2.0, 2.0, 0.5]))
@@ -308,6 +316,7 @@ class Mark(nn.Module):
 
     def __init__(self, channels: int, grid: tuple[int, int], hidden: int = 128):
         super().__init__()
+        self.register_load_state_dict_pre_hook(anew)
         self.grid = grid
         rows, columns = grid
         self.look = nn.Sequential(nn.LayerNorm(channels), nn.Linear(channels, hidden))
@@ -392,15 +401,6 @@ def facing(
     return way, look - pitch
 
 
-def unmeasured(rays: nn.Module, state: dict, prefix: str, *_) -> None:
-    """The weights of a policy from before :class:`Turned` or :class:`Mark` hold none of
-    it: it starts as it does, and the policy says what it said."""
-    for name, part in (("turned.", rays.turned), ("mark.", rays.mark)):
-        name = f"{prefix}{name}"
-        if part is not None and not any(k.startswith(name) for k in state):
-            state.update(part.state_dict(prefix=name))
-
-
 class Rays(nn.Module):
     """A picture's own map of what is round the player (see the module docs), from
     the trunk's cells and the picture's token: a query a way, which knows what the
@@ -439,7 +439,6 @@ class Rays(nn.Module):
             nn.Linear(128, len(MOVE_SCALE)),
         )
         self.turned = Turned(frames - 1) if frames > 1 else None
-        self.register_load_state_dict_pre_hook(unmeasured)
         self.cell = nn.Sequential(nn.LayerNorm(channels), nn.Linear(channels, seen))
         each = 2 * (seen + len(KINDS)) + 3
         self.ray = nn.Sequential(
@@ -662,3 +661,52 @@ class RoundHead(nn.Module):
             about = torch.cat([moved, pose], -1) / self.scale
             x = x + self.ways + self.about(about.clamp(-4, 4))[:, None]
             return known + self.out(self.body(x))
+
+
+class WayHead(nn.Module):
+    """Which of the :data:`WAYS` to go now (logits ``[N, WAYS]``), read off what the policy
+    says is round the player. The plans are a fan: where the rules of
+    :mod:`agentzero.rl.drill` had someone in danger go, one of the eight went in 0.99 of
+    the moments (within 45 degrees), the one with the best score in 0.46, though the policy
+    was told the true map: which plan is nearest to a player's next two seconds says little
+    of which way is safe now. Asked for the way itself this head finds it in 0.72, and the
+    plan it speaks for goes there in 0.69. It is the same whichever way the map is turned:
+    convolutions round the ways."""
+
+    def __init__(self, hidden: int = 96, layers: int = 3):
+        super().__init__()
+        self.register_load_state_dict_pre_hook(anew)
+
+        def round_(channels, reach):
+            return nn.Conv1d(
+                channels, hidden, reach, padding=reach // 2, padding_mode="circular"
+            )
+
+        self.first = round_(SAID, 5)
+        self.body = nn.ModuleList([round_(hidden, 7) for _ in range(layers)])
+        self.whole = nn.ModuleList([nn.Linear(hidden, hidden) for _ in range(layers)])
+        self.out = nn.Conv1d(hidden, 1, 1)
+        nn.init.zeros_(self.out.weight)
+        nn.init.zeros_(self.out.bias)
+
+    def forward(self, said: torch.Tensor) -> torch.Tensor:
+        """For the logits ``[N, WAYS, SAID]`` of :class:`RoundHead`, which learn nothing
+        from it."""
+        with torch.autocast(said.device.type, enabled=False):
+            x = torch.sigmoid(said.detach().float()).transpose(1, 2)
+            x = F.gelu(self.first(x))
+            for body, whole in zip(self.body, self.whole):
+                x = x + F.gelu(body(x) + whole(x.mean(-1))[..., None])
+            return self.out(x)[:, 0]
+
+
+def chance_of(ways: torch.Tensor, way: torch.Tensor) -> torch.Tensor:
+    """What :class:`WayHead`'s logits ``[N, WAYS]`` give the ways ``way`` ``[N, K]`` (to
+    the right of where the camera looks, radians), between their two: the logarithm of the
+    chance."""
+    logs = ways.log_softmax(-1)
+    way = way * WAYS / (2 * math.pi)
+    k = way.floor()
+    side, k = way - k, k.long()
+    near, next_ = (logs.gather(1, (k + i) % WAYS) for i in (0, 1))
+    return torch.lerp(near, next_, side)

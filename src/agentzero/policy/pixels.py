@@ -1170,8 +1170,9 @@ def wave_tokens(
 
 def wave_window_read(
     model, tokens: WaveTokens, rows: torch.Tensor, device, **given
-) -> torch.Tensor:
-    """The states ``[N, hidden]`` of windows of a set's wave tokens (``rows``
+) -> tuple[torch.Tensor, torch.Tensor | None]:
+    """:meth:`~agentzero.policy.events.EventPolicy.window_states`, the states ``[N,
+    hidden]`` and what is round the player, of windows of a set's wave tokens (``rows``
     ``[N, context]``, :meth:`WaveTokens.rows`, the newest last): their fused
     tokens, with a reader their newest frame's reader tokens, with experts
     the route of the weapon head's last :data:`~agentzero.policy.events.WEAPON_SMOOTH`
@@ -1190,7 +1191,7 @@ def wave_window_read(
         route = expert_route(tuple(model.config.experts), probs)
     if tokens.rays is not None:
         given["rays"] = tokens.rays[rows].to(device)
-    return model.window_read(x, newest, weapon=route, **given)
+    return model.window_states(x, newest, weapon=route, **given)
 
 
 def stretch_groups(
@@ -1374,7 +1375,7 @@ class PixelLive:
         states, said = model.window_states(
             window[None], newest, weapon=route, rays=maps, **given
         )
-        outputs = model.direct_outputs(states)
+        outputs = model.direct_outputs(states, said)
         if "plans" in outputs:
             if self.shun and said is not None:
                 from agentzero.policy.lessons import wet_ahead

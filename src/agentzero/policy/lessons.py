@@ -1068,13 +1068,13 @@ the likeliest, 0.22 for the one so taken)."""
 
 
 RISK_PACE = 0.27
-RISK = {0.0: 1.0, 0.7: 1.0, 0.9: 0.56, 1.1: 0.36, 1.4: 0.22, 1.6: 0.12, 1.9: 0.03}
-"""How often a policy was in the water within 3 seconds by how soon (in seconds)
-the path of the plan it had just taken met it, at :data:`RISK_PACE` units a frame
-(8 a second, between a walk and a swim): 24,772 moments of 30 games, as a share of
-those that met it at once (0.64). It had looked a second ahead at 6 units a second:
-in three of six drownings it took, step after step, a plan dry for that second, until
-none of the eight was; in the other three its map gave the wet ones low chances."""
+RISK = {0.0: 1.0, 0.5: 1.0, 0.7: 0.5, 0.9: 0.2, 1.1: 0.0}
+"""How much it counts by how soon (in seconds) the path of a plan meets the water, at
+:data:`RISK_PACE` units a frame (8 a second, between a walk and a swim). A swim is turned
+round within 3.4 units, half a second of it. It had looked 1.9 seconds ahead (0.36 at
+1.1), by how often a policy drowned after such plans; but on a stage with water all round
+that is most ways out, and of the moments in danger a tenth more then took a wrong one
+(0.56 to 0.47 went where the rules would, the map true)."""
 
 
 def paths(
@@ -1091,6 +1091,46 @@ def paths(
     x = stick[..., 0] * left.cos() - stick[..., 1] * left.sin()
     y = stick[..., 0] * left.sin() + stick[..., 1] * left.cos()
     return torch.cumsum(x, -1) * pace, torch.cumsum(y, -1) * pace
+
+
+GOING = (2, 12)
+"""The frames of a plan that say which way it goes: those that are played, or nearly,
+before another takes its place."""
+
+
+def heading(plans: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Which way the plans ``[..., frames, 4]`` go now (:data:`GOING`), ``[...]`` radians
+    to the right of where the camera looks, and how far, as a share of all it could."""
+    first, last = GOING
+    x, y = (v[..., -1] - v[..., first - 1] for v in paths(plans, last))
+    return torch.atan2(x, y), (x.square() + y.square()).sqrt() / PACE / (last - first)
+
+
+WAY_SPREAD = 12.0
+"""Degrees: how far beside the way they went another counts as it too."""
+
+
+def way_loss(ways: torch.Tensor, truth: Truth) -> torch.Tensor:
+    """How well :class:`~agentzero.policy.around.WayHead` says (``[N, WAYS]``) which way
+    the teacher goes now: the cross-entropy of the ways about it, over the rows where it
+    goes any. One with a Salmonid within 10 units counts twice, within 5 five times."""
+    from agentzero.policy.totals import stick_vectors
+
+    ahead = slice(1, 1 + GOING[1])
+    stick, turn = stick_vectors(truth.sticks[:, ahead]), truth.turn[:, ahead].float()
+    moves = torch.cat([stick, turn], -1)
+    known = torch.isfinite(moves).flatten(1).all(1) & truth.played[:, ahead].all(1)
+    way, far = heading(torch.nan_to_num(moves))
+    known = known & (far > 0.5) & (stick.norm(dim=-1).mean(1) > 0.5)
+    each = torch.arange(WAYS, device=ways.device) * 360.0 / WAYS
+    off = (torch.rad2deg(way)[:, None] - each + 180) % 360 - 180
+    want = torch.softmax(-0.5 * (off / WAY_SPREAD).square(), -1)
+    loss = -(want * ways.float().log_softmax(-1)).sum(-1)
+    first, rings = len(WATER_AT), len(NEAR) - 1
+    foes = truth.said[..., first : first + 2 * rings].unflatten(-1, (2, rings))
+    foes = foes.amax((1, 2)) > 0.5  # [N, rings]
+    weight = known * (1.0 + foes[:, :2].any(1) + 3.0 * foes[:, 0])
+    return (loss * weight).sum() / weight.sum().clamp(min=1)
 
 
 def into_water(
@@ -1259,7 +1299,7 @@ class Lesson:
         ``hands`` that of what the teacher did next (``hands``, and its parts
         without gradient), and how far into the water its plans would go
         (:func:`into_water`) by their scores alone (``sea``) and weighed by what
-        it says of them (``shunned``)."""
+        it says of them (``shunned``); and which way it goes now (``way``)."""
         c = model.config
         planes, truth = next(self.pieces)
         self.kept.append((torch.from_numpy(planes), truth))
@@ -1325,8 +1365,10 @@ class Lesson:
             )
             truth = Truth.together(truths)
             out["round"] = round_loss(said, truth)
-            outputs = model.direct_outputs(states[:, None])
+            outputs = model.direct_outputs(states[:, None], said)
         if self.hands is not None:
+            if "ways" in outputs:
+                out["way"] = way_loss(outputs["ways"][:, 0], truth)
             labels = truth.labels(c.direct)
             if self.graded is not None:
                 labels["ahead_graded"] = self.graded.to(device)

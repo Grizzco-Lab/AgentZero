@@ -1001,9 +1001,9 @@ class EventPolicy(Policy):
                 nn.GELU(),
                 nn.Linear(MOTION_HIDDEN, len(MOTION_LAGS) * len(MOTION_PARTS)),
             )
-        self.round_head = self.round_in = None
+        self.round_head = self.round_in = self.way_head = None
         if c.truth:  # what its eye sees, by the game's own memory (after them all)
-            from agentzero.policy.around import Rays, RoundHead
+            from agentzero.policy.around import Rays, RoundHead, WayHead
             from agentzero.policy.lessons import Told
 
             if not c.pixels:
@@ -1012,6 +1012,7 @@ class EventPolicy(Policy):
             eye.rays = Rays(eye.channels, d, eye.grid, frames=c.pixel_frames)
             self.round_head = RoundHead()
             self.round_in = Told(c.hidden or d)
+            self.way_head = WayHead()
 
     def motion_outputs(self, tokens: torch.Tensor) -> torch.Tensor:
         """float ``[..., len(MOTION_LAGS), len(MOTION_PARTS)]``: the motion
@@ -1286,12 +1287,17 @@ class EventPolicy(Policy):
         transformer's states ``x`` ``[..., hidden]``."""
         return self.direct_head(x).unflatten(-1, (self.config.direct, -1))
 
-    def direct_outputs(self, x: torch.Tensor) -> dict[str, torch.Tensor]:
+    def direct_outputs(
+        self, x: torch.Tensor, said: torch.Tensor | None = None
+    ) -> dict[str, torch.Tensor]:
         """A direct policy's outputs from the transformer's states ``x``
         ``[..., hidden]``: ``direct`` (:meth:`direct`) and with plans
         (``EventConfig.plans``) ``plans`` ``[..., plans, direct, 4]``
         (:data:`PLAN_PARTS`, the anchors plus the head's residuals) and
-        ``scores`` ``[..., plans]`` (logits)."""
+        ``scores`` ``[..., plans]`` (logits). With what the policy says is round the
+        player (``said``, :meth:`window_states`), ``ways`` ``[..., WAYS]``, which way
+        it would go now (:class:`~agentzero.policy.around.WayHead`), and what that gives
+        each plan's own way counts in its score, which teaches it nothing."""
         out = {"direct": self.direct(x)}
         if self.plan_head is not None:
             c = self.config
@@ -1300,6 +1306,15 @@ class EventPolicy(Policy):
             plans = h[..., :size].unflatten(-1, (c.plans, c.direct, PLAN_WIDTH))
             out["plans"] = plans.float() + self.plan_anchors
             out["scores"] = h[..., size:]
+            if said is not None and self.way_head is not None:
+                from agentzero.policy.around import chance_of
+                from agentzero.policy.lessons import heading
+
+                ways = self.way_head(said)
+                way = heading(out["plans"].detach())[0].view(len(said), -1)
+                chance = chance_of(ways.detach(), way).view(out["scores"].shape)
+                out["ways"] = ways.view(*x.shape[:-1], -1)
+                out["scores"] = out["scores"].float() + chance
         return out
 
     def input_tokens(

@@ -593,8 +593,8 @@ def forward_clips(
     if context is not None:
         windows = windows[:, -context:]
         rays = None if rays is None else rays[:, -context:]
-    states = model.window_read(windows, newest, prefix, delay, route, rays)
-    outputs = model.direct_outputs(states[:, None])
+    states, said = model.window_states(windows, newest, prefix, delay, route, rays)
+    outputs = model.direct_outputs(states[:, None], said)
     if motion is not None:
         outputs["motion"] = motion
     return outputs, weapon
@@ -752,8 +752,9 @@ def reader_worth(
             (blank, others),
         ):
             route = labels["window_weapon"] if c.experts else None
-            states = model.window_read(read, looks, weapon=route, rays=rays)
-            got.append(float(loss(model.direct_outputs(states[:, None]), labels)))
+            states, said = model.window_states(read, looks, weapon=route, rays=rays)
+            outputs = model.direct_outputs(states[:, None], said)
+            got.append(float(loss(outputs, labels)))
     model.train(was)
     return {
         "worth_reader": got[1] - got[0],
@@ -812,8 +813,8 @@ def tile_loss(
         windows = np.stack([tiles[part, 0], newest[part]], 1)
         batch = data.batch(windows, 1, c.lead, 0, c.direct)
         with torch.autocast(device.type, torch.bfloat16):
-            states = wave_window_read(model, tokens, rows, device)
-            outputs = model.direct_outputs(states[:, None])
+            states, said = wave_window_read(model, tokens, rows, device)
+            outputs = model.direct_outputs(states[:, None], said)
         for split, pick in [("val_waves", None)] + [
             (f"val_{s}", of[part] == s) for s in sorted(set(of)) if s
         ]:
@@ -969,7 +970,7 @@ def still_starts(
             rays = standing(tokens.still_rays[still].to(device), c.context)
         with torch.autocast(device.type, torch.bfloat16):
             reads = {
-                "real": wave_window_read(model, tokens, rows, device),
+                "real": wave_window_read(model, tokens, rows, device)[0],
                 "still": model.window_read(windows, newest, weapon=route, rays=rays),
             }
             for view, states in reads.items():
@@ -1208,10 +1209,10 @@ def make_optimizer(
     return torch.optim.AdamW(groups, fused=torch.cuda.is_available())
 
 
-LESSON_PARTS = ("round_head.", "round_in.", "frame_encoder.rays.")
+LESSON_PARTS = ("round_head.", "round_in.", "way_head.", "frame_encoder.rays.")
 """The parameters of ``--lessons`` (:mod:`agentzero.policy.lessons`)."""
 
-LESSON_LOSSES = ("round", "places", "spots", "mark", "now", "pose", "moved")
+LESSON_LOSSES = ("round", "places", "spots", "mark", "now", "pose", "moved", "way")
 """What a lesson teaches the eye (:meth:`~agentzero.policy.lessons.Lesson.next`)."""
 
 NEW_PARTS = ("idm_proj.", "encoder.", "flow.", "motion_head.", *LESSON_PARTS)
