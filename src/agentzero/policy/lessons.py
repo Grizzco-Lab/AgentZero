@@ -22,8 +22,8 @@ them what is there, not what the one who played did:
   transformer gives, the reader's tokens among them, so that these must carry
   it, and what it says is added to the state the plans are read from: the
   policy is told what its eye saw.
-- **The sea** (:func:`into_water`): of the ways the plans go, those that lead
-  into the water within a second cost what they are chosen by.
+- **The sea** (:func:`into_water`): the plans cost as far as they go into the
+  water within a second, by the chance each is chosen with.
 
 A game's truth is one file (:func:`truth_of`, ``python -m
 agentzero.policy.lessons make``) of a row every third frame of its film, the
@@ -62,6 +62,9 @@ looks, the next ones to its right."""
 WATER_AT = (1.5, 3.0, 5.0, 8.0, 12.0, 18.0)
 """The distances from the player at which each way is asked about water (the
 game's units; the player walks 4.6 a second and swims 8 to 11)."""
+
+SHORE_STEP, SHORE_FAR = 0.5, 12.0
+"""How finely, and how far, each way is walked to find where its water begins."""
 
 NEAR = (0.0, 5.0, 10.0, 20.0)
 """The rings an enemy or an egg is in."""
@@ -122,11 +125,17 @@ def _row(r, terrain) -> dict[str, np.ndarray] | None:
         found = sorted(things, key=lambda s: np.linalg.norm(s.position - me))[:most]
         return found, np.array([s.position for s in found], float).reshape(-1, 3)
 
-    ways = np.radians(np.arange(WAYS) * 360.0 / WAYS)
-    x = me[0] + np.sin(yaw - ways)[:, None] * np.array(WATER_AT)
-    z = me[2] + np.cos(yaw - ways)[:, None] * np.array(WATER_AT)
-    ground = terrain.ground(x, z, me[1])
-    wet = ~(ground >= r.water_line)
+    ways = yaw - np.radians(np.arange(WAYS) * 360.0 / WAYS)[:, None]
+
+    def ground_at(far):
+        x, z = me[0] + np.sin(ways) * far, me[2] + np.cos(ways) * far
+        ground = terrain.ground(x, z, me[1])
+        return x, z, ground, ~(ground >= r.water_line)
+
+    steps = np.arange(SHORE_STEP, SHORE_FAR + SHORE_STEP / 2, SHORE_STEP)
+    sea = ground_at(steps)[3]
+    shore = np.where(sea.any(1), steps[sea.argmax(1)] - SHORE_STEP / 2, 2 * SHORE_FAR)
+    x, z, ground, wet = ground_at(np.array(WATER_AT))
     y = np.where(wet, r.water_line, ground)
     foes = np.full((MOST_FOES, 5), np.nan)
     alive = [s for s in r.salmonids or () if any(h > 0 for h in s.hp)]
@@ -141,6 +150,7 @@ def _row(r, terrain) -> dict[str, np.ndarray] | None:
         basket[:] = (*way(p), *seen(p, 1.0))
     return {
         "wet": wet,
+        "shore": shore,
         "places": seen(np.stack([x, y, z], -1).astype(float)),
         "foes": foes,
         "eggs": eggs,
@@ -154,7 +164,8 @@ def truth_of(rows: list, frames: np.ndarray, terrain) -> dict[str, np.ndarray] |
     frame each picture shows (``frames``) and the stage's height map: ``alive``
     (the player in the job, and the row known), ``wet`` (:data:`WAYS` ways at
     :data:`WATER_AT`, packed bits) and where those places are in the picture
-    (``places``), the nearest Salmonids (``foes``: way in degrees, distance,
+    (``places``), how far off the water begins each way (``shore``; none: twice
+    :data:`SHORE_FAR`), the nearest Salmonids (``foes``: way in degrees, distance,
     kind, place), the eggs (``eggs``) and the basket (``basket``: way, distance,
     place). Places run from -1 to 1, to the right and down; past 1: not in the
     picture. None: the game never began."""
@@ -176,6 +187,7 @@ def truth_of(rows: list, frames: np.ndarray, terrain) -> dict[str, np.ndarray] |
     alive = np.abs(of[at] - shown) <= 2
     wet = np.zeros((n, WAYS, len(WATER_AT)), bool)
     out = {
+        "shore": np.full((n, WAYS), 2 * SHORE_FAR, np.float16),
         "places": np.full((*wet.shape, 2), 9, np.float16),
         "foes": np.full((n, MOST_FOES, 5), np.nan, np.float16),
         "eggs": np.full((n, MOST_EGGS, 4), np.nan, np.float16),
@@ -200,8 +212,8 @@ class Truth:
     said: torch.Tensor
     """float ``[N, WAYS, SAID]``: what is round the player (:data:`SAID`), a
     thing spread over the ways beside its own."""
-    wet: torch.Tensor
-    """float ``[N, WAYS, len(WATER_AT)]``: water there."""
+    shore: torch.Tensor
+    """float ``[N, WAYS]``: how far off the water begins each way."""
     xy: torch.Tensor
     """float ``[N, P, 2]``: places of the picture."""
     kind: torch.Tensor
@@ -217,8 +229,8 @@ class Truth:
 
     def mirror_(self) -> None:
         """The same games seen in a mirror, in place."""
-        back = (-torch.arange(WAYS, device=self.wet.device)) % WAYS
-        self.said, self.wet = self.said[:, back], self.wet[:, back]
+        back = (-torch.arange(WAYS, device=self.shore.device)) % WAYS
+        self.said, self.shore = self.said[:, back], self.shore[:, back]
         self.xy = self.xy * self.xy.new_tensor([-1.0, 1.0])
 
     @staticmethod
@@ -282,7 +294,7 @@ def targets_of(truth: dict[str, np.ndarray], rows: np.ndarray) -> Truth:
     return Truth(
         torch.from_numpy(alive),
         torch.from_numpy(np.concatenate([wet, things], -1)),
-        torch.from_numpy(wet),
+        torch.from_numpy(truth["shore"][rows].astype(np.float32)),
         torch.from_numpy(xy),
         torch.from_numpy(what),
     )
@@ -388,7 +400,7 @@ def nowhere(truth: Truth, count: int) -> Truth:
     places = (torch.rand(n, count, 2, device=device) * 2 - 1) * 0.95
     kind = torch.full((n, count), -1, device=device)
     xy, kinds = torch.cat([truth.xy, places], 1), torch.cat([truth.kind, kind], 1)
-    return Truth(truth.alive, truth.said, truth.wet, xy, kinds)
+    return Truth(truth.alive, truth.said, truth.shore, xy, kinds)
 
 
 def places_loss(logits: torch.Tensor, truth: Truth, count: int) -> torch.Tensor:
@@ -424,57 +436,45 @@ PIXELS_A_DEGREE = 7.237 / 3.0
 right)."""
 
 SEA_FRAMES = 30
-"""The frames of a plan that must not lead into the water: a second."""
+"""The frames of a plan that must not go into the water: a second."""
 
 PACE = 0.2
 """How far a full push goes a frame (6 units a second: between a walk and a
 swim)."""
 
 
-def wetness(wet: torch.Tensor, x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
-    """How much water is at places round the player, ``x`` to the right of
-    where the camera looks and ``y`` ahead (``[N, ...]``, units), between the
-    ways and distances of ``wet`` ``[N, WAYS, len(WATER_AT)]``; none where the
-    player stands."""
-    n, shape = len(wet), x.shape
-    x, y = x.reshape(n, -1), y.reshape(n, -1)
-    full = torch.cat([wet.new_zeros(n, WAYS, 1), wet], -1)
-    at = wet.new_tensor((0.0, *WATER_AT))
-    r = (x.square() + y.square() + 1e-6).sqrt().clamp(max=WATER_AT[-1] - 1e-3)
-    way = torch.atan2(x, y + 1e-6) * WAYS / (2 * math.pi)
-    j = torch.searchsorted(at, r.detach().contiguous(), right=True) - 1
-    out = (r - at[j]) / (at[j + 1] - at[j])
-    k = way.detach().floor()
-    side = way - k
-    k = k.long()
-
-    def look(a, b):
-        return full.flatten(1).gather(1, (a % WAYS) * full.shape[-1] + b)
-
-    near = look(k, j) * (1 - side) + look(k + 1, j) * side
-    far = look(k, j + 1) * (1 - side) + look(k + 1, j + 1) * side
-    return (near * (1 - out) + far * out).view(shape)
-
-
 def into_water(plans: torch.Tensor, scores: torch.Tensor, truth: Truth) -> torch.Tensor:
-    """How much of what the plans may do next goes into the water: each plan's
+    """How far what the plans may do next goes into the water: each plan's
     path over its first :data:`SEA_FRAMES` frames at :data:`PACE`, the camera
-    turning as it says, the water on it (the wettest place of each), by the
-    plan's chance, over the rows alive with some water near. The plans' ways
-    and their chances learn from it; how hard they push does not, for standing
+    turning as it says, the farthest it gets past where the water begins that
+    way (of the farthest it could: 0 to 1), by the plan's chance, over the
+    rows alive with water in reach. The plans' ways and their chances learn
+    from it, wherever they end; how hard they push does not, for standing
     still would be the easiest way out of it, nor do their turns."""
     stick = plans[..., :SEA_FRAMES, :2].float()
     turn = plans[..., :SEA_FRAMES, 2].float().detach()
-    turned = torch.cumsum(turn, -1) - turn
-    left = torch.deg2rad(turned / PIXELS_A_DEGREE)
+    left = torch.deg2rad((torch.cumsum(turn, -1) - turn) / PIXELS_A_DEGREE)
     push = stick.norm(dim=-1, keepdim=True)
     stick = stick / push.clamp(min=1e-3) * push.detach().clamp(max=1.0)
     x = stick[..., 0] * left.cos() - stick[..., 1] * left.sin()
     y = stick[..., 0] * left.sin() + stick[..., 1] * left.cos()
-    wet = wetness(truth.wet, torch.cumsum(x, -1) * PACE, torch.cumsum(y, -1) * PACE)
-    each = (torch.softmax(scores.float(), -1) * wet.amax(-1)).sum(-1)
-    near = (truth.wet[:, :, :4].amax((1, 2)) > 0) & truth.alive
+    x, y = torch.cumsum(x, -1) * PACE, torch.cumsum(y, -1) * PACE
+    past = (x.square() + y.square() + 1e-6).sqrt() - shore_at(truth.shore, x, y)
+    each = past.amax(-1).clamp(min=0) / (SEA_FRAMES * PACE)
+    each = (torch.softmax(scores.float(), -1) * each).sum(-1)
+    near = (truth.shore.amin(1) < SEA_FRAMES * PACE) & truth.alive
     return (each * near).sum() / near.sum().clamp(min=1)
+
+
+def shore_at(shore: torch.Tensor, x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+    """How far off the water begins the way of the places ``x`` to the right of
+    where the camera looks and ``y`` ahead (``[N, ...]``), between the ways of
+    ``shore`` ``[N, WAYS]``."""
+    way = torch.atan2(x, y + 1e-6).flatten(1) * WAYS / (2 * math.pi)
+    k = way.detach().floor()
+    side, k = way - k, k.long()
+    here, there = (shore.gather(1, (k + i) % WAYS) for i in (0, 1))
+    return (here * (1 - side) + there * side).view(x.shape)
 
 
 # The films
@@ -508,7 +508,7 @@ class Lessons:
             for k in self.rng.permutation(len(clips)):
                 yield clips[k]
 
-    def pieces(self, workers: int = 1, ahead: int = 2):
+    def pieces(self, workers: int = 2, ahead: int = 2):
         """``(frames, truth)`` of piece after piece: the film's frames as a
         reader of clips hands them over and :class:`Truth` of each position."""
 

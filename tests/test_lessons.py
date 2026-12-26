@@ -28,9 +28,9 @@ from agentzero.policy.lessons import (
     nowhere,
     places_loss,
     round_loss,
+    shore_at,
     targets_of,
     truth_of,
-    wetness,
 )
 
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
@@ -87,8 +87,12 @@ def test_the_truth_is_told_from_where_the_camera_looks():
     t = targets_of(truth, np.array([0, 1, -1, 99]))
     assert t.alive.tolist() == [True, True, False, False]
     left, ahead, to_right = 18, 0, 6
-    assert t.wet[0, left].tolist() == [float(d > 4) for d in WATER_AT]
-    assert not t.wet[0, to_right].any() and not t.wet[0, ahead].any()
+    wet = t.said[0, :, : len(WATER_AT)]
+    assert wet[left].tolist() == [float(d > 4) for d in WATER_AT]
+    assert not wet[to_right].any() and not wet[ahead].any()
+    assert t.shore[0, left] == pytest.approx(4, abs=0.3)
+    assert t.shore[0, 20] == pytest.approx(4 / np.sin(np.pi / 3), abs=0.3)
+    assert t.shore[0, ahead] > SEA_FRAMES * PACE
     said = t.said[0, :, len(WATER_AT) :]
     assert said[:, 0].argmax() == 3 and said[3, 0] > 0.99  # the lesser, 45 to the right
     rings = len(NEAR) - 1
@@ -105,7 +109,9 @@ def test_the_truth_is_told_from_where_the_camera_looks():
     turned = targets_of(
         truth_of([row(0, np.pi / 2)], np.zeros(3), Beach()), np.zeros(1, int)
     )
-    assert turned.wet[0, 0].tolist() == [float(d > 4) for d in WATER_AT]
+    assert turned.said[0, 0, : len(WATER_AT)].tolist() == [
+        float(d > 4) for d in WATER_AT
+    ]
 
 
 def test_a_mirrored_picture_has_its_truth_mirrored():
@@ -113,70 +119,66 @@ def test_a_mirrored_picture_has_its_truth_mirrored():
     t = targets_of(truth, np.zeros(1, int))
     seen = t.take(slice(None))
     seen.mirror_()
-    assert seen.wet[0, 6].tolist() == t.wet[0, 18].tolist()
+    assert seen.shore[0, 6] == t.shore[0, 18] < t.shore[0, 6]
     assert seen.said[0, :, len(WATER_AT)].argmax() == WAYS - 3
     assert torch.equal(seen.xy[..., 0], -t.xy[..., 0])
     assert torch.equal(seen.xy[..., 1], t.xy[..., 1])
 
 
 def sea_to_the_right() -> torch.Tensor:
-    wet = torch.zeros(1, WAYS, len(WATER_AT))
-    wet[0, 3:10, 1:] = 1  # from 45 to 135 degrees to the right, from 3 on
-    return wet
+    """A straight shore 3 units to the right."""
+    way = torch.arange(WAYS) * 2 * np.pi / WAYS
+    return torch.where(way.sin() > 0.13, 3 / way.sin(), 24.0).clamp(max=24.0)[None]
 
 
-def test_wetness_lies_between_the_places_asked_about():
-    x = torch.tensor([[0.0, 5.0, 1.5, 2.25, 0.0, -5.0]])
-    y = torch.tensor([[0.0, 0.0, 0.0, 0.0, 5.0, 0.0]])
-    got = wetness(sea_to_the_right(), x, y)[0]
-    assert got.tolist() == pytest.approx([0, 1, 0, 0.5, 0, 0], abs=1e-3)
+def test_the_shore_lies_between_the_ways():
+    x = torch.tensor([[3.0, 0.0, 1.0, -5.0]])
+    y = torch.tensor([[0.0, 5.0, 1.0, 0.0]])
+    got = shore_at(sea_to_the_right(), x, y)[0]
+    assert got.tolist() == pytest.approx([3, 24, 3 * 2**0.5, 24], rel=1e-3)
 
 
-def truth_with(wet: torch.Tensor) -> Truth:
-    n = len(wet)
-    return Truth(
-        torch.ones(n, dtype=torch.bool),
-        torch.cat([wet, torch.zeros(n, WAYS, SAID - len(WATER_AT))], -1),
-        wet,
-        torch.zeros(n, 163, 2),
-        torch.full((n, 163), -1),
-    )
+def truth_with(shore: torch.Tensor) -> Truth:
+    n = len(shore)
+    said = torch.zeros(n, WAYS, SAID)
+    said[:, :, : len(WATER_AT)] = (shore[..., None] < torch.tensor(WATER_AT)).float()
+    xy, kind = torch.zeros(n, 163, 2), torch.full((n, 163), -1)
+    return Truth(torch.ones(n, dtype=torch.bool), said, shore, xy, kind)
 
 
 def plan(x: float, y: float, turn: float = 0.0) -> torch.Tensor:
     one = torch.tensor([x, y, turn, 0.0])
-    return one.expand(1, 1, 1, 60, 4).clone()
+    return one.expand(1, 1, 60, 4).clone()
 
 
 def test_a_plan_into_the_water_costs_and_learns_to_go_round_it():
     truth = truth_with(sea_to_the_right())
-    even = torch.zeros(1, 1, 1)
+    even = torch.zeros(1, 1)
     right, ahead = plan(1.0, 0.0), plan(0.0, 1.0)
-    assert SEA_FRAMES * PACE > 3
-    assert into_water(right, even, truth) == pytest.approx(1, abs=0.05)
-    assert into_water(ahead, even, truth) == pytest.approx(0, abs=1e-3)
+    assert into_water(right, even, truth) == pytest.approx(0.5, abs=0.02)  # 3 of 6
+    assert into_water(ahead, even, truth) == 0
     # ahead while the camera turns to the right (its label negative) leads there too
     turning = plan(0.0, 1.0, -90 * PIXELS_A_DEGREE / 5)
     turning[..., 5:, 2] = 0
-    assert into_water(turning, even, truth) > 0.9
+    assert into_water(turning, even, truth) > 0.3
     turning[..., 2] *= -1
-    assert into_water(turning, even, truth) == pytest.approx(0, abs=1e-3)
-    # of two plans the dry one gains, and a way half into it turns off
-    two = torch.cat([right, ahead], 2).requires_grad_()
-    scores = torch.zeros(1, 1, 2, requires_grad=True)
+    assert into_water(turning, even, truth) == 0
+    # of two plans the dry one gains
+    two = torch.cat([right, ahead], 1).requires_grad_()
+    scores = torch.zeros(1, 2, requires_grad=True)
     into_water(two, scores, truth).backward()
-    assert scores.grad[0, 0, 0] > 0 > scores.grad[0, 0, 1]
-    edge = plan(0.55, 0.83).requires_grad_()  # 33 degrees to the right
-    cost = into_water(edge, even, truth)
-    cost.backward()
-    assert 0 < cost < 1
-    step = -edge.grad[0, 0, 0, :SEA_FRAMES, :2].sum(0)
-    assert step[0] < 0 < step[1]  # to the left and ahead
-    along = (step * torch.tensor([0.55, 0.83])).sum()
-    assert abs(along) < 1e-3 * step.norm()  # not simply slower
+    assert scores.grad[0, 0] > 0 > scores.grad[0, 1]
+    # and one that goes in turns off, however far in it ends
+    for x, y in ((0.8, 0.6), (0.97, 0.24)):
+        edge = plan(x, y).requires_grad_()
+        into_water(edge, even, truth).backward()
+        step = -edge.grad[0, 0, :SEA_FRAMES, :2].sum(0)
+        assert step[0] < 0 < step[1]  # to the left and ahead
+        assert (
+            abs((step * torch.tensor([x, y])).sum()) < 1e-3 * step.norm()
+        )  # no slower
     # no water near: nothing to learn
-    dry = truth_with(torch.zeros(1, WAYS, len(WATER_AT)))
-    assert into_water(right, even, dry) == 0
+    assert into_water(right, even, truth_with(torch.full((1, WAYS), 24.0))) == 0
 
 
 def test_the_heads_losses_are_least_at_the_truth():
