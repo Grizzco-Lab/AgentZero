@@ -196,9 +196,6 @@ at 640 x 360, the labels' ``turn``) and the left stick's vector
 MOTION_HIDDEN = 256
 """Width of the motion head's hidden layer."""
 
-TOLD_HIDDEN = 256
-"""Width between what the policy says is round the player and its states."""
-
 WEAPON_SMOOTH = 30
 """Positions (3 s at 10 a second) over which the weapon head's
 probabilities are averaged to route a window's expert where no class is
@@ -670,7 +667,7 @@ class EventConfig(PolicyConfig):
     """The heads that say what a pixel policy's eye sees
     (:mod:`agentzero.policy.lessons`), taught by the game's own memory: what is
     at a place of the picture, and what is round the player, which its states
-    are told (through a map that starts at zero)."""
+    are told (:class:`~agentzero.policy.lessons.Told`, nothing at first)."""
 
 
 READER_GATE = 0.5
@@ -1006,17 +1003,13 @@ class EventPolicy(Policy):
             )
         self.round_head = self.round_in = self.places_head = None
         if c.truth:  # what its eye sees, by the game's own memory (after them all)
-            from agentzero.policy.lessons import SAID, WAYS, PlacesHead, RoundHead
+            from agentzero.policy.lessons import PlacesHead, RoundHead, Told
 
             if not c.pixels:
                 raise ValueError("the lessons are a pixel policy's")
             width = c.hidden or d
             self.round_head = RoundHead(width)
-            self.round_in = nn.Sequential(
-                nn.Linear(WAYS * SAID, TOLD_HIDDEN),
-                nn.GELU(),
-                zero_linear(TOLD_HIDDEN, width),
-            )
+            self.round_in = Told(width)
             self.places_head = PlacesHead(self.frame_encoder.channels)
 
     def motion_outputs(self, tokens: torch.Tensor) -> torch.Tensor:
@@ -1161,12 +1154,11 @@ class EventPolicy(Policy):
         extra = x.shape[1] - context
         states = self.transformer(x, positions, None, extra, self.extra_gates)
         said = None
-        if self.round_head is not None:  # graded by the truth alone: no gradient
-            said = self.round_head(states)  # from what the policy makes of it
-            told = self.round_in(torch.sigmoid(said.detach()).flatten(1))
+        if self.round_head is not None:
+            said = self.round_head(states)
         states = states[:, context - 1]
         if said is not None:
-            states = states + told.to(states.dtype)
+            states = states + self.round_in(states, said)
         if self.experts is not None and weapon is not None:
             states = self.route(states, weapon.long())
         return states, said

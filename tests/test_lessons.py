@@ -212,7 +212,7 @@ def test_a_policy_gains_the_heads_as_it_was_and_is_told_what_it_says():
     assert said.shape == (3, WAYS, SAID)
     assert torch.allclose(states, want, atol=1e-6)
     assert plain.window_states(windows, newest)[1] is None
-    torch.nn.init.normal_(told.round_in[-1].weight)
+    torch.nn.init.normal_(told.round_in.net[-1].weight)
     assert not torch.allclose(told.window_read(windows, newest, weapon=route), want)
     # what the plans make of it does not teach the head what to say
     told.window_read(windows, newest)[0].sum().backward()

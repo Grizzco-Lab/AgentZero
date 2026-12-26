@@ -44,6 +44,7 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
+from agentzero.policy import pixels
 from agentzero.policy.pixels import (
     EVERY,
     Clip,
@@ -331,6 +332,32 @@ class RoundHead(nn.Module):
         return self.out(self.body(ways, self.project(window))).float()
 
 
+class Told(nn.Module):
+    """What a window's state makes of what the policy says is round the player:
+    read together, for what to do about the water ahead hangs on where one was
+    going; added to the state, nothing at first."""
+
+    def __init__(self, width: int, hidden: int = 512):
+        super().__init__()
+        self.norm = nn.LayerNorm(width)
+        self.net = nn.Sequential(
+            nn.Linear(width + WAYS * SAID, hidden),
+            nn.GELU(),
+            nn.Linear(hidden, hidden),
+            nn.GELU(),
+            nn.Linear(hidden, width),
+        )
+        nn.init.zeros_(self.net[-1].weight)
+        nn.init.zeros_(self.net[-1].bias)
+
+    def forward(self, states: torch.Tensor, said: torch.Tensor) -> torch.Tensor:
+        """``[N, width]`` for the states ``[N, width]`` and
+        :class:`RoundHead`'s logits, which learn nothing from it."""
+        chances = torch.sigmoid(said.detach()).flatten(1)
+        x = torch.cat([self.norm(states), chances.to(states.dtype)], -1)
+        return self.net(x).to(states.dtype)
+
+
 # What they are graded by
 
 
@@ -593,16 +620,23 @@ class Lesson:
 
     def seen(self, model, rgb: torch.Tensor, xy: torch.Tensor):
         """The policy's tokens of single pictures, with gradients, and what its
-        trunk's map says of the places ``xy`` of each."""
+        trunk's map says of the places ``xy`` of each, a few pictures at a time
+        (:data:`~agentzero.policy.pixels.CHECKPOINT_FRAMES`), each recomputed in
+        the backward pass."""
         eye = model.frame_encoder
 
         def look(frames, xy):
             cells = eye.cells_of(frames)
             return eye.read(cells), model.places_head(cells, xy)
 
-        out, places = checkpoint(look, rgb, xy, use_reentrant=False)
-        token, newest = model.eye_parts(out, see=False)
-        return token, newest, places
+        parts = [
+            checkpoint(look, *part, use_reentrant=False)
+            for part in zip(
+                rgb.split(pixels.CHECKPOINT_FRAMES), xy.split(pixels.CHECKPOINT_FRAMES)
+            )
+        ]
+        out, places = (torch.cat(v) for v in zip(*parts))
+        return *model.eye_parts(out, see=False), places
 
 
 NOWHERE = 24
