@@ -153,32 +153,35 @@ def plan(x: float, y: float, turn: float = 0.0) -> torch.Tensor:
 
 def test_a_plan_into_the_water_costs_and_learns_to_go_round_it():
     truth = truth_with(sea_to_the_right())
-    even = torch.zeros(1, 1)
+    even, on = torch.zeros(1, 1), torch.ones(1)
     right, ahead = plan(1.0, 0.0), plan(0.0, 1.0)
-    assert into_water(right, even, truth) == pytest.approx(0.5, abs=0.02)  # 3 of 6
-    assert into_water(ahead, even, truth) == 0
+    assert into_water(right, even, on, truth) == pytest.approx(0.5, abs=0.02)  # 3 of 6
+    assert into_water(ahead, even, on, truth) == 0
+    half = into_water(plan(0.5, 0.0), even, on, truth)  # played all the way too
+    assert half == into_water(right, even, on, truth)
+    assert into_water(right, even, 0 * on, truth) == 0  # it stands
     # ahead while the camera turns to the right (its label negative) leads there too
     turning = plan(0.0, 1.0, -90 * PIXELS_A_DEGREE / 5)
     turning[..., 5:, 2] = 0
-    assert into_water(turning, even, truth) > 0.3
+    assert into_water(turning, even, on, truth) > 0.3
     turning[..., 2] *= -1
-    assert into_water(turning, even, truth) == 0
+    assert into_water(turning, even, on, truth) == 0
     # of two plans the dry one gains
     two = torch.cat([right, ahead], 1).requires_grad_()
     scores = torch.zeros(1, 2, requires_grad=True)
-    into_water(two, scores, truth).backward()
+    into_water(two, scores, on, truth).backward()
     assert scores.grad[0, 0] > 0 > scores.grad[0, 1]
     # and one that goes in turns off, however far in it ends
     for x, y in ((0.8, 0.6), (0.97, 0.24)):
         edge = plan(x, y).requires_grad_()
-        into_water(edge, even, truth).backward()
+        into_water(edge, even, on, truth).backward()
         step = -edge.grad[0, 0, :SEA_FRAMES, :2].sum(0)
         assert step[0] < 0 < step[1]  # to the left and ahead
         assert (
             abs((step * torch.tensor([x, y])).sum()) < 1e-3 * step.norm()
         )  # no slower
     # no water near: nothing to learn
-    assert into_water(right, even, truth_with(torch.full((1, WAYS), 24.0))) == 0
+    assert into_water(right, even, on, truth_with(torch.full((1, WAYS), 24.0))) == 0
 
 
 def test_the_heads_losses_are_least_at_the_truth():

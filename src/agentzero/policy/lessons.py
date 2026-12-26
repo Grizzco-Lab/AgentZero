@@ -441,29 +441,37 @@ SEA_FRAMES = 30
 """The frames of a plan that must not go into the water: a second."""
 
 PACE = 0.2
-"""How far a full push goes a frame (6 units a second: between a walk and a
-swim)."""
+"""How far the stick, pushed all the way, takes the player a frame (6 units a
+second: between a walk and a swim)."""
+
+FAINT = 0.2
+"""A plan's stick shorter than this points nowhere for sure and goes less far."""
 
 
-def into_water(plans: torch.Tensor, scores: torch.Tensor, truth: Truth) -> torch.Tensor:
+def into_water(
+    plans: torch.Tensor, scores: torch.Tensor, pushed: torch.Tensor, truth: Truth
+) -> torch.Tensor:
     """How far what the plans may do next goes into the water: each plan's
-    path over its first :data:`SEA_FRAMES` frames at :data:`PACE`, the camera
-    turning as it says, the farthest it gets past where the water begins that
-    way (of the farthest it could: 0 to 1), by the plan's chance, over the
+    path over its first :data:`SEA_FRAMES` frames as live play takes it, the
+    stick pushed all the way along it (:func:`~agentzero.policy.actions.
+    pushed_along`) and the camera turning as it says; the farthest it gets past
+    where the water begins that way (of the farthest it could: 0 to 1), by the
+    plan's chance and the chance that the stick is ``pushed`` ``[N]``, over the
     rows alive with water in reach. The plans' ways and their chances learn
-    from it, wherever they end; how hard they push does not, for standing
-    still would be the easiest way out of it, nor do their turns."""
+    from it, wherever they end; whether and how hard they push does not, for
+    standing still would be the easiest way out of it, nor do their turns."""
     stick = plans[..., :SEA_FRAMES, :2].float()
     turn = plans[..., :SEA_FRAMES, 2].float().detach()
     left = torch.deg2rad((torch.cumsum(turn, -1) - turn) / PIXELS_A_DEGREE)
     push = stick.norm(dim=-1, keepdim=True)
-    stick = stick / push.clamp(min=1e-3) * push.detach().clamp(max=1.0)
+    stick = stick / push.clamp(min=1e-3) * push.detach()  # only its way learns
+    stick = stick / push.detach().clamp(min=FAINT)
     x = stick[..., 0] * left.cos() - stick[..., 1] * left.sin()
     y = stick[..., 0] * left.sin() + stick[..., 1] * left.cos()
     x, y = torch.cumsum(x, -1) * PACE, torch.cumsum(y, -1) * PACE
     past = (x.square() + y.square() + 1e-6).sqrt() - shore_at(truth.shore, x, y)
     each = past.amax(-1).clamp(min=0) / (SEA_FRAMES * PACE)
-    each = (torch.softmax(scores.float(), -1) * each).sum(-1)
+    each = (torch.softmax(scores.float(), -1) * each).sum(-1) * pushed.detach()
     near = (truth.shore.amin(1) < SEA_FRAMES * PACE) & truth.alive
     return (each * near).sum() / near.sum().clamp(min=1)
 
@@ -589,6 +597,8 @@ class Lesson:
                 if look is not None:
                     looks = torch.cat([looks, look.to(looks.dtype)])
                 truths.append(theirs)
+            from agentzero.policy.events import split_direct
+
             states, said = model.window_states(
                 views, looks, weapon=torch.cat(routes) if route is not None else None
             )
@@ -596,7 +606,9 @@ class Lesson:
         truth = Truth.together(truths)
         out["round"] = round_loss(said, truth)
         if "plans" in outputs:
-            out["sea"] = into_water(outputs["plans"], outputs["scores"], truth)
+            parts = split_direct(outputs["direct"].float(), totals=True, plans=True)
+            pushed = torch.sigmoid(parts["pushed"][..., :SEA_FRAMES, 0]).mean(-1)
+            out["sea"] = into_water(outputs["plans"], outputs["scores"], pushed, truth)
         return out
 
     def shown(self, parts: list, c, device) -> tuple[torch.Tensor, Truth]:
