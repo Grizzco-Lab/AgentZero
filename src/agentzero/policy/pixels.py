@@ -1279,12 +1279,12 @@ class PixelLive:
     says is round the player, counts against its score
     (:func:`~agentzero.policy.lessons.wet_ahead`; 0: not at all)."""
 
-    heed = 1.0
+    heed = 0.0
     """How much the danger it says a plan goes into
-    (:class:`~agentzero.policy.around.DangerHead`) counts against the plan's score. 1 is as
-    the scores are taught. Of a policy's held-back moments with a Salmonid within 5 units, by
-    its own maps, the plan taken then was of danger 2.9, at 3 of 2.6 (by the scores alone 4.0),
-    and at 3 it went after its errand in 0.54 of the calm ones for 0.62."""
+    (:class:`~agentzero.policy.around.DangerHead`) counts against the plan's score. Of a
+    policy's held-back moments with a Salmonid within 5 units, by its own maps, the plan with
+    the best score goes into a danger of 4.0, at 1 of 2.9, at 3 of 2.6; and it goes after its
+    errand in 0.69 of the calm ones, in 0.62 and in 0.54."""
 
     def __init__(self, model, mode=None):
         from agentzero.policy.commit import Committer
@@ -1384,9 +1384,9 @@ class PixelLive:
         )
         outputs = model.direct_outputs(states, said)
         if "plans" in outputs:
-            if self.heed != 1 and "risks" in outputs:
-                more = (self.heed - 1) * outputs["risks"]
-                outputs["scores"] = outputs["scores"].float() - more
+            if self.heed and "risks" in outputs:
+                risks = self.heed * outputs["risks"]
+                outputs["scores"] = outputs["scores"].float() - risks
             if self.shun and said is not None:
                 from agentzero.policy.lessons import wet_ahead
 

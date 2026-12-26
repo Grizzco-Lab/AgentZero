@@ -1305,8 +1305,10 @@ class EventPolicy(Policy):
         player (``said``, :meth:`window_states`), ``dangers`` ``[..., WAYS + 1]``, how
         dangerous it is to go each way now, and to stay
         (:class:`~agentzero.policy.around.DangerHead`), and ``risks`` ``[..., plans]``,
-        what that says of where each plan goes, which counts against its score and is
-        taught nothing by it."""
+        what that says of where each plan goes. The scores say which plan is likest to
+        the player's; what a plan runs into is weighed against that in play
+        (:attr:`~agentzero.policy.pixels.PixelLive.heed`), for scores taught with it
+        taken off learn to put it back."""
         out = {"direct": self.direct(x)}
         if self.plan_head is not None:
             c = self.config
@@ -1321,10 +1323,9 @@ class EventPolicy(Policy):
 
                 dangers = self.danger_head(said)
                 way = (v.view(len(said), -1) for v in heading(out["plans"].detach()))
-                risks = danger_of(dangers.detach(), *way).view(out["scores"].shape)
+                risks = danger_of(dangers.detach(), *way)
                 out["dangers"] = dangers.view(*x.shape[:-1], -1)
-                out["risks"] = risks
-                out["scores"] = out["scores"].float() - risks
+                out["risks"] = risks.view(out["scores"].shape)
         return out
 
     def input_tokens(

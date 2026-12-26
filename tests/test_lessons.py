@@ -605,7 +605,7 @@ def test_how_dangerous_each_way_is_is_asked_of_the_map():
     model.plan_head.weight.data.normal_(0, 0.02)
     alone, asked = model.direct_outputs(states), model.direct_outputs(states, said)
     assert "dangers" not in alone and asked["dangers"].shape == (3, 1, WAYS + 1)
-    assert torch.equal(alone["scores"].float(), asked["scores"])  # nothing at first
+    assert not asked["risks"].any()  # nothing at first
     # turn the map, or hold it to a mirror, and what it says goes along
     head = model.danger_head
     head.go.weight.data.normal_()
@@ -619,7 +619,7 @@ def test_how_dangerous_each_way_is_is_asked_of_the_map():
     ):
         got = head(other)
         assert torch.allclose(got, torch.cat([back, stay], 1), atol=1e-4)
-    # what its own way costs counts against a plan, and that teaches the head nothing
+    # what its own way costs is said of each plan, and its score is what it was
     dangers = torch.zeros(1, WAYS + 1, requires_grad=True)
     costs = dangers + 9.0 * (torch.arange(WAYS + 1) == WAYS // 4)  # to the right
     head.forward = lambda said: costs
@@ -628,7 +628,7 @@ def test_how_dangerous_each_way_is_is_asked_of_the_map():
     states = torch.zeros(1, 1, model.plan_head.in_features)
     out = model.direct_outputs(states, said[:1])
     assert out["risks"][0, 0].tolist() == pytest.approx([9.0, 0.0], abs=1e-3)
-    assert out["scores"][0, 0, 1] > out["scores"][0, 0, 0] + 8
+    assert torch.equal(out["scores"], model.direct_outputs(states)["scores"])
     assert not out["risks"].requires_grad and out["dangers"].requires_grad
 
 
@@ -702,6 +702,7 @@ def test_live_play_heeds_the_danger_it_says():
         return live.chosen
 
     assert (chosen(1.0), chosen(3.0)) == (1, 0)
+    assert PixelLive(model).heed == 0
 
 
 def test_every_cell_says_whether_it_shows_an_enemy():

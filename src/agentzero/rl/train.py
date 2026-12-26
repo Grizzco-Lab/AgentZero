@@ -1282,7 +1282,7 @@ def main() -> None:
     parser.add_argument("--prior-noise", type=float, default=0.3)
     parser.add_argument("--prior-view", choices=("window", "still", "bare"), default="window", help="what the prior reads")
     parser.add_argument("--prior-shun", type=float, default=0.0, help="how much the water that the prior says a plan leads into counts against it")
-    parser.add_argument("--prior-heed", type=float, default=1.0, help="how much the danger the prior says a plan goes into counts against its score (1: as it was taught)")
+    parser.add_argument("--prior-heed", type=float, default=0.0, help="how much the danger that the prior says a plan goes into counts against it (3 in the tests)")
     parser.add_argument("--prior-sure", type=float, default=1.0, help="with --prior-fair, a button or push the prior finds likelier than this is done at once")
     parser.add_argument("--prior-lead", type=int, default=0, help="the frame of its plan the prior plays now: 2 as its commands show that much later")
     parser.add_argument("--prior-fair", action="store_true", help="pushes and presses as often as the prior's chances say")
