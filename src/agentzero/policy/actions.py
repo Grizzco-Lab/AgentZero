@@ -564,11 +564,18 @@ class FairDraws:
     and more. A plan policy's are the chances themselves (a cross-entropy's),
     and those draws took a push of 0.5 for 11% of the frames, 0.7 for 32%
     and 0.8 for 51%: ev13 stood in the emulator's real waves for 71% of the
-    time."""
+    time.
 
-    def __init__(self, count: int, rng: np.random.Generator | None = None):
+    A chance of 0.7 so takes 0.4 seconds to be taken up. Whom the rules of
+    :mod:`agentzero.rl.drill` taught to fire has the reticle on an enemy for less:
+    what is likelier than ``sure`` is done at once (1: only what is certain)."""
+
+    def __init__(
+        self, count: int, rng: np.random.Generator | None = None, sure: float = 1.0
+    ):
         self.rng = np.random.default_rng() if rng is None else rng
         self.held = np.zeros(count, bool)
+        self.sure = sure
 
     def reset(self) -> None:
         """Everything let go, as at the start of play."""
@@ -579,8 +586,9 @@ class FairDraws:
         ``[n]``; ``frames`` as :meth:`ButtonSampler.step`'s."""
         p = np.clip(np.asarray(probs, np.float64), 0.0, 1.0)
         d = np.maximum(4 * p * (1 - p) * FAIR_FRAMES, 1.0)
-        change = np.where(self.held, 1 - p, p) / d
-        change = 1 - (1 - change) ** frames
+        other = np.where(self.held, 1 - p, p)
+        change = 1 - (1 - other / d) ** frames
+        change = np.where(other >= self.sure, 1.0, change)
         self.held = self.held ^ (self.rng.random(len(p)) < change)
         return self.held.copy()
 
@@ -591,8 +599,8 @@ class FairStick:
     (:func:`pushed_along`). A plan's own length is the mean of the futures
     it stands for, some of them at rest, and too short to walk by."""
 
-    def __init__(self, rng: np.random.Generator | None = None):
-        self.held = FairDraws(1, rng)
+    def __init__(self, rng: np.random.Generator | None = None, sure: float = 1.0):
+        self.held = FairDraws(1, rng, sure)
 
     def reset(self) -> None:
         """At rest, as at the start of play."""

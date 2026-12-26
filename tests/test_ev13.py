@@ -1214,6 +1214,18 @@ def test_a_clip_without_its_hud_goes_on_over_the_corners():
     assert torch.equal(other, rgb.flip(-1))  # no corner of either side is left
 
 
+def test_what_is_likely_is_done_at_once():
+    from agentzero.policy.actions import FairDraws
+
+    draws = FairDraws(4, np.random.default_rng(0), sure=0.6)
+    chances = np.array([0.7, 0.05, 0.6, 0.5])
+    held = np.array([draws.step(chances) for _ in range(2000)])
+    assert held[:, 0].all() and held[:, 2].all()  # from the first frame on
+    assert held[:, 1].mean() < 0.02
+    assert 0.35 < held[:, 3].mean() < 0.65  # neither: drawn, as ever
+    assert not draws.step(np.array([0.3, 0.05, 0.4, 0.1]))[[0, 2]].any()  # let go too
+
+
 def test_fair_draws_hold_as_often_as_their_chances():
     from agentzero.idm.actions import stick_class_grid, stick_rest
     from agentzero.policy.actions import (

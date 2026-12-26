@@ -42,7 +42,8 @@ the pink noise), overrules ev13 on that button."""
 
 class Driver:
     def __init__(self, checkpoint, device: str, noise: float, rng: np.random.Generator,
-                 view: str = "window", fair: bool = False, shun: float = 0.0, lead: int = 0):
+                 view: str = "window", fair: bool = False, shun: float = 0.0, lead: int = 0,
+                 sure: float = 1.0):
         self.view = view  # PixelLive.view
         self.shun = shun  # PixelLive.shun
         # Which frame of its plan it plays now. A plan's first frame is what the next
@@ -51,6 +52,7 @@ class Driver:
         # 1 to 2 until a picture shows that): at 0 every plan is played 2.3 frames late
         self.lead = lead
         self.fair = fair  # FairDraws in place of the frame policies' odds
+        self.sure = sure  # FairDraws.sure
         self.device = device
         self.noise = noise
         self.rng = rng
@@ -84,8 +86,8 @@ class Driver:
         self.smoother = StickSmoother(STICK_SMOOTH)
         self.pushes = StickSampler(temperature=SAMPLE_TEMPERATURE, rng=self.rng)
         if self.fair:
-            self.pushes = FairStick(self.rng)
-            self.holds = FairDraws(len(BUTTON_NAMES), self.rng)
+            self.pushes = FairStick(self.rng, self.sure)
+            self.holds = FairDraws(len(BUTTON_NAMES), self.rng, self.sure)
         self.stream.view = self.view
         self.stream.shun = self.shun
         self.probs = None
