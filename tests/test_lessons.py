@@ -46,8 +46,9 @@ from agentzero.policy.totals import (
     stick_vectors,
     totals_loss,
 )
-from agentzero.rl.drill import WALK, ahead
+from agentzero.rl.drill import PRESS, PUTS, WALK, Drill, ahead
 from agentzero.rl.terrain import Terrain
+from agentzero.rl.train import GYRO_LSB_DPS, GYRO_REST, STICK_FULL, STICK_REST
 
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 
@@ -394,6 +395,9 @@ def film(frames: int, foe, ink: float = 0.9, yaw: float = 0.0) -> dict:
         "foes": foes,
         "kinds": kinds,
         "open": kinds >= 0,
+        "basket": np.tile(np.array([0.0, 0.0, 30.0], np.float32), (n, 1)),
+        "held": np.zeros(n, bool),
+        "goal": np.full((n, 3), np.nan, np.float32),
         "fit": np.ones(n, bool),
     }
 
@@ -411,16 +415,21 @@ def test_the_rules_turn_to_an_enemy_and_fire_once_on_it():
     assert np.isnan(said["stick"][0]).all()  # nothing is near: not the rules' affair
 
 
+def walked(said: dict, i: int):
+    """Where the stick leads from the origin, the camera turning as it is told."""
+    stick, yaw = said["stick"][i], np.radians(said["turn"][i, :, 0].cumsum())
+    yaw = np.concatenate([[0], yaw[:-1]])
+    x = (np.sin(yaw) * stick[:, 1] - np.cos(yaw) * stick[:, 0]) * WALK / 30
+    z = (np.cos(yaw) * stick[:, 1] + np.sin(yaw) * stick[:, 0]) * WALK / 30
+    return x.cumsum(), z.cumsum()
+
+
 def test_the_rules_back_off_on_dry_ground():
     # one close by on the side of the wall: away from it lies the edge
     at = np.array([0])
     for foe in ((2.0, 0.0, 0.0), (-2.0, 0.0, 0.0)):
         said = ahead(film(70, foe), at, 60, plain_land())
-        stick, yaw = said["stick"][0], np.radians(said["turn"][0, :, 0].cumsum())
-        yaw = np.concatenate([[0], yaw[:-1]])
-        x = (np.sin(yaw) * stick[:, 1] - np.cos(yaw) * stick[:, 0]) * WALK / 30
-        z = (np.cos(yaw) * stick[:, 1] + np.sin(yaw) * stick[:, 0]) * WALK / 30
-        x, z = x.cumsum(), z.cumsum()
+        x, z = walked(said, 0)
         assert (x > -5).all() and (x < 6).all()
         assert np.hypot(x - foe[0], z - foe[2])[-1] > 5
 
@@ -431,6 +440,86 @@ def test_the_rules_dive_with_an_empty_tank():
     assert dives[0] and not (dives & fires).any()
     assert 45 <= dives.sum() < 60  # full enough again, and back to it
     assert fires[-1]
+
+
+def test_the_rules_fetch_an_egg_and_put_it_in():
+    nobody = film(70, (np.nan, np.nan, np.nan)) | {"kinds": np.full((70, 8), -1)}
+    nothing = ahead(nobody, np.array([0]), 60, plain_land())
+    assert not nothing["says"].any()
+    # an egg in sight ahead to the left, the basket behind it
+    egg = np.tile(np.array([2.0, 0.0, 3.0], np.float32), (70, 1))
+    said = ahead(nobody | {"goal": egg}, np.array([0]), 60, plain_land())
+    assert said["says"].all() and not (said["puts"] | said["fires"]).any()
+    x, z = walked(said, 0)
+    assert np.hypot(x - 2, z - 3).min() < 0.8 and z[-1] > 5  # and on to the basket
+    assert said["turn"][0, :12, 0].sum() > 20
+    # with one in hand near it: there, a press, and that is that
+    basket = np.tile(np.array([0.0, 0.0, 7.0], np.float32), (70, 1))
+    carries = nobody | {"goal": basket, "basket": basket, "held": np.ones(70, bool)}
+    at, pressed = np.zeros(3, int), np.array([0, 2, 200])
+    said = ahead(carries, at, 60, plain_land(), pressed)
+    (x, z), puts = walked(said, 0), said["puts"][0]
+    first = puts.argmax()
+    assert puts.sum() == PRESS and puts[first : first + PRESS].all()
+    assert 7 - PUTS - 0.3 < z[first] < 7 - PUTS + 0.3 and z[-1] < 7 - 2
+    near = np.tile(np.array([0.0, 0.0, 3.0], np.float32), (70, 1))
+    said = ahead(
+        carries | {"goal": near, "basket": near}, at, 60, plain_land(), pressed
+    )
+    assert said["puts"][:, 0].tolist() == [True, True, False]  # held too long: again
+    assert said["puts"].sum(1).tolist() == [PRESS, PRESS - 2, PRESS]
+
+
+def played(seconds: float, foes=(), held: int = 0, basket=(0.0, 0.0, 30.0)):
+    """The rules at the controller on plain land, from the origin, the camera level
+    along z: where they stand, how they look (yaw and pitch) and the buttons, a row
+    each (30 a second)."""
+    drill, feet, yaw, pitch = Drill(plain_land()), np.zeros(3), 0.0, 0.0
+    out = []
+    for k in range(int(30 * seconds)):
+        c, s = np.cos(pitch), np.sin(pitch)
+        forward = np.array([np.sin(yaw) * c, s, np.cos(yaw) * c])
+        right = np.array([-np.cos(yaw), 0.0, np.sin(yaw)])
+        turned = np.stack([right, np.cross(right, forward), -forward])
+        me = SimpleNamespace(position=feet, hp=1000, alive=1, motion=0, ink=0.9)
+        action = drill.act(
+            row(
+                2 * k,
+                rotation=turned,
+                camera_position=feet + np.array([0.0, 2.0, 5.0]) @ turned,
+                player=me,
+                salmonids=[thing(*f) for f in foes],
+                egg_counts=[(held, 0, 0)],
+                basket=np.array(basket),
+            )
+        )
+        out.append((*feet, yaw, pitch, action.buttons))
+        _, down, left = (np.array(action.gyro) - GYRO_REST) * GYRO_LSB_DPS / 30
+        yaw, pitch = yaw + np.radians(3 * left), pitch - np.radians(1.86 * down)
+        x, y = (np.array(action.left_stick) - STICK_REST[0]) / STICK_FULL
+        step = np.array([np.sin(yaw) * y - np.cos(yaw) * x, 0, np.cos(yaw) * y])
+        step[2] += np.sin(yaw) * x
+        feet = feet + step * WALK / 30
+    return out
+
+
+@pytest.mark.parametrize("foe", [(-6.0, -5.0), (-5.0, 7.0), (4.0, 6.0)])
+def test_the_rules_at_the_controller_face_and_fire(foe):
+    *_, (x, _, z, yaw, pitch, buttons) = played(1.5, [foe])
+    way = np.arctan2(foe[0] - x, foe[1] - z)
+    assert abs((yaw - way + np.pi) % (2 * np.pi) - np.pi) < np.radians(3)
+    assert -0.3 < pitch < -0.02 and buttons == ["zr"]
+
+
+def test_the_rules_at_the_controller_put_an_egg_in():
+    steps = played(3.0, held=1, basket=(3.0, 0.0, 9.0))
+    pressed = np.array(["a" in s[-1] for s in steps])
+    x, z = np.array([(s[0], s[2]) for s in steps]).T
+    off = np.hypot(x - 3, z - 9)
+    assert (off[pressed] < PUTS).all() and 2 < off[-1] < PUTS
+    first = pressed.argmax()
+    assert pressed[first : first + PRESS].all() and not pressed[first + PRESS]
+    assert not any("a" in s[-1] for s in played(1.0, basket=(0, 0, 2.0)))
 
 
 def test_the_rules_hands_are_labels():

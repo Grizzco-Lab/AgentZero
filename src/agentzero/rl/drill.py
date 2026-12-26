@@ -1,6 +1,6 @@
 """The basics, played from the game's state by a few rules: face the nearest Salmonid and
 fire while the reticle is on it, back off from what comes near along ground that stays dry,
-dive while the tank is low.
+dive while the tank is low, and with nothing near fetch the eggs and put them in the basket.
 
 It plays as :class:`Drill` where a coach does (``train --coach drill``), which is how the
 rules are judged, and says for any moment of a filmed game what the next two seconds should
@@ -46,6 +46,12 @@ LOW, FULL = 0.12, 0.6
 TOO_NEAR = 3.0
 """With one this near it comes up as soon as the tank holds :data:`ENOUGH`."""
 ENOUGH = 0.25
+OPEN_AT, TO_EGG = math.radians(45), 15.0
+"""How far off the camera's way an egg or the basket counts as seen, and how far an egg."""
+PUTS = 4.4
+"""How near the basket's middle an egg goes in (the bot's, by the games: 3.5 to 4.6)."""
+PRESS, PRESS_AGAIN = 4, 12
+"""Frames A is held, and from one press to the next."""
 TURN = 5.0
 """Per second: the share of the angle closed, and the most degrees a second."""
 FASTEST = 400.0
@@ -110,6 +116,27 @@ class Moment:
         return np.where(np.isfinite(far), pick, -1), far
 
 
+def errand(row) -> tuple[np.ndarray | None, bool]:
+    """What there is to do with nothing near: where to go, the basket with an egg in hand,
+    else the nearest egg (None: neither), and whether an egg is in hand."""
+    held = row.egg_counts is not None and 0 < row.egg_counts[0][0] < 100
+    if held:
+        return row.basket, True
+    me = row.player.position
+    eggs = [e.position for e in row.eggs or ()]
+    return min(eggs, key=lambda p: np.linalg.norm(p - me), default=None), False
+
+
+def way_there(room, feet, goal, stop) -> np.ndarray:
+    """Which of the :data:`WAYS` leads from ``feet`` ``[N, 3]`` to ``goal`` ``[N, 3]``, of
+    those one can walk; -1 within ``stop`` ``[N]`` of it, or with none."""
+    d = goal - feet
+    off = np.abs(wrap(_WAY - np.arctan2(d[:, 0], d[:, 2])[:, None]))
+    off = np.where(room > np.minimum(1.5, np.hypot(d[:, 0], d[:, 2]))[:, None], off, 9.0)
+    there = (np.hypot(d[:, 0], d[:, 2]) < stop) | (off.min(1) > np.pi / 2)
+    return np.where(there, -1, off.argmin(1))
+
+
 def way_to_go(m: Moment, terrain: Terrain, before, speed) -> np.ndarray:
     """Which of the :data:`WAYS` to go, -1 to stand: least danger, least haste to turn
     (``before``: the way gone so far) and no dead end."""
@@ -167,17 +194,7 @@ class Drill:
     def new_job(self) -> None:
         self.way = -1
         self.dives = False
-        self.steady = 0
-
-    def goal(self, row) -> np.ndarray | None:
-        """Where to go with nothing near: with an egg to the basket, else to the next
-        egg, else to the next Salmonid."""
-        me = row.player.position
-        near = lambda things: min(things, key=lambda e: np.linalg.norm(e.position - me), default=None)
-        if 0 < row.egg_counts[0][0] < 100:
-            return row.basket
-        found = near(row.eggs or ()) or near([s for s in row.salmonids or () if any(h > 0 for h in s.hp)])
-        return row.basket if found is None else found.position
+        self.pressed = 0  # rows since A went down
 
     def act(self, row):
         from agentzero.rl.console import Action
@@ -198,12 +215,15 @@ class Drill:
         speed = np.array([SWIM if self.dives else WALK])
         go = way_to_go(m, self.terrain, np.array([self.way]), speed)[0]
         risk = danger(feet, foes, bodies(kinds), np.zeros((1, WAYS)), speed)[0, 0]
-        if risk < CALM:
-            goal = self.goal(row)
-            room = free(self.terrain, feet, m.level)[0]
-            off = np.abs(wrap(_WAY - np.arctan2(goal[0] - feet[0, 0], goal[2] - feet[0, 2])))
-            go = int(np.where(room > 1.5, off, 9.0).argmin()) if room.max() > 1.5 else int(room.argmax())
+        goal, held = errand(row)
+        if goal is None:  # to the next Salmonid, or to wait by the basket
+            goal = min(foes[0], key=lambda p: np.linalg.norm(p - feet[0])) if found else row.basket
+        if risk < CALM and goal is not None:
+            stop = np.array([PUTS - 1.0 if held else 0.3])
+            go = way_there(free(self.terrain, feet, m.level), feet, np.asarray(goal, float)[None], stop)[0]
         self.way = int(go)
+        by = held and row.basket is not None and np.hypot(*(row.basket - feet[0])[[0, 2]]) < PUTS
+        self.pressed = self.pressed % PRESS_AGAIN + 1 if by else 0
         fires, turn_yaw, turn_pitch = False, 0.0, 0.0
         if pick[0] >= 0:
             target = foes[:, pick[0]] + (0, BODY, 0)
@@ -212,8 +232,9 @@ class Drill:
             off = math.degrees(math.hypot(turn_yaw, turn_pitch))
             on = max(AT_LEAST, math.degrees(math.atan2(BODY, far[0])))
             fires = off < on and far[0] < FIRES + float(bodies(kinds[0, pick[0]])) and not shut[pick[0]]
-        elif go >= 0:
-            turn_yaw, turn_pitch = wrap(_WAY[go] - yaw), -0.1 - pitch
+        elif go >= 0 or by:
+            to = _WAY[go] if go >= 0 else np.arctan2(*(row.basket - feet[0])[[0, 2]])
+            turn_yaw, turn_pitch = wrap(to - yaw), -0.1 - pitch
         self.dives = dives(self.dives, me.ink, far[0])
         rate = lambda a, gain: np.clip(math.degrees(a) * TURN, -FASTEST, FASTEST) / gain
         root = lambda r: float(np.sign(r) * np.sqrt(min(abs(r) / GYRO_FULL_DPS, 1.0)))
@@ -221,7 +242,8 @@ class Drill:
         lx, ly = (math.sin(side), math.cos(side)) if go >= 0 else (0.0, 0.0)
         numbers = np.array((lx, ly, root(rate(turn_yaw, YAW_GAIN)), root(-rate(turn_pitch, PITCH_GAIN)), 0.0))
         action = to_action(numbers, np.zeros(0))
-        action.buttons = ["zl"] if self.dives else ["zr"] if fires else []
+        puts = 0 < self.pressed <= PRESS
+        action.buttons = ["a"] if puts else ["zl"] if self.dives else ["zr"] if fires else []
         return action
 
 
@@ -233,8 +255,9 @@ def film_of(rows: list, frames: np.ndarray, level: np.ndarray, terrain: Terrain)
     """What the rules read, for each frame of a game's film: the ``feet``, the camera's
     yaw and pitch (``view``) and where it is from them (``back``), the ``ink``, the water's
     ``level`` (given for each row) and the :data:`MOST` nearest Salmonids that can harm
-    (``foes`` in the world, ``kinds``, ``open``: the stage does not stand between);
-    ``fit``: the row known and the player alive."""
+    (``foes`` in the world, ``kinds``, ``open``: the stage does not stand between), the
+    ``basket``, whether an egg is in hand (``held``) and the :func:`errand` where it is in
+    sight (``goal``; NaN: none); ``fit``: the row known and the player alive."""
     from agentzero.rl.reward import is_dead
 
     use = [i for i, r in enumerate(rows) if r.in_job and r.player is not None and r.camera_ok]
@@ -253,6 +276,9 @@ def film_of(rows: list, frames: np.ndarray, level: np.ndarray, terrain: Terrain)
         "foes": np.full((n, MOST, 3), np.nan, np.float32),
         "kinds": np.full((n, MOST), -1, np.int8),
         "open": np.zeros((n, MOST), bool),
+        "basket": np.full((n, 3), np.nan, np.float32),
+        "held": np.zeros(n, bool),
+        "goal": np.full((n, 3), np.nan, np.float32),
         "fit": (np.abs(of[at] - shown) <= 2),
     }
     for i in range(n):
@@ -270,6 +296,15 @@ def film_of(rows: list, frames: np.ndarray, level: np.ndarray, terrain: Terrain)
             k, places = len(found), np.array([s.position for s in found], float)
             out["foes"][i, :k], out["kinds"][i, :k] = places, [s.kind for s in found]
             out["open"][i, :k] = ~terrain.hides(me.position + (0, 1.2, 0), places + (0, BODY, 0))
+        goal, out["held"][i] = errand(r)
+        if r.basket is not None:
+            out["basket"][i] = r.basket
+        if goal is not None:
+            d = goal - me.position
+            near = out["held"][i] or np.hypot(d[0], d[2]) < TO_EGG
+            looks = abs(wrap(np.arctan2(d[0], d[2]) - yaw)) < OPEN_AT
+            if near and looks and not terrain.hides(me.position + (0, 1.2, 0), (goal + (0, BODY, 0))[None])[0]:
+                out["goal"][i] = goal
     return out
 
 
@@ -280,14 +315,15 @@ SHOT = 0.0092 / 6 * 2
 FILL = 0.33 / 30
 
 
-def ahead(film: dict, at: np.ndarray, frames: int, terrain: Terrain) -> dict[str, np.ndarray]:
+def ahead(film: dict, at: np.ndarray, frames: int, terrain: Terrain, pressed=None) -> dict[str, np.ndarray]:
     """What the rules would do from each moment ``at`` ``[N]`` of a game's film on, for
     ``frames`` frames (30 a second), the Salmonids moving as they did: ``turn`` (degrees a
     frame, left and up), ``stick`` (the camera's right and ahead; NaN where nothing is near
-    enough to keep away from), ``fires`` and ``dives``, all ``[N, frames]``, and ``says`` ``[N]``: there was
-    something to do it about, and the film goes on that long. The camera is theirs from the
-    first frame on and the feet go where they say, so what the player did then does not
-    show in them."""
+    enough to keep away from and no egg or basket in sight), ``fires``, ``dives`` and
+    ``puts`` (A), all ``[N, frames]``, and ``says`` ``[N]``: there was something to do it
+    about, and the film goes on that long. ``pressed`` ``[N]``: the frames A has been held.
+    The camera is theirs from the first frame on and the feet go where they say, so what
+    the player did then does not show in them."""
     n = len(at)
     last = len(film["fit"]) - 1
     feet = film["feet"][at].astype(float)
@@ -300,32 +336,49 @@ def ahead(film: dict, at: np.ndarray, frames: int, terrain: Terrain) -> dict[str
         "stick": np.full((n, frames, 2), np.nan, np.float32),
         "fires": np.zeros((n, frames), bool),
         "dives": np.zeros((n, frames), bool),
+        "puts": np.zeros((n, frames), bool),
     }
     near = np.zeros(n, bool)
     each = np.arange(n)
+    goal, basket = film["goal"][at].astype(float), film["basket"][at].astype(float)
+    held, wants = film["held"][at].copy(), np.isfinite(goal[:, 0])
+    down = np.zeros(n, int) if pressed is None else np.minimum(pressed, PRESS).astype(int)
     for k in range(frames):
         t = np.minimum(at + 1 + k, last)
         foes, kinds = film["foes"][t].astype(float), film["kinds"][t]
         m = Moment(feet, foes, kinds, film["open"][t], film["level"][t].astype(float), ink)
         speed = np.where(under, SWIM, WALK)
+        flat = np.hypot(*(goal - feet)[:, [0, 2]].T)
+        got = wants & ~held & (flat < 0.8)  # an egg taken: on to the basket
+        held, goal = held | got, np.where(got[:, None], basket, goal)
         if k % AGAIN == 0:
             go = way_to_go(m, terrain, go, speed)
             room = free(terrain, feet, m.level)
-        if k == 0:  # they steer as long as they say, or not at all
             risk = danger(feet, foes, bodies(kinds), np.zeros((n, WAYS)), speed)[:, 0]
-            says = risk >= CALM
+            to = way_there(room, feet, np.nan_to_num(goal), np.where(held, PUTS - 1.0, 0.3))
+            to = np.where(np.isfinite(goal[:, 0]), to, -1)
+            go = np.where(wants & (risk < CALM), to, go)
+        if k == 0:  # they steer as long as they say, or not at all
+            says = (risk >= CALM) | wants
         pick, far = m.nearest()
         there = pick >= 0
         near |= there
-        target = np.where(there[:, None], foes[each, pick], feet) + (0, BODY, 0)
+        faces = there | (wants & np.isfinite(goal[:, 0]))
+        target = np.where(there[:, None], foes[each, pick], goal)
+        target = np.where(faces[:, None], target, feet) + (0, BODY, 0)
         to_yaw, to_pitch = towards(back, feet, target)
-        off_yaw = np.where(there, wrap(to_yaw - yaw), 0.0)
-        off_pitch = np.where(there, to_pitch - pitch, 0.0)
+        off_yaw = np.where(faces, wrap(to_yaw - yaw), 0.0)
+        off_pitch = np.where(faces, to_pitch - pitch, 0.0)
         off = np.degrees(np.hypot(off_yaw, off_pitch))
         on = np.maximum(AT_LEAST, np.degrees(np.arctan2(BODY, far)))
-        under = dives(under, ink, far)
+        by = held & (np.hypot(*(basket - feet)[:, [0, 2]].T) < PUTS)
+        down = np.where(by | (down > 0), down % PRESS_AGAIN + 1, 0)
+        puts = by & (down <= PRESS)
+        done = by & (down == PRESS)  # it is in
+        held, goal = held & ~done, np.where(done[:, None], np.nan, goal)
+        under = dives(under, ink, far) & ~puts
         reaches = far < FIRES + bodies(kinds[each, pick])
-        fires = there & (off < on) & reaches & m.open[each, pick] & ~under
+        fires = there & (off < on) & reaches & m.open[each, pick] & ~under & ~puts
         step = np.radians(FASTEST) / 30
         d_yaw = np.clip(off_yaw * TURN / 30, -step, step)
         d_pitch = np.clip(off_pitch * TURN / 30, -step, step)
@@ -333,7 +386,7 @@ def ahead(film: dict, at: np.ndarray, frames: int, terrain: Terrain) -> dict[str
         push = np.where(go[:, None] >= 0, np.stack([np.sin(side), np.cos(side)], 1), 0.0)
         out["stick"][:, k] = np.where(says[:, None], push, np.nan)
         out["turn"][:, k] = np.degrees(np.stack([d_yaw, d_pitch], 1))
-        out["fires"][:, k], out["dives"][:, k] = fires, under
+        out["fires"][:, k], out["dives"][:, k], out["puts"][:, k] = fires, under, puts
         yaw, pitch = yaw + d_yaw, pitch + d_pitch
         ink = np.clip(ink - SHOT * fires + FILL * under, 0, 1)
         stride = np.where((go >= 0) & says, speed / 30, 0.0)
@@ -343,7 +396,7 @@ def ahead(film: dict, at: np.ndarray, frames: int, terrain: Terrain) -> dict[str
         ground = terrain.ground(feet[:, 0], feet[:, 2], feet[:, 1, None])
         feet[:, 1] = np.where(np.isfinite(ground), ground, feet[:, 1])
     whole = film["fit"][np.minimum(at[:, None] + np.arange(frames + 1), last)].all(1)
-    out["says"] = whole & (at + frames <= last) & (near | out["dives"].any(1))
+    out["says"] = whole & (at + frames <= last) & (near | wants | out["dives"].any(1) | out["puts"].any(1))
     return out
 
 

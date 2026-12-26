@@ -367,9 +367,6 @@ class Truth:
     turn: torch.Tensor
     """float ``[N, 1 + AHEAD, 2]``: the camera's turn in the labels' pixels."""
 
-    DRILLED = ("zr", "zl")
-    """The buttons the rules of a drill speak of."""
-
     def take(self, rows) -> Truth:
         return Truth(*(getattr(self, k)[rows] for k in self.__dataclass_fields__))
 
@@ -497,6 +494,10 @@ def next_inputs(truth: dict, rows: np.ndarray, alive: np.ndarray) -> list:
     return [torch.from_numpy(v) for v in parts]
 
 
+DRILLED = {"zr": "fires", "zl": "dives", "a": "puts"}
+"""The buttons the rules of :mod:`agentzero.rl.drill` speak of, and what they
+call holding them."""
+
 DRILL = "drill_"
 """What a game's file calls the arrays of :func:`agentzero.rl.drill.film_of`."""
 
@@ -511,14 +512,14 @@ def drilled(truth: dict, rows: np.ndarray, alive: np.ndarray, terrain) -> list:
     count = len(film["fit"])
     at = 2 + EVERY * rows
     inside, at = (rows >= 0) & (at < count), at.clip(0, count - 1)
-    said = ahead(film, at, AHEAD, terrain)
-    says = np.repeat((said["says"] & inside & alive)[:, None], 1 + AHEAD, 1)
     held = np.zeros((len(rows), 1 + AHEAD, len(BUTTON_NAMES)), bool)
     run = np.zeros((len(rows), 1 + AHEAD, len(TOTAL_BUTTONS)), np.uint8)
     held[:, 0] = np.unpackbits(truth["buttons"][at], -1, count=len(BUTTON_NAMES)) > 0
     run[:, 0] = truth["run"][at]
-    for name, on in zip(Truth.DRILLED, (said["fires"], said["dives"])):
-        held[:, 1:, BUTTON_NAMES.index(name)] = on
+    said = ahead(film, at, AHEAD, terrain, run[:, 0, TOTAL_BUTTONS.index("a")])
+    says = np.repeat((said["says"] & inside & alive)[:, None], 1 + AHEAD, 1)
+    for name, does in DRILLED.items():
+        held[:, 1:, BUTTON_NAMES.index(name)] = said[does]
     for k in range(1, 1 + AHEAD):
         longer = np.minimum(run[:, k - 1].astype(int) + 1, RUN_CAP)
         run[:, k] = np.where(held[:, k, TOTAL_INDEX], longer, 0)
@@ -843,7 +844,7 @@ class Lesson:
         self.hands = hands  # totals_loss's settings; None: only the eye's
         self.graded = None  # the buttons the hands speak of, where not of all
         if lessons.terrain is not None:
-            names = [n in Truth.DRILLED for n in TOTAL_BUTTONS]
+            names = [n in DRILLED for n in TOTAL_BUTTONS]
             self.graded = torch.tensor(names, dtype=torch.float32)
         self.gen = torch.Generator().manual_seed(seed)
         self.pieces = lessons.pieces()
