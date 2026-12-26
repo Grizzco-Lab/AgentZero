@@ -24,6 +24,7 @@ from agentzero.policy.around import (
     RAYS,
     SHUT,
     TAN_HALF_FOV,
+    THINGS,
     TURN_REACH,
     TURN_STEP,
     WAS,
@@ -331,6 +332,22 @@ def test_the_map_says_how_far_each_way_is_open_and_what_comes_down_there():
     assert round_loss(right, t) > loss + 0.1
     t.mirror_()
     assert t.said[0, 6, SHUT].tolist() == shut[18].tolist()
+
+
+def test_one_close_by_is_at_all_the_ways_its_body_takes_up():
+    def said(far, kind=0):  # straight ahead
+        film = truth_of(
+            [row(0, salmonids=[thing(0.0, far, kind=kind)])], np.zeros(3), Beach()
+        )
+        found = targets_of(film, np.zeros(1, int)).said[0, :, THINGS]
+        return found[:, 3 if kind > 2 else 0]
+
+    # a Chum's 1.6 units: 80 degrees of all there is from one unit off, 20 from 4.5
+    ways = torch.arange(WAYS).float() * 15
+    off = torch.minimum(ways, 360 - ways)
+    assert (said(1.0)[off <= 30] == 1).all() and said(1.0)[off > 60].max() < 0.1
+    assert (said(4.5)[off <= 0] == 1).all() and said(4.5)[off > 15].max() < 0.2
+    assert said(4.0, kind=6)[off <= 15].min() == 1  # a Scrapper's, 3.8 wide
 
 
 def test_a_mirrored_picture_has_its_truth_mirrored():
@@ -713,7 +730,7 @@ def test_every_cell_says_whether_it_shows_an_enemy():
         (torch.arange(23) + 0.5) / 11.5 - 1,
         indexing="xy",
     )
-    on, may = shows(t, x.reshape(1, -1), y.reshape(1, -1), 1 / 23)
+    on, may, counts = shows(t, x.reshape(1, -1), y.reshape(1, -1), 1 / 23)
     u, v = t.xy[0, 144].tolist()  # a place on it, and one well above it
     column, line = int((u + 1) * 20), int((v + 1) * 11.5)
     there = on[0, :, 0].view(23, 40)
@@ -799,7 +816,7 @@ def test_a_place_on_an_enemy_is_never_called_empty():
     asked = nowhere(t, 400)
     places = torch.full((1, asked.xy.shape[1], len(KINDS)), -9.0)
     x, y = asked.xy[0, -400:].T
-    _, may = shows(asked, x[None], y[None], 0.05)
+    _, may, _ = shows(asked, x[None], y[None], 0.05)
     assert 20 < may[0, :, 0].sum() < 300  # close by it fills much of the picture
     quiet = places_loss(places, asked, 400)
     places[0, -400:, 1] = torch.where(may[0, :, 0], 9.0, -9.0)  # only said of it there

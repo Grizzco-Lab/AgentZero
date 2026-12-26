@@ -150,6 +150,11 @@ Flipper-Flopper are not). Measured on pictures cut out to one scale."""
 UNKNOWN = ((2.0, 2.5, 3.0, 0),)
 """Any other's."""
 
+WIDE = np.array(
+    [max(w for _, w, _, on in f if on or k == 3) for k, f in FIGURES.items()]
+)
+"""Half as wide as each kind of Salmonid is, in the game's units."""
+
 EEL, EEL_BODY = 11, (0.0, 0.95, 0.75, 1)
 """The state's attacks that are points of a Steel Eel's body, each the middle of one of
 its showers, and what is there."""
@@ -704,12 +709,13 @@ def targets_of(truth: dict[str, np.ndarray], rows: np.ndarray, terrain=None) -> 
     rings = len(NEAR) - 1
     things = np.zeros((count, WAYS, 3 * rings + 2), np.float32)
 
-    def spread(way, there):  # [..., WAYS]
-        off = (np.nan_to_num(way)[..., None] - ways + 180) % 360 - 180
+    def spread(way, there, half=0.0):  # [..., WAYS]
+        off = np.abs((np.nan_to_num(way)[..., None] - ways + 180) % 360 - 180)
+        off = (off - np.nan_to_num(half)[..., None]).clip(0)
         return np.exp(-0.5 * (off / SPREAD) ** 2) * there[..., None]
 
-    def put(way, distance, there, first):
-        near = spread(way, there)
+    def put(way, distance, there, first, half=0.0):
+        near = spread(way, there, half)
         for k in range(rings):
             within = (distance >= NEAR[k]) & (distance < NEAR[k + 1])
             things[:, :, first + k] = (near * within[..., None]).max(1)
@@ -717,9 +723,12 @@ def targets_of(truth: dict[str, np.ndarray], rows: np.ndarray, terrain=None) -> 
     kind = np.nan_to_num(foes[..., 2], nan=-1)
     lesser, boss = (kind >= 0) & (kind < LESSERS), kind > LESSERS
     egg = np.isfinite(eggs[..., 0])
+    # one close by is not at one way only: its body takes up all that it takes up
+    wide = WIDE[kind.astype(int).clip(0, len(WIDE) - 1)]
+    half = np.degrees(np.arctan2(wide, foes[..., 1]))
     with np.errstate(invalid="ignore"):
-        put(foes[..., 0], foes[..., 1], lesser, 0)
-        put(foes[..., 0], foes[..., 1], boss, rings)
+        put(foes[..., 0], foes[..., 1], lesser, 0, half)
+        put(foes[..., 0], foes[..., 1], boss, rings, half)
         put(eggs[..., 0], eggs[..., 1], egg, 2 * rings)
         near = basket[:, 1] < BASKET_NEAR
     where = spread(basket[:, 0], np.isfinite(basket[:, 0]))
@@ -1026,7 +1035,7 @@ def places_loss(logits: torch.Tensor, truth: Truth, count: int) -> torch.Tensor:
     known = kind[:, things:-count] >= 2
     off = (xy[:, -count:, None] - xy[:, None, things:-count]).abs()
     clear = (off > off.new_tensor([0.12, 0.2])).any(-1) | ~known[:, None]
-    _, may = shows(truth, *xy[:, -count:].unbind(-1), 0.05)
+    _, may, _ = shows(truth, *xy[:, -count:].unbind(-1), 0.05)
     empty = clear.all(-1) & ~may.any(-1) & truth.alive[:, None]
     kind = torch.cat([kind[:, :-count], torch.where(empty, len(KINDS) + 1, -1)], 1)
 
@@ -1052,23 +1061,26 @@ own size, and a cell and a half) a cell may say either."""
 
 def shows(
     truth: Truth, x: torch.Tensor, y: torch.Tensor, cell: float
-) -> tuple[torch.Tensor, torch.Tensor]:
+) -> tuple[torch.Tensor, ...]:
     """bool ``[N, P, 2]`` twice: whether the places ``x`` and ``y`` (``[N, P]`` or ``[1,
     P]``, -1 to 1) of the pictures lie on a lesser and on a boss, and whether they may,
-    or on something that need not be told; ``cell``: half a cell of the trunk's map."""
+    or on something that need not be told; and what each counts, one over the root of how
+    many cells the smallest it lies on takes up (0: on none). ``cell``: half a cell of the
+    trunk's map."""
     u, v, wide, high, kind, _ = (k[:, None] for k in truth.spots.unbind(-1))
     right, down = (x[..., None] - u) * ASPECT, y[..., None] - v  # [N, P, spots]
 
     def within(share, least, more):
         a = (share * wide).clamp(min=least) + more
         b = (share * high).clamp(min=least) + more
-        return (right / a).square() + (down / b).square() < 1
+        return (right / a).square() + (down / b).square() < 1, a * b
 
-    core = within(CORE, 1.45 * cell, 0.0)
-    near = within(REACH, 0.0, 1.5 * cell)
-    on = torch.stack([(core & (kind == k)).any(-1) for k in (2, 3)], -1)
+    core, area = within(CORE, 1.45 * cell, 0.0)
+    near, _ = within(REACH, 0.0, 1.5 * cell)
+    small = core * 2 * cell / (math.pi * area).sqrt()
+    counts = torch.stack([(small * (kind == k)).amax(-1) for k in (2, 3)], -1)
     may = [(near & ((kind == k) | (kind == -2))).any(-1) for k in (2, 3)]
-    return on, torch.stack(may, -1)
+    return counts > 0, torch.stack(may, -1), counts
 
 
 def spots_loss(
@@ -1085,20 +1097,26 @@ def spots_loss(
     in 0.71 of the pictures with one in sight, before it in 0.69. What was asked was
     wrong: a circle round the middle of each, 1.3 units for a lesser and 2.2 for a boss,
     called the face of a Cohock, the rim of a Slammin' Lid and all of a Stinger but its
-    foot nothing, and what leaves the picture too."""
+    foot nothing, and what leaves the picture too.
+
+    A Salmonid counts by the root of its cells, not by their number: a Chum five units off
+    has twenty times those of a Smallfry, which in play was on the map in 0.4 of the
+    pictures that showed one (a Chum 0.7), and bit in a fourth of the policy's hits."""
     rows, columns = grid
     device = logits.device
     y = (torch.arange(rows, device=device) + 0.5) * 2 / rows - 1
     x = (torch.arange(columns, device=device) + 0.5) * 2 / columns - 1
     x, y = (v.flatten()[None] for v in torch.meshgrid(x, y, indexing="xy"))
-    on, may = shows(truth, x, y, 1 / rows)
-    where = (on | ~may) & truth.alive[:, None, None]
+    on, may, counts = shows(truth, x, y, 1 / rows)
+    alive = truth.alive[:, None, None]
     said = logits[..., 1:3]
     wrong = torch.sigmoid(torch.where(on, -said, said))
     share = torch.where(on, 0.25, 0.75)
     each = F.binary_cross_entropy_with_logits(said, on.float(), reduction="none")
-    loss = (share * wrong.square() * each * where).sum()
-    return loss / (on & where).sum().clamp(min=1)
+    each = share * wrong.square() * each
+    counts = counts * alive
+    found = (each * counts).sum() / counts.sum().clamp(min=1e-6)
+    return found + (each * (~may & ~on & alive)).sum() / (on & alive).sum().clamp(min=1)
 
 
 def mark_loss(
