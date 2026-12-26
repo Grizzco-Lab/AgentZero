@@ -41,8 +41,9 @@ the pink noise), overrules ev13 on that button."""
 
 class Driver:
     def __init__(self, checkpoint, device: str, noise: float, rng: np.random.Generator,
-                 view: str = "window", fair: bool = False):
+                 view: str = "window", fair: bool = False, shun: float = 0.0):
         self.view = view  # PixelLive.view
+        self.shun = shun  # PixelLive.shun
         self.fair = fair  # FairDraws in place of the frame policies' odds
         self.device = device
         self.noise = noise
@@ -77,6 +78,7 @@ class Driver:
             self.pushes = FairStick(self.rng)
             self.holds = FairDraws(len(BUTTON_NAMES), self.rng)
         self.stream.view = self.view
+        self.stream.shun = self.shun
         self.probs = None
         self.last_index = None
 

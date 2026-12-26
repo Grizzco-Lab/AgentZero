@@ -31,7 +31,9 @@ from agentzero.policy.lessons import (
     shore_at,
     targets_of,
     truth_of,
+    wet_ahead,
 )
+from agentzero.policy.pixels import PixelLive
 
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 
@@ -151,7 +153,7 @@ def plan(x: float, y: float, turn: float = 0.0) -> torch.Tensor:
     return one.expand(1, 1, 60, 4).clone()
 
 
-def test_a_plan_into_the_water_costs_and_learns_to_go_round_it():
+def test_how_far_a_plan_goes_into_the_water():
     truth = truth_with(sea_to_the_right())
     even, on = torch.zeros(1, 1), torch.ones(1)
     right, ahead = plan(1.0, 0.0), plan(0.0, 1.0)
@@ -161,27 +163,50 @@ def test_a_plan_into_the_water_costs_and_learns_to_go_round_it():
     assert half == into_water(right, even, on, truth)
     assert into_water(right, even, 0 * on, truth) == 0  # it stands
     # ahead while the camera turns to the right (its label negative) leads there too
-    turning = plan(0.0, 1.0, -90 * PIXELS_A_DEGREE / 5)
-    turning[..., 5:, 2] = 0
-    assert into_water(turning, even, on, truth) > 0.3
-    turning[..., 2] *= -1
-    assert into_water(turning, even, on, truth) == 0
-    # of two plans the dry one gains
-    two = torch.cat([right, ahead], 1).requires_grad_()
-    scores = torch.zeros(1, 2, requires_grad=True)
-    into_water(two, scores, on, truth).backward()
-    assert scores.grad[0, 0] > 0 > scores.grad[0, 1]
-    # and one that goes in turns off, however far in it ends
-    for x, y in ((0.8, 0.6), (0.97, 0.24)):
-        edge = plan(x, y).requires_grad_()
-        into_water(edge, even, on, truth).backward()
-        step = -edge.grad[0, 0, :SEA_FRAMES, :2].sum(0)
-        assert step[0] < 0 < step[1]  # to the left and ahead
-        assert (
-            abs((step * torch.tensor([x, y])).sum()) < 1e-3 * step.norm()
-        )  # no slower
-    # no water near: nothing to learn
+    assert into_water(turning(-90), even, on, truth) > 0.3
+    assert into_water(turning(90), even, on, truth) == 0
+    # no water near: nothing to go into
     assert into_water(right, even, on, truth_with(torch.full((1, WAYS), 24.0))) == 0
+
+
+def turning(degrees: float) -> torch.Tensor:
+    """Ahead, the camera turned to the left by so much in the first 5 frames."""
+    p = plan(0.0, 1.0, degrees * PIXELS_A_DEGREE / 5)
+    p[..., 5:, 2] = 0
+    return p
+
+
+def test_a_policy_knows_which_of_its_plans_lead_into_the_water_it_speaks_of():
+    ways = [plan(1.0, 0.0), plan(0.0, 1.0), turning(-90), turning(90)]
+    plans = torch.cat(ways, 1)
+    truth = truth_with(sea_to_the_right())
+    said = (truth.said - 0.5) * 20
+    wet = wet_ahead(plans, said)
+    assert wet.shape == (1, 4)
+    assert (wet[0] > 0.9).tolist() == [True, False, True, False]
+    assert wet[0, 1] < 0.01 and wet[0, 3] < 0.01
+    # unsure of everything: as unsure of each plan, its loss's weight taken off
+    unsure = wet_ahead(plans, torch.full((1, WAYS, SAID), np.log(3.0)))
+    assert unsure[0].tolist() == pytest.approx([0.5] * 4, abs=1e-5)
+    # standing still leads nowhere
+    assert wet_ahead(plan(0.0, 0.0), said) < 0.01
+
+
+def test_live_play_shuns_the_plan_its_own_map_shows_in_the_water():
+    model = ev13_model(truth=True, direct=30).eval()
+    model.plan_anchors[:, :, :2] = torch.tensor([[[1.0, 0.0]], [[-1.0, 0.0]]])
+    right = (truth_with(sea_to_the_right()).said - 0.5) * 20
+    left = right[:, -torch.arange(WAYS)]
+
+    def chosen(said: torch.Tensor, shun: float) -> int:
+        model.round_head.forward = lambda window: said
+        live = PixelLive(model)
+        live.shun = shun
+        live.step(torch.zeros(3, *SIZE, dtype=torch.uint8))
+        return live.chosen
+
+    assert chosen(right, 0.0) == chosen(left, 0.0)
+    assert (chosen(right, 100.0), chosen(left, 100.0)) == (1, 0)
 
 
 def test_the_heads_losses_are_least_at_the_truth():
@@ -245,13 +270,14 @@ def test_a_lesson_reads_the_films_and_teaches_the_trunk(tmp_path):
     lesson = Lesson(lessons, 6, 0)
     for _ in range(2):
         out = lesson.next(model, torch.device("cpu"))
-    assert set(out) == {"round", "places", "sea"}
+    assert set(out) == {"round", "places", "sea", "shunned"}
     assert all(torch.isfinite(v) for v in out.values())
-    (out["round"] + out["places"] + out["sea"]).backward()
+    assert not out["sea"].requires_grad and not out["shunned"].requires_grad
+    (out["round"] + out["places"]).backward()
     assert model.frame_encoder.trunk[0].weight.grad.abs().sum() > 0
     assert model.places_head.net[1].weight.grad.abs().sum() > 0
     assert model.frame_encoder.reader.queries.grad.abs().sum() > 0
-    assert model.plan_head.weight.grad.abs().sum() > 0  # the sea's
+    assert model.plan_head.weight.grad is None  # nothing teaches it where to go
     assert torch.equal(model.reader_norm.seen, before)  # its films are not the players'
 
 

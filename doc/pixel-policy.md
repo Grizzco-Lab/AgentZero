@@ -409,18 +409,35 @@ and learns from the state what is there. Nobody's inputs in them are imitated.
   transformer, so the water behind has to be remembered.
 - `Told` adds what the head said to the state the plans are read from, zero at
   first: a run resumed with the lessons starts as it was.
-- `into_water`: a plan costs as far as it gets past the shore within a second,
-  taken as live play takes it (the stick pushed all the way), by the chance it
-  is chosen with. Its way and its chance learn from that, how hard it pushes
-  does not: standing still would be the easiest way out.
+- `wet_ahead` is the chance that each of its plans leads into the water by what
+  the policy says itself. Live play takes it off the plan's score
+  (`PixelLive.shun`; in the emulator `agentzero.rl.train --prior-shun 16`).
 
 An eye taught by single pictures alone for 25 minutes knew water at a place at
 0.92 (0.80) and which ways round the player lead into it at 0.87 (0.73), on
 the player's films, which it never saw. A small network that hears only what
 this eye says, now and up to 4 s ago, goes into the water 0.11 of the time.
 
+**It has to choose by that itself.** The first attempt made the water a loss: a
+plan cost as far as it got past the shore within a second (`into_water`). In
+490 steps the plans went a third as deep into it, and were no use: told another
+moment's map they did as well, and on the player's films they curled up on the
+spot, which keeps out of the water too. The stick turned 52 degrees a frame (13
+before, the player's 4.5), and the likeliest plan pointed within 45 degrees of
+the player's way at 0.34 of the moments (0.52 before). No training loss showed
+it, since the players' films looked as ever. So the run went back to its save,
+`into_water` only measures now, and the plans stay as imitation made them. It
+chooses among them by its own map. ev13r3's eight plans at 3,073 moments of the
+player's films with water within 6 units:
+
+| the plan taken | leads into the water | within 45 degrees of the player's way |
+| --- | --- | --- |
+| the best scored | 0.103 | 0.53 |
+| the same, by the taught eye's map | 0.050 | 0.52 |
+| the same, by the game's truth | 0.021 | 0.54 |
+
 ```bash
 # The truth of every filmed game under runs/rl (half a minute), then a run with it
 python -m agentzero.policy.lessons make --runs runs/rl --terrain STAGE.npz --out runs/lessons
-python -m agentzero.policy.pixel_train ... --resume --lessons runs/lessons --sea-weight 10
+python -m agentzero.policy.pixel_train ... --resume --lessons runs/lessons
 ```

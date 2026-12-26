@@ -1233,6 +1233,11 @@ class PixelLive:
     show); ``bare``, that without the player's own figure
     (:func:`without_figure`)."""
 
+    shun = 0.0
+    """How much the chance that a plan leads into the water, by what the policy
+    says is round the player, counts against its score
+    (:func:`~agentzero.policy.lessons.wet_ahead`; 0: not at all)."""
+
     def __init__(self, model, mode=None):
         from agentzero.policy.commit import Committer
         from agentzero.policy.model import HISTORY
@@ -1318,8 +1323,13 @@ class PixelLive:
                 taken = self.probs.flip(0)[:: c.pixel_every][:positions].flip(0)
                 route = expert_route(tuple(c.experts), taken[None, -WEAPON_SMOOTH:])
         given = self.committer.given(index, c, frame.device)
-        states = model.window_read(window[None], newest, weapon=route, **given)
+        states, said = model.window_states(window[None], newest, weapon=route, **given)
         outputs = model.direct_outputs(states)
         if "plans" in outputs:
+            if self.shun and said is not None:
+                from agentzero.policy.lessons import wet_ahead
+
+                wet = wet_ahead(outputs["plans"], said)
+                outputs["scores"] = outputs["scores"].float() - self.shun * wet
             outputs = self.committer(outputs, index)
         return {k: v[:, None] for k, v in outputs.items()}

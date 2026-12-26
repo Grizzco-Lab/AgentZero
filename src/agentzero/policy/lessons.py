@@ -22,8 +22,13 @@ them what is there, not what the one who played did:
   transformer gives, the reader's tokens among them, so that these must carry
   it, and what it says is added to the state the plans are read from: the
   policy is told what its eye saw.
-- **The sea** (:func:`into_water`): the plans cost as far as they go into the
-  water within a second, by the chance each is chosen with.
+- **Which of its plans lead into the water** (:func:`wet_ahead`) it then says
+  itself, by what it says is round the player: play weighs them by it
+  (:attr:`~agentzero.policy.pixels.PixelLive.shun`), and each lesson measures
+  how far into the water its choice goes with and without
+  (:func:`into_water`). That is a measure and not a loss: as one it taught the
+  plans within 500 steps to curl up on the spot (the stick turning 52 degrees a
+  frame, a player's 4.5), which keeps out of the water too and needs no eye.
 
 A game's truth is one file (:func:`truth_of`, ``python -m
 agentzero.policy.lessons make``) of a row every third frame of its film, the
@@ -373,6 +378,10 @@ class Told(nn.Module):
 # What they are graded by
 
 
+WATER_WEIGHT = 3.0
+"""How much more water there counts than none: :class:`RoundHead`'s odds of it
+are that many times too long."""
+
 FRONT = 45.0
 """Degrees to either side of where the camera looks that are on the screen: an
 enemy or an egg past them counts a tenth (it may have been seen)."""
@@ -387,7 +396,7 @@ def round_loss(said: torch.Tensor, truth: Truth) -> torch.Tensor:
     front = ((way + 180) % 360 - 180).abs() <= FRONT
     weight = said.new_ones(WAYS, SAID)
     weight[:, water : water + things] = torch.where(front, 1.0, 0.1)[:, None]
-    rare = said.new_tensor([3.0] * water + [4.0] * (SAID - water))
+    rare = said.new_tensor([WATER_WEIGHT] * water + [4.0] * (SAID - water))
     each = F.binary_cross_entropy_with_logits(
         said, truth.said, pos_weight=rare, reduction="none"
     )
@@ -447,33 +456,64 @@ second: between a walk and a swim)."""
 FAINT = 0.2
 """A plan's stick shorter than this points nowhere for sure and goes less far."""
 
+SHUN = 16.0
+"""How much the chance that a plan leads into the water counts against its score
+(ev13r3's plans on the player's films: into the water at 0.103 of the moments
+near it by their scores, 0.050 so, as near the player's way as before)."""
+
+
+def paths(plans: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Where the plans ``[..., frames, 4]`` take the player over their first
+    :data:`SEA_FRAMES` frames as live play takes them, the stick pushed all the
+    way along them (:func:`~agentzero.policy.actions.pushed_along`) and the
+    camera turning as they say: ``x`` to the right of where it looks now and
+    ``y`` ahead, ``[..., SEA_FRAMES]``."""
+    stick, turn = plans[..., :SEA_FRAMES, :2].float(), plans[..., :SEA_FRAMES, 2]
+    left = torch.deg2rad((torch.cumsum(turn.float(), -1) - turn) / PIXELS_A_DEGREE)
+    stick = stick / stick.norm(dim=-1, keepdim=True).clamp(min=FAINT)
+    x = stick[..., 0] * left.cos() - stick[..., 1] * left.sin()
+    y = stick[..., 0] * left.sin() + stick[..., 1] * left.cos()
+    return torch.cumsum(x, -1) * PACE, torch.cumsum(y, -1) * PACE
+
 
 def into_water(
     plans: torch.Tensor, scores: torch.Tensor, pushed: torch.Tensor, truth: Truth
 ) -> torch.Tensor:
-    """How far what the plans may do next goes into the water: each plan's
-    path over its first :data:`SEA_FRAMES` frames as live play takes it, the
-    stick pushed all the way along it (:func:`~agentzero.policy.actions.
-    pushed_along`) and the camera turning as it says; the farthest it gets past
-    where the water begins that way (of the farthest it could: 0 to 1), by the
-    plan's chance and the chance that the stick is ``pushed`` ``[N]``, over the
-    rows alive with water in reach. The plans' ways and their chances learn
-    from it, wherever they end; whether and how hard they push does not, for
-    standing still would be the easiest way out of it, nor do their turns."""
-    stick = plans[..., :SEA_FRAMES, :2].float()
-    turn = plans[..., :SEA_FRAMES, 2].float().detach()
-    left = torch.deg2rad((torch.cumsum(turn, -1) - turn) / PIXELS_A_DEGREE)
-    push = stick.norm(dim=-1, keepdim=True)
-    stick = stick / push.clamp(min=1e-3) * push.detach()  # only its way learns
-    stick = stick / push.detach().clamp(min=FAINT)
-    x = stick[..., 0] * left.cos() - stick[..., 1] * left.sin()
-    y = stick[..., 0] * left.sin() + stick[..., 1] * left.cos()
-    x, y = torch.cumsum(x, -1) * PACE, torch.cumsum(y, -1) * PACE
-    past = (x.square() + y.square() + 1e-6).sqrt() - shore_at(truth.shore, x, y)
+    """How far what the plans may do next goes into the water, by the truth: the
+    farthest each one's path (:func:`paths`) gets past where the water begins
+    that way (of the farthest it could: 0 to 1), by the plan's chance and the
+    chance that the stick is ``pushed`` ``[N]``, over the rows alive with water
+    in reach. A measure, not a loss (see the module docs)."""
+    x, y = paths(plans)
+    past = (x.square() + y.square()).sqrt() - shore_at(truth.shore, x, y)
     each = past.amax(-1).clamp(min=0) / (SEA_FRAMES * PACE)
-    each = (torch.softmax(scores.float(), -1) * each).sum(-1) * pushed.detach()
+    each = (torch.softmax(scores.float(), -1) * each).sum(-1) * pushed
     near = (truth.shore.amin(1) < SEA_FRAMES * PACE) & truth.alive
     return (each * near).sum() / near.sum().clamp(min=1)
+
+
+def wet_ahead(plans: torch.Tensor, said: torch.Tensor) -> torch.Tensor:
+    """The chance ``[N, plans]`` that each plan leads into the water by what the
+    policy says is round the player (:class:`RoundHead`'s logits): the highest
+    it gives any place of the plan's path (:func:`paths`), between its ways and
+    its distances."""
+    x, y = paths(plans)
+    water = len(WATER_AT)
+    chance = torch.sigmoid(said[..., :water].float() - math.log(WATER_WEIGHT))
+    chance = F.pad(chance, (1, 0)).flatten(1)  # none where the player stands
+    rings = chance.new_tensor((0.0, *WATER_AT))
+    far = (x.square() + y.square()).sqrt()
+    ring = (torch.bucketize(far, rings, right=True) - 1).clamp(0, water - 1)
+    out = ((far - rings[ring]) / (rings[ring + 1] - rings[ring])).clamp(0, 1)
+    way = torch.atan2(x, y) * WAYS / (2 * math.pi)
+    side, k = way - way.floor(), way.floor().long()
+
+    def at(i: int, j: int) -> torch.Tensor:
+        place = (k + i) % WAYS * (water + 1) + ring + j
+        return chance.gather(1, place.flatten(1)).view(x.shape)
+
+    near, next_ = (torch.lerp(at(i, 0), at(i, 1), out) for i in (0, 1))
+    return torch.lerp(near, next_, side).amax(-1)
 
 
 def shore_at(shore: torch.Tensor, x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
@@ -557,7 +597,9 @@ class Lesson:
         self.kept: deque = deque(maxlen=self.KEPT)
 
     def next(self, model, device) -> dict[str, torch.Tensor]:
-        """The losses of the next one: ``round``, ``places`` and ``sea``."""
+        """The losses of the next one, ``round`` and ``places``, and how far into
+        the water its plans would go (:func:`into_water`) by their scores alone
+        (``sea``) and weighed by what it says of them (``shunned``)."""
         c = model.config
         planes, truth = next(self.pieces)
         self.kept.append((torch.from_numpy(planes), truth))
@@ -601,13 +643,17 @@ class Lesson:
             states, said = model.window_states(
                 views, looks, weapon=torch.cat(routes) if route is not None else None
             )
-            outputs = model.direct_outputs(states)
-        truth = Truth.together(truths)
-        out["round"] = round_loss(said, truth)
+            truth = Truth.together(truths)
+            out["round"] = round_loss(said, truth)
+            with torch.no_grad():
+                outputs = model.direct_outputs(states.detach())
         if "plans" in outputs:
             parts = split_direct(outputs["direct"].float(), totals=True, plans=True)
             pushed = torch.sigmoid(parts["pushed"][..., :SEA_FRAMES, 0]).mean(-1)
-            out["sea"] = into_water(outputs["plans"], outputs["scores"], pushed, truth)
+            plans, scores = outputs["plans"], outputs["scores"].float()
+            out["sea"] = into_water(plans, scores, pushed, truth)
+            scores = scores - SHUN * wet_ahead(plans, said.detach())
+            out["shunned"] = into_water(plans, scores, pushed, truth)
         return out
 
     def shown(self, parts: list, c, device) -> tuple[torch.Tensor, Truth]:

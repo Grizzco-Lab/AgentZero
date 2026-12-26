@@ -1685,12 +1685,6 @@ def main() -> None:
         help="the weight of what is round the player and at places of the picture",
     )
     parser.add_argument(
-        "--sea-weight",
-        type=float,
-        default=1.0,
-        help="the weight of the plans' ways that lead into the water",
-    )
-    parser.add_argument(
         "--lesson-moments",
         type=int,
         default=24,
@@ -2257,10 +2251,7 @@ def main() -> None:
             if lesson is not None:  # what the pictures hold, by the game's memory
                 before = part_grads(model) if row else {}
                 taught = lesson.next(model, device)
-                (
-                    args.lesson_weight * (taught["round"] + taught["places"])
-                    + args.sea_weight * taught["sea"]
-                ).backward()
+                (args.lesson_weight * (taught["round"] + taught["places"])).backward()
                 losses |= {f"lesson_{k}": v for k, v in taught.items()}
                 now = part_grads(model) if row else {}
                 row |= {
@@ -2341,7 +2332,8 @@ def main() -> None:
                     + (
                         f"lessons {row['loss_lesson_round']:.3f} round, "
                         f"{row['loss_lesson_places']:.3f} places, "
-                        f"{row['loss_lesson_sea']:.3f} sea  "
+                        f"{row['loss_lesson_sea']:.3f} into the sea, "
+                        f"{row['loss_lesson_shunned']:.3f} by its own map  "
                         if "loss_lesson_round" in row
                         else ""
                     )
