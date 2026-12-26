@@ -22,6 +22,11 @@ So the geometry is given:
   earlier map (:func:`remembered`): water behind the player stays on the map after
   it has left the screen. Of 65 games in which ev13 walked into the sea that water
   was on the screen a second before in 66%, and within the last four in 91%.
+- **How far the camera turned is measured** (:class:`Turned`). The trunk's cells, 16
+  pixels wide, told turns of 20 to 40 degrees in a tenth of a second 12 degrees off,
+  and every map from before such a turn then lay askew: of the water behind the
+  player the memory knew 0.73 (average precision), with the true turns 0.87. Laying a
+  position's frames over one another on the ground halves the error (0.80).
 """
 
 import math
@@ -72,6 +77,17 @@ MOVE_SCALE = (0.1, 0.5, 0.5)
 """A step's: the camera's turn to the right (radians), and the player's to the right
 and ahead of where it now looks."""
 
+TURN_STEP, TURN_REACH = 1.5, 44
+"""The turns between two frames that :func:`turns` tries: degrees from one to the
+next, and how many to either side."""
+
+TURN_FAR = tuple(2.0 * 1.112**k for k in range(25))
+TURN_HIGH = (21.0, 3.0, 14)
+TURN_BANDS = ((0, 10), (8, 18), (16, 25), (25, 39))
+"""The rows of the picture unrolled round the player: the ground at these distances
+(2 to 25), then what stands these degrees above the camera (the first, the last and
+how many), and which rows are laid over one another together."""
+
 LOOKED = WAYS * (SAID + len(WATER_AT))
 RAYS = LOOKED + len(MOVE_SCALE) + len(POSE)
 """The numbers of a picture's map: what it says of each way and whether the ground
@@ -83,6 +99,9 @@ FADES = (0.5, 2.0, 8.0)
 
 STEP = 0.1
 """Seconds between a window's pictures."""
+
+EVERY = 3
+"""Frames from one of a window's pictures to the next."""
 
 CLOSER = 6.0
 """From how far off a place seen counts half."""
@@ -155,6 +174,133 @@ def in_picture(
     return xy, there & (xy.abs() < 1).all(-1), depth
 
 
+def unrolled(
+    grey: torch.Tensor, pose: torch.Tensor, columns: int = 129
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Frames ``[N, F, H, W]`` of cameras in ``pose`` ``[N, 3]`` as ``[N, F, rows,
+    columns]``: a column a way (:data:`TURN_STEP` apart, the middle one ahead), the
+    ground's rows and then those above the horizon (:data:`TURN_FAR`,
+    :data:`TURN_HIGH`); and what of it (``[N, 1, rows, columns]``) is in the picture
+    and neither the player's own figure nor the top line of the display."""
+    count, frames = grey.shape[:2]
+    device = grey.device
+    small = F.avg_pool2d(grey.flatten(0, 1)[:, None].float(), 4)
+    small = small.view(count, frames, *small.shape[-2:])
+    way = torch.arange(columns, device=device) - (columns - 1) / 2
+    way = torch.deg2rad(way * TURN_STEP)
+    pitch, behind, high = (v.view(-1, 1, 1) for v in pose.float().unbind(-1))
+    far = torch.tensor(TURN_FAR, device=device)[:, None]
+    top, low, rows = TURN_HIGH
+    rise = torch.deg2rad(torch.linspace(top, low, rows, device=device))[:, None]
+    flat = torch.ones(count, 1, columns, device=device)
+    x = torch.cat([far * way.sin(), rise.cos() * way.sin()]).expand(count, -1, -1)
+    z = torch.cat([far * way.cos() + behind, rise.cos() * way.cos() * flat], 1)
+    y = torch.cat([-high * flat.expand(-1, len(far), -1), rise.sin() * flat], 1)
+    pitch = torch.deg2rad(pitch)
+    depth = y * pitch.sin() + z * pitch.cos()
+    down = z * pitch.sin() - y * pitch.cos()
+    scale = depth.clamp(min=0.2) * TAN_HALF_FOV
+    x, down = x / scale / ASPECT, down / scale
+    there = (depth > 0.2) & (x.abs() < 0.98) & (down > -0.8) & (down < 0.97)
+    there &= ~((x.abs() < 0.13) & (down > -0.12) & (down < 0.74))
+    seen = F.grid_sample(small, torch.stack([x, down], -1), align_corners=False)
+    return seen, there[:, None].float()
+
+
+@torch.no_grad()
+def turns(grey: torch.Tensor, pose: torch.Tensor) -> torch.Tensor:
+    """How well each of a position's frames ``[N, F, H, W]`` lies on the one before
+    after every turn of the camera between them (:data:`TURN_STEP`, right positive):
+    ``[N, F - 1, bands, 2 * TURN_REACH + 1]``, their correlation where both show
+    something, at the best of a few shifts of the rows; -1 where too little is left.
+    The camera swings round the player, so on the ground round the player a turn is
+    one shift of all ways, near or far; on the picture near things move less."""
+    seen, there = unrolled(grey, pose)
+    there = there.expand_as(seen)
+    out = []
+    for first, last in TURN_BANDS:
+        size = (2 * (last - first), 2 * seen.shape[-1])
+        x, m = seen[:, :, first:last] / 64.0, there[:, :, first:last]
+        total = m.sum((-1, -2), keepdim=True)
+        x = (x - (x * m).sum((-1, -2), keepdim=True) / total.clamp(min=1)) * m
+        m, x, square = (torch.fft.rfft2(v, s=size) for v in (m, x, x * x))
+
+        def over(new, old, size=size):
+            return torch.fft.irfft2(new[:, 1:] * old[:, :-1].conj(), s=size)
+
+        count = over(m, m).clamp(min=1e-3)
+        new, old = over(x, m), over(m, x)
+        floor = count * (1.5 / 64) ** 2
+        spread = torch.maximum(over(square, m) - new * new / count, floor)
+        spread = spread * torch.maximum(over(m, square) - old * old / count, floor)
+        r = (over(x, x) - new * old / count) / spread.sqrt()
+        enough = (0.15 * total[:, 1:]).clamp(min=40)
+        r = torch.where(count > enough, r, torch.full_like(r, -1.0)).clamp(-1, 1)
+        r = torch.cat([r[..., -2:, :], r[..., :3, :]], -2).amax(-2)
+        r = torch.cat([r[..., -TURN_REACH:], r[..., : TURN_REACH + 1]], -1)
+        out.append(r.flip(-1))  # a turn to the right moves the ways to the left
+    return torch.stack(out, 2)
+
+
+class Turned(nn.Module):
+    """A step as the cells told it (``own`` ``[N, 3]``, :data:`MOVE_SCALE`), set right
+    by how a position's frames lie over one another (:func:`turns`): the turn of each
+    of their pairs is where its bands agree best, weighed by a small network that
+    knows how they look when they mislead. It changes nothing at first."""
+
+    def __init__(self, pairs: int, hidden: int = 48, width: int = 192):
+        super().__init__()
+        bands = len(TURN_BANDS)
+        self.pairs = pairs
+        self.bands = nn.Parameter(torch.tensor([1.0, 2.0, 2.0, 0.5]))
+        self.sharp = nn.Parameter(torch.tensor(2.5))
+        self.net = nn.Sequential(
+            nn.Conv1d(bands, hidden, 7, padding=3),
+            nn.GELU(),
+            nn.Conv1d(hidden, hidden, 7, padding=3),
+            nn.GELU(),
+            nn.Conv1d(hidden, 1, 7, padding=3),
+        )
+        self.out = nn.Sequential(
+            nn.Linear(pairs * (2 + 2 * bands) + len(MOVE_SCALE), width),
+            nn.GELU(),
+            nn.Linear(width, width),
+            nn.GELU(),
+            nn.Linear(width, 1 + len(MOVE_SCALE)),
+        )
+        for last in (self.net[-1], self.out[-1]):
+            nn.init.zeros_(last.weight)
+            nn.init.zeros_(last.bias)
+        self.register_buffer("scale", torch.tensor(MOVE_SCALE), persistent=False)
+
+    def forward(self, lies: torch.Tensor, own: torch.Tensor) -> torch.Tensor:
+        """``[N, 3]`` from :func:`turns`' ``lies`` and the cells' ``own``."""
+        count = len(lies)
+        x = lies.float().flatten(0, 1)
+        at = torch.arange(x.shape[-1], device=x.device) - (x.shape[-1] - 1) / 2
+        whole = (x.clamp(min=0) * self.bands[:, None]).sum(1) / self.bands.sum()
+        p = (whole * self.sharp.exp() + self.net(x)[:, 0]).softmax(-1)
+        near = p * ((at - at[p.argmax(-1, keepdim=True)]).abs() <= 2)
+        sure = near.sum(-1)
+        turn = (near * at).sum(-1) / sure
+        best = x.max(-1)
+        said = [turn[:, None], at[best.indices]]
+        said = [v * TURN_STEP / 20 for v in said]
+        said = torch.cat([*said, sure[:, None], best.values], -1).view(count, -1)
+        out = self.out(torch.cat([said, own / self.scale], -1))
+        turn = torch.deg2rad(turn.view(count, -1).mean(-1) * EVERY * TURN_STEP)
+        turn = out[:, 0] * (turn - own[:, 0])
+        return own + out[:, 1:] * self.scale + F.pad(turn[:, None], (0, 2))
+
+
+def unmeasured(rays: nn.Module, state: dict, prefix: str, *_) -> None:
+    """The weights of a policy from before :class:`Turned` hold none of it: it starts
+    as it does, and the policy says what it said."""
+    prefix = f"{prefix}turned."
+    if rays.turned is not None and not any(k.startswith(prefix) for k in state):
+        state.update(rays.turned.state_dict(prefix=prefix))
+
+
 class Rays(nn.Module):
     """A picture's own map of what is round the player (see the module docs), from
     the trunk's cells and the picture's token: a query a way, which knows what the
@@ -167,6 +313,7 @@ class Rays(nn.Module):
         grid: tuple[int, int],
         hidden: int = 256,
         seen: int = 64,
+        frames: int = 1,
     ):
         super().__init__()
         rows, columns = grid
@@ -190,6 +337,8 @@ class Rays(nn.Module):
             nn.GELU(),
             nn.Linear(128, len(MOVE_SCALE)),
         )
+        self.turned = Turned(frames - 1) if frames > 1 else None
+        self.register_load_state_dict_pre_hook(unmeasured)
         self.cell = nn.Sequential(nn.LayerNorm(channels), nn.Linear(channels, seen))
         each = 2 * (seen + len(KINDS)) + 3
         self.ray = nn.Sequential(
@@ -222,17 +371,28 @@ class Rays(nn.Module):
             rows = cells.float().mean(3).transpose(1, 2)
             return self.pose_start + self.pose_scale * self.pose(rows)
 
-    def moved_of(self, cells: torch.Tensor) -> torch.Tensor:
+    def moved_of(
+        self, cells: torch.Tensor, pose: torch.Tensor, frames: torch.Tensor | None
+    ) -> torch.Tensor:
         """``[N, 3]`` (:data:`MOVE_SCALE`): the step since the picture before, off
-        the trunk's map, which saw the last three frames. The trunk learns nothing
+        the trunk's map, which saw the last three frames, and off those ``frames``
+        themselves (uint8 ``[N, F, 3, H, W]``). The trunk learns nothing
         from it: what its own hands just did is what a policy copies instead of
         looking (a head that taught it so was taken away in October)."""
         with torch.autocast(cells.device.type, enabled=False):
-            return self.move_scale * self.moved(cells.detach().float())
+            own = self.move_scale * self.moved(cells.detach().float())
+            if self.turned is None or frames is None:
+                return own
+            return self.turned(turns(grey_of(frames), pose.detach()), own)
 
-    def forward(self, cells: torch.Tensor, token: torch.Tensor) -> torch.Tensor:
-        """``[N, RAYS]`` for the trunk's maps ``[N, C, rows, cols]`` and the tokens
-        ``[N, width]``."""
+    def forward(
+        self,
+        cells: torch.Tensor,
+        token: torch.Tensor,
+        frames: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """``[N, RAYS]`` for the trunk's maps ``[N, C, rows, cols]``, the tokens
+        ``[N, width]`` and the frames they are of (``[N, F, 3, H, W]``)."""
         pose = self.pose_of(cells)
         with torch.autocast(cells.device.type, enabled=False):
             cells = cells.float()
@@ -251,7 +411,13 @@ class Rays(nn.Module):
             every = torch.cat([self.token(token.float())[:, None], every], 1)
         now = self.out(self.body(ways, every)).float()
         looked = torch.cat([now, seen], -1).flatten(1)
-        return torch.cat([looked, self.moved_of(cells), pose], -1)
+        return torch.cat([looked, self.moved_of(cells, pose, frames), pose], -1)
+
+
+def grey_of(frames: torch.Tensor) -> torch.Tensor:
+    """Frames uint8 ``[..., 3, H, W]`` in grey, ``[..., H, W]``."""
+    red, green, blue = frames.float().unbind(-3)
+    return 0.299 * red + 0.587 * green + 0.114 * blue
 
 
 def parts_of(rays: torch.Tensor) -> tuple[torch.Tensor, ...]:

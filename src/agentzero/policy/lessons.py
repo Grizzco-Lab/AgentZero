@@ -1254,7 +1254,7 @@ class Lesson:
         def look(frames, xy):
             cells = eye.cells_of(frames)
             places = model.places_head
-            return eye.read(cells), places(cells, xy), places(cells)
+            return eye.read(cells, frames), places(cells, xy), places(cells)
 
         parts = [
             checkpoint(look, *part, use_reentrant=False)

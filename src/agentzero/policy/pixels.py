@@ -449,7 +449,7 @@ class FrameEncoder(nn.Module):
     def encode(self, frames: torch.Tensor) -> torch.Tensor:
         """``[N, 3, H, W]`` (or ``[N, frames, 3, H, W]``) uint8 -> ``[N,
         outputs]``."""
-        return self.read(self.cells_of(frames))
+        return self.read(self.cells_of(frames), frames)
 
     def cells_of(self, frames: torch.Tensor) -> torch.Tensor:
         """The trunk's map ``[N, channels, rows, cols]`` of frames as
@@ -457,8 +457,9 @@ class FrameEncoder(nn.Module):
         x = self.stem_input(frames).contiguous(memory_format=torch.channels_last)
         return self.trunk(x)
 
-    def read(self, x: torch.Tensor) -> torch.Tensor:
-        """The encodings ``[N, outputs]`` of the trunk's maps."""
+    def read(self, x: torch.Tensor, frames: torch.Tensor | None = None) -> torch.Tensor:
+        """The encodings ``[N, outputs]`` of the trunk's maps, and of the frames
+        they are of where its own map measures how the camera turned."""
         cells = x
         if self.position is not None:
             x = x + self.position.to(x.dtype)
@@ -466,7 +467,9 @@ class FrameEncoder(nn.Module):
         newest = None if self.reader is None else self.reader(x).to(token.dtype)
         out = [token] if newest is None else [token, newest.flatten(1)]
         if self.rays is not None:
-            out.append(self.rays(cells, token).to(token.dtype))
+            if frames is not None and self.frames == 1:
+                frames = None
+            out.append(self.rays(cells, token, frames).to(token.dtype))
         return torch.cat(out, 1)
 
     @torch.no_grad()

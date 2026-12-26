@@ -14,11 +14,18 @@ from test_pixels import SIZE, make_video
 
 from agentzero.data.controller import BUTTON_NAMES
 from agentzero.policy.around import (
+    ASPECT,
     LOOKED,
     RAYS,
+    TAN_HALF_FOV,
+    TURN_REACH,
+    TURN_STEP,
+    Rays,
+    Turned,
     in_picture,
     places_round,
     remembered,
+    turns,
 )
 from agentzero.policy.events import direct_width
 from agentzero.policy.lessons import (
@@ -336,6 +343,67 @@ def sea_to_the_right() -> torch.Tensor:
     """A straight shore 3 units to the right."""
     way = torch.arange(WAYS) * 2 * np.pi / WAYS
     return torch.where(way.sin() > 0.13, 3 / way.sin(), 24.0).clamp(max=24.0)[None]
+
+
+def filmed(yaws, pose=(-14.0, 6.2, 3.3), size=(180, 320)):
+    """Grey pictures ``[1, len(yaws), H, W]`` of a patterned ground and sky from
+    behind a player who stands still, the camera turned by ``yaws`` (degrees)."""
+    rng = np.random.default_rng(5)
+    v, u = np.meshgrid(*(np.linspace(-1, 1, n) for n in size), indexing="ij")
+    pitch, behind, high = pose
+    sin, cos = np.sin(np.radians(pitch)), np.cos(np.radians(pitch))
+    right, rise = u * ASPECT * TAN_HALF_FOV, -v * TAN_HALF_FOV
+    up, on = sin + rise * cos, cos - rise * sin
+    ground = up < -0.02
+    far = np.where(ground, high / np.where(ground, -up, 1.0), 0.0)
+    waves = (
+        rng.normal(0, 1.2, (12, 2)),
+        rng.uniform(0, 6.3, 12),
+        rng.integers(2, 25, 12),
+    )
+    pictures = []
+    for yaw in np.radians(yaws):
+        x, z = right * far, on * far - behind
+        x, z = x * np.cos(yaw) + z * np.sin(yaw), z * np.cos(yaw) - x * np.sin(yaw)
+        way = np.arctan2(right, on) + yaw
+        picture = 0
+        for (a, b), at, times in zip(*waves):
+            low, sky = np.sin(a * x + b * z + at), np.sin(times * way + at)
+            picture = picture + np.where(ground, low, sky)
+        pictures.append(np.clip(128 + 18 * picture, 0, 255))
+    return torch.from_numpy(np.stack(pictures))[None].float(), torch.tensor([pose])
+
+
+@pytest.mark.parametrize("turn", [0.0, 7.5, -13.5, 24.0])
+def test_the_cameras_turn_is_where_its_pictures_lie_on_one_another(turn):
+    lies = turns(*filmed([0.0, turn, 2 * turn]))
+    assert lies.shape == (1, 2, 4, 2 * TURN_REACH + 1)
+    assert lies.min() >= -1 and lies.max() <= 1
+    best = (lies.argmax(-1) - TURN_REACH) * TURN_STEP
+    assert (best - turn).abs().max() <= TURN_STEP, best  # on the ground and above it
+
+
+def test_a_step_is_set_right_by_its_pictures():
+    turned = Turned(2)
+    lies = turns(*filmed([0.0, 6.0, 15.0]))
+    own = torch.tensor([[0.1, 0.3, -0.2]])
+    assert torch.equal(turned(lies, own), own)  # nothing at first
+    with torch.no_grad():
+        turned.out[-1].bias[0] = 1.0
+        turned.sharp += 3.0
+    got = turned(lies, own)
+    # two pairs of the three between two positions turned 15 degrees
+    assert float(got[0, 0].detach()) == pytest.approx(np.radians(22.5), abs=0.03)
+    assert torch.equal(got[:, 1:], own[:, 1:])
+    # a policy from before it has none of its weights, and says what it said
+    rays = Rays(8, 16, (4, 6), frames=3)
+    older = rays.state_dict().items()
+    older = {k: v.clone() for k, v in older if "turned." not in k}
+    with torch.no_grad():
+        rays.pose[-1].bias += 1.0
+    assert not any("turned" in k for k in Rays(8, 16, (4, 6)).state_dict())
+    rays.load_state_dict(older)
+    assert torch.equal(rays.pose[-1].bias, older["pose.4.bias"])
 
 
 def test_the_shore_lies_between_the_ways():
@@ -974,6 +1042,7 @@ def test_a_lesson_reads_the_films_and_teaches_the_trunk(tmp_path):
     assert model.places_head.net[1].weight.grad.abs().sum() > 0
     assert model.frame_encoder.rays.pose[-1].weight.grad.abs().sum() > 0
     assert model.frame_encoder.rays.moved[-1].weight.grad.abs().sum() > 0
+    assert model.frame_encoder.rays.turned.out[-1].bias.grad.abs().sum() > 0
     assert model.plan_head.weight.grad is None  # nothing teaches it where to go
     assert torch.equal(model.reader_norm.seen, before)  # its films are not the players'
     # with a teacher's hands

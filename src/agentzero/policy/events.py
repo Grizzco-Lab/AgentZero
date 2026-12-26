@@ -1009,7 +1009,7 @@ class EventPolicy(Policy):
             if not c.pixels:
                 raise ValueError("the lessons are a pixel policy's")
             eye = self.frame_encoder
-            eye.rays = Rays(eye.channels, d, eye.grid)
+            eye.rays = Rays(eye.channels, d, eye.grid, frames=c.pixel_frames)
             self.round_head = RoundHead()
             self.round_in = Told(c.hidden or d)
 
