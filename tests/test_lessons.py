@@ -89,6 +89,7 @@ from agentzero.rl.drill import (
     BOMB,
     EGG,
     FLEE,
+    HUNT,
     MISSILE,
     PRESS,
     PUT,
@@ -96,8 +97,10 @@ from agentzero.rl.drill import (
     WALK,
     Drill,
     Falls,
+    Sight,
     Weapon,
     ahead,
+    film_of,
     refuge,
     towards,
     weapon_of,
@@ -165,8 +168,15 @@ def row(f: int, yaw: float = 0.0, **more):
     return Moment(**(given | more))
 
 
-def thing(x, z, kind=0, hp=(100,)):
-    return SimpleNamespace(position=np.array([x, 0.0, z]), kind=kind, hp=hp)
+def thing(x, z, kind=0, hp=(100,), who=None):
+    record, activation = who or (round(10 * x), round(10 * z))
+    return SimpleNamespace(
+        position=np.array([x, 0.0, z]),
+        kind=kind,
+        hp=hp,
+        record=record,
+        activation=activation,
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -1042,6 +1052,8 @@ def film(frames: int, foe, ink: float = 0.9, yaw: float = 0.0) -> dict:
         "level": np.full(n, -1.0, np.float32),
         "foes": foes,
         "kinds": kinds,
+        "who": np.where(kinds >= 0, np.arange(1, 9), 0),
+        "known": kinds >= 0,
         "open": kinds >= 0,
         "shot": kinds >= 0,
         "aims": foes + np.array([0.0, 0.7, 0.0], np.float32),
@@ -1136,16 +1148,65 @@ def test_the_rules_go_on_round_the_way_they_turn():
     assert ahead(side, at, 60, land)["turn"][0, :, 0].sum() > 80
 
 
-def test_the_rules_speak_of_what_is_there():
+def test_the_rules_look_round_where_they_know_of_nobody():
     at, land = np.array([0]), plain_land()
-    hidden = {"open": np.zeros((70, 8), bool)}
-    assert ahead(film(70, (0.0, 0.0, 12.0)), at, 60, land)["says"][0]
-    assert not ahead(film(70, (0.0, 0.0, 12.0)) | hidden, at, 60, land)["says"][0]
-    assert ahead(film(70, (0.0, 0.0, 6.0)) | hidden, at, 60, land)["says"][0]
-    # one that turns up a second later is no lesson for now
-    later = film(70, (0.0, 0.0, 9.0))
-    later["foes"][:30] = np.nan
-    assert not ahead(later, at, 60, land)["says"][0]
+    round_ = np.array([-4.0] * 60)  # to the right, 120 degrees a second
+
+    def turns_of(film):
+        said = ahead(film, at, 60, land)
+        assert said["says"].all()
+        return said["turn"][0, :, 0]
+
+    ahead_ = film(70, (0.0, 0.0, 12.0))
+    assert np.abs(turns_of(ahead_)).max() < 1e-3
+    for unknown in ("open", "known"):  # behind the stage; never seen
+        nobody = ahead_ | {unknown: np.zeros((70, 8), bool)}
+        assert turns_of(nobody) == pytest.approx(round_)
+        turning = nobody | {"view": nobody["view"].copy()}
+        turning["view"][:, 0] = np.radians(
+            2.0 * np.arange(70)
+        )  # 60 a second to the left
+        said = ahead(turning, np.array([5]), 60, land)["turn"][0, :, 0]
+        assert said == pytest.approx(-round_)  # on the way it turns
+    # one near is felt behind the stage, once it was seen
+    near = film(70, (0.0, 0.0, 6.0)) | {"open": np.zeros((70, 8), bool)}
+    assert np.abs(turns_of(near)).max() < 1e-3
+    # one that comes to be known a second later is no lesson for now
+    later = film(70, (-3.0, 0.0, 9.0))
+    later["known"][:30] = False
+    assert turns_of(later) == pytest.approx(round_)
+    # nor is another in the place of the one that is known
+    other = film(70, (0.0, 0.0, 9.0))
+    other["foes"][30:, 0], other["who"][30:, 0] = (-9.0, 0.0, 0.0), 7
+    turned = turns_of(other)
+    assert np.abs(turned[:29]).max() < 1e-3 and turned[29:] == pytest.approx(
+        round_[29:]
+    )
+
+
+def test_what_one_who_plays_can_know_of():
+    land = plain_land()
+    front, behind, wide = thing(0.0, 9.0), thing(0.0, -9.0), thing(-9.0, 1.0)
+    all_ = [front, behind, wide]
+    sight = Sight(land)
+    assert sight.see(row(0), all_).tolist() == [True, False, False]
+    # turned away it knows of that one for as long as it keeps it in mind
+    for f in (60, 178):
+        assert sight.see(row(f, np.pi), all_).tolist() == [True, True, False]
+    assert sight.see(row(182, np.pi), all_).tolist() == [False, True, False]
+    # another in its place is another
+    again = thing(0.0, 9.0, who=(0, 7))
+    assert sight.see(row(183, np.pi), [again]).tolist() == [False]
+    # a wall between (x = 6)
+    over = [thing(5.0, 9.0), thing(12.0, 9.0)]
+    assert Sight(land).see(row(0, np.pi / 4), over).tolist() == [True, False]
+    # and who strikes from behind is known by the blow
+    close = thing(1.0, -3.5)
+    hurt = [SimpleNamespace(position=np.zeros(3), hp=600, alive=1, motion=0)]
+    sight = Sight(land)
+    assert not sight.see(row(0), [close, behind]).any()
+    assert sight.see(row(2, players=hurt), [close, behind]).tolist() == [True, False]
+    assert sight.see(row(4, players=hurt), [close, behind]).tolist() == [True, False]
 
 
 def attack(kind, state, at, a=(np.nan,) * 3, b=(np.nan,) * 3):
@@ -1190,15 +1251,14 @@ def test_the_rules_run_from_what_comes_down():
     swum = nobody | {"falls": falls, "own": np.ones(70, bool)}
     assert ahead(swum, np.array([0]), 60, plain_land())["dives"][0, 0]
     far = np.where(np.isfinite(falls), falls + (20.0, 0.0, 0.0), np.nan)
-    assert not ahead(nobody | {"falls": far}, np.array([0]), 60, plain_land())[
-        "says"
-    ].any()
+    said = ahead(nobody | {"falls": far}, np.array([0]), 60, plain_land())
+    assert np.isnan(said["stick"]).all()
 
 
 def test_the_rules_fetch_an_egg_and_put_it_in():
     nobody = film(70, (np.nan, np.nan, np.nan)) | {"kinds": np.full((70, 8), -1)}
     nothing = ahead(nobody, np.array([0]), 60, plain_land())
-    assert not nothing["says"].any()
+    assert np.isnan(nothing["stick"]).all() and not nothing["puts"].any()
     # an egg in sight ahead to the left, the basket behind it
     egg = np.tile(np.array([2.0, 0.0, 3.0], np.float32), (70, 1))
     errand = np.full(70, EGG)
@@ -1225,6 +1285,32 @@ def test_the_rules_fetch_an_egg_and_put_it_in():
     )
     assert said["puts"][:, 0].tolist() == [True, True, False]  # held too long: again
     assert said["puts"].sum(1).tolist() == [PRESS, PRESS - 2, PRESS]
+
+
+def test_a_film_says_whom_they_know_of_and_where_to_go():
+    ahead_, behind = thing(0.0, 12.0), thing(0.0, -9.0)
+    player = {"hp": 1000, "alive": 1, "motion": 0, "ink": 0.9, "main": 20040}
+
+    def told(*things, basket=(0.0, 0.0, -30.0)):
+        me = SimpleNamespace(position=np.zeros(3), under_feet=4, **player)
+        more = {"players": [me], "basket": np.array(basket), "egg_counts": None}
+        rows = [row(f, salmonids=things, **more) for f in range(0, 20, 2)]
+        level = np.full(len(rows), -5.0)
+        film = film_of(rows, np.arange(0, 20, 2), level, level, plain_land())
+        assert film["fit"].all()
+        return {k: v[-1] for k, v in film.items()}
+
+    both = told(behind, ahead_)  # the nearer one comes last: it was never seen
+    assert both["known"][:3].tolist() == [True, False, False]
+    assert both["foes"][:2, 2].tolist() == [12, -9]
+    assert both["errand"] == HUNT and both["goal"].tolist() == [0, 0, 12]
+    assert told(behind)["errand"] == BACK
+    assert told(behind, basket=(0.0, 0.0, 8.0))["errand"] == 0
+    # up to it, until it is near enough to keep off
+    hunt = {"goal": np.tile(both["goal"], (70, 1)), "errand": np.full(70, HUNT)}
+    said = ahead(film(70, (0.0, 0.0, 12.0)) | hunt, np.array([0]), 60, plain_land())
+    x, z = walked(said, 0)
+    assert 5 < z.max() < 8 and np.abs(x[:20]).max() < 0.5
 
 
 def test_the_rules_go_back_to_the_basket():
@@ -1309,8 +1395,8 @@ def test_the_rules_shoot_a_steelhead_at_its_bomb():
     assert pitch > 0.2 and buttons == ["zr"]
     *_, idle = played(1.0, [steelhead])  # nothing in its hands: watched, not shot at
     assert idle[4] > 0.2 and idle[5] == []
-    # a kind no shot hurts is no reason to turn round
-    assert abs(played(1.0, [(9.0, -9.0, 5)])[-1][3]) < 0.1
+    # a kind no shot hurts is no reason to stop looking round
+    assert played(1.0, [(3.0, 14.0, 5)])[-1][3] == played(1.0)[-1][3] < -1.5
     # thrown at them: away from there
     thrown = attack(BOMB, 1, (0.0, 8.0, 5.0))
     *_, (x, _, z, *_) = played(2.5, attacks=[thrown])
