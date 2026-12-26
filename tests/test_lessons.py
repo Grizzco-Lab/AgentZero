@@ -92,6 +92,7 @@ from agentzero.policy.totals import (
 from agentzero.rl.drill import (
     BACK,
     BOMB,
+    DOWN,
     EGG,
     FLEE,
     HUNT,
@@ -99,6 +100,9 @@ from agentzero.rl.drill import (
     PRESS,
     PUT,
     PUTS,
+    REAR,
+    ROUND_IT,
+    SCRAPPER,
     STINGER,
     WALK,
     Drill,
@@ -736,6 +740,9 @@ def test_every_cell_says_whether_it_shows_an_enemy():
     there = on[0, :, 0].view(23, 40)
     assert there[line, column] and not there[line - 6, column] and not on[..., 1].any()
     assert (on <= may).all() and may.sum() > on.sum()
+    # a Chum's two ellipses, each counting by the root of its cells
+    root = (int(on.sum()) / 2) ** 0.5
+    assert float(counts.sum()) == pytest.approx(2 * root, rel=0.1)
     logits = torch.full((1, 23 * 40, len(KINDS)), -8.0)
     empty = spots_loss(logits, t, (23, 40))
     logits[..., 1][on[..., 0]] = 8.0
@@ -1109,6 +1116,8 @@ def film(frames: int, foe, ink: float = 0.9, yaw: float = 0.0) -> dict:
         "known": kinds >= 0,
         "open": kinds >= 0,
         "shot": kinds >= 0,
+        "idle": np.zeros((n, 8), bool),
+        "down": np.full((n, 4), np.nan, np.float32),
         "aims": foes + np.array([0.0, 0.7, 0.0], np.float32),
         "falls": np.full((n, 6, 3), np.nan, np.float32),
         "basket": np.tile(np.array([0.0, 0.0, 30.0], np.float32), (n, 1)),
@@ -1458,7 +1467,7 @@ def played(seconds: float, foes=(), held: int = 0, basket=(0.0, 0.0, 30.0), atta
                 rotation=turned,
                 camera_position=feet + np.array([0.0, 2.0, 5.0]) @ turned,
                 players=[SimpleNamespace(**me, ink=0.9, main=20040, under_feet=4)],
-                salmonids=[thing(*f) for f in foes],
+                salmonids=[f if hasattr(f, "kind") else thing(*f) for f in foes],
                 attacks=list(attacks),
                 egg_counts=[(held, 0, 0)],
                 basket=np.array(basket),
@@ -1496,6 +1505,40 @@ def test_the_rules_shoot_a_steelhead_at_its_bomb():
     thrown = attack(BOMB, 1, (0.0, 8.0, 5.0))
     *_, (x, _, z, *_) = played(2.5, attacks=[thrown])
     assert np.hypot(x, z) > 8
+
+
+def scrapper(behaviour: int = DOWN):
+    """One that stands 6 ahead of the origin and looks this way."""
+    one = thing(0.0, 6.0, SCRAPPER)
+    one.behaviour, one.forward = behaviour, np.array([0.0, 0.0, -1.0])
+    return one
+
+
+def test_the_rules_go_round_behind_a_scrapper_that_is_down():
+    said = played(5.0, [scrapper()])
+    x, _, z, yaw, _, buttons = said[-1]
+    assert z == pytest.approx(6 + ROUND_IT, abs=0.6) and abs(x) < 1.5  # its rear
+    assert abs(yaw) > np.radians(160) and buttons == ["zr"]
+    # round it, never through it, and shot at all the way: that keeps it down
+    assert min(np.hypot(p[0], p[2] - 6) for p in said) > 3
+    assert np.mean([p[5] == ["zr"] for p in said[15:]]) > 0.9
+    # up and about it is kept off
+    x, _, z, *_ = played(3.0, [scrapper(behaviour=4)])[-1]
+    assert np.hypot(x, z - 6) > 6
+
+    me = SimpleNamespace(
+        position=np.zeros(3), hp=1000, ink=0.9, main=20040, under_feet=4
+    )
+    more = {"players": [me], "egg_counts": None}
+    rows = [row(f, salmonids=[scrapper()], **more) for f in range(0, 200, 2)]
+    level = np.full(len(rows), -5.0)
+    seen = film_of(rows, np.arange(0, 200, 2), level, level, plain_land())
+    assert (seen["errand"] == REAR).all() and seen["idle"][:, 0].all()
+    assert seen["down"][0].tolist() == pytest.approx([0, 0, 6, np.pi], abs=1e-3)
+    assert not dangers(seen, np.arange(1), plain_land())[0, WAYS:].any()
+    x, z = walked(ahead(seen, np.array([0]), 90, plain_land()), 0)
+    off = np.hypot(x, z - 6)
+    assert z[-1] > 7 and off.min() > 3 and off[-1] < 6
 
 
 def test_the_rules_at_the_controller_put_an_egg_in():

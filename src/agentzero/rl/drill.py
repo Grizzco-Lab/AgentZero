@@ -1,9 +1,9 @@
 """The basics, played from the game's state by a few rules: face the nearest Salmonid and
 fire while the reticle is near it, back off from what comes near along ground that stays dry,
 run from where a missile or a bomb comes down and from ground the tide is about to cover,
-dive while the tank is low, and with nothing near fetch the eggs, put them in the basket and
-stay about it. They know of the Salmonids what one who plays can (:class:`Sight`), and look
-round where they know of none.
+dive while the tank is low, go round behind a Scrapper that is down, and with nothing near
+fetch the eggs, put them in the basket and stay about it. They know of the Salmonids what
+one who plays can (:class:`Sight`), and look round where they know of none.
 
 It plays as :class:`Drill` where a coach does (``train --coach drill``), which is how the
 rules are judged, and says for any moment of a filmed game what the next two seconds should
@@ -68,9 +68,10 @@ TALL = 3.0
 """How high above its place the basket still shows over the ground before it."""
 HOME, ABOUT = 10.0, 6.0
 """How far from the basket one with nothing to do goes back to it, and how near."""
-EGG, PUT, BACK, FLEE, HUNT = 1, 2, 3, 4, 5
+EGG, PUT, BACK, FLEE, HUNT, REAR = 1, 2, 3, 4, 5, 6
 """The errands of a moment: to an egg, to the basket with one in hand, back to the basket,
-to ground that stays dry, and to the next Salmonid worth a shot."""
+to ground that stays dry, to the next Salmonid worth a shot, and behind a Scrapper that is
+down."""
 CLEAR_OF = 0.3
 """How far above the water that comes the ground is that stays dry."""
 PRESS, PRESS_AGAIN = 4, 12
@@ -90,7 +91,7 @@ LOOK = 120.0
 """Degrees a second the camera goes round at where nothing is known of: on the way it already
 turns, else to the right."""
 
-STEELHEAD, STINGER = 4, 8
+STEELHEAD, SCRAPPER, STINGER = 4, 6, 8
 TAKES_AIM, SHOOTS = 6, 7
 """A Stinger's behaviour before and while its jet comes, along the way it faces: by 27 games
 nothing else it does hurts from afar, and that takes 30 to 40 four times in five rows."""
@@ -111,6 +112,14 @@ its landing point is fixed; a bomb takes all there is within 4 units and 300 at 
 after the throw and 1.65 after it landed."""
 HEAD = 6.8
 """How high over its place a Steelhead holds its bomb."""
+DOWN = 7
+"""A Scrapper's behaviour from when its armour is shot off till four seconds after the last
+shot that hit it: it stands where it is, looks where it looked, harms nobody, and dies of a
+second of shots from behind. In 30 games the rules shot at the front of one for 163 seconds."""
+SEAT = 0.4
+"""How far behind its middle its driver sits."""
+ROUND_IT, ARC = 4.5, math.radians(45)
+"""How far from its middle one goes round it, and how much of the way round is one goal."""
 FALLS = 6
 """How many of them a moment keeps, the nearest."""
 CALM = 1.0
@@ -258,9 +267,35 @@ def inside(feet, falls) -> np.ndarray:
     return (off < falls[..., 2] + KEEP).any(1)
 
 
+def is_down(s) -> bool:
+    """Whether it is a Scrapper that is down (:data:`DOWN`)."""
+    return s.kind == SCRAPPER and s.behaviour == DOWN and s.forward is not None
+
+
+def down_of(found: list, feet: np.ndarray) -> np.ndarray:
+    """``[4]``: where the nearest Scrapper of those ``found`` that is down stands, and the
+    way it looks (radians); NaN: none within :data:`SEES`."""
+    some = [s for s in found if is_down(s) and np.linalg.norm(s.position - feet) < SEES]
+    if not some:
+        return np.full(4, np.nan)
+    s = min(some, key=lambda s: np.linalg.norm(s.position - feet))
+    return np.array([*s.position, math.atan2(s.forward[0], s.forward[2])])
+
+
+def behind(feet: np.ndarray, down: np.ndarray) -> np.ndarray:
+    """``[N, 3]``: where to go next from ``feet`` ``[N, 3]`` to get behind the Scrappers
+    ``down`` ``[N, 4]`` (:func:`down_of`): round it the shorter way, :data:`ROUND_IT` off."""
+    off = feet - down[:, :3]
+    rear = down[:, 3] + np.pi
+    left = wrap(np.arctan2(off[:, 0], off[:, 2]) - rear)
+    to = rear + left - np.clip(left, -ARC, ARC)
+    return down[:, :3] + ROUND_IT * np.stack([np.sin(to), 0 * to, np.cos(to)], 1)
+
+
 def aims_of(found: list, attacks) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Where to look at each of the Salmonids ``found`` (``[M, 3]``), which are worth a look
-    and which a shot now: a Steelhead its bomb, over its head, for as long as it holds it."""
+    and which a shot now: a Steelhead its bomb, over its head, for as long as it holds it; a
+    Scrapper that is down its driver."""
     held = [a.position for a in attacks or () if a.kind == BOMB and a.state == HELD]
     aims = np.array([s.position for s in found], float).reshape(-1, 3) + (0, BODY, 0)
     shot = np.array([s.kind in SHOT_AT for s in found], bool)
@@ -272,6 +307,8 @@ def aims_of(found: list, attacks) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
             look[i], shot[i] = True, bool(over)
         elif s.kind == STINGER:
             aims[i] = s.position + (0, POTS, 0)
+        elif is_down(s):
+            aims[i] -= SEAT * np.asarray(s.forward, float)
     return aims, look, shot
 
 
@@ -303,8 +340,9 @@ def dangers(film: dict, at: np.ndarray, terrain: Terrain) -> np.ndarray:
     """float32 ``[N, WAYS + 1]``: how dangerous it was at the moments ``at`` ``[N]`` of a
     game's film (:func:`film_of`) to walk each of the :data:`WAYS`, the first where the camera
     looked and the next ones to its right, and (the last) to stay: :func:`costs` by all the
-    Salmonids there were, known of or not; NaN where the film does not say."""
+    Salmonids there were that could harm, known of or not; NaN where the film does not say."""
     feet, foes, falls = (film[k][at].astype(float) for k in ("feet", "foes", "falls"))
+    foes[film["idle"][at]] = np.nan
     room = free(terrain, feet, film["level"][at].astype(float))
     cost = costs(feet, foes, film["kinds"][at], room, np.full(len(at), WALK), falls)
     way = (film["view"][at][:, :1].astype(float) - _WAY) / _WAY[1]  # the world's of each
@@ -327,18 +365,23 @@ def under_it(feet, room, speed, falls) -> np.ndarray:
 @dataclass
 class Moment:
     """N moments: the ``feet`` ``[N, 3]``, the Salmonids ``[N, M, 3]`` with their
-    ``kinds`` ``[N, M]`` (NaN and -1: none), which of them can be shot at (``open``) and
-    are hurt by it now (``shot``), the
+    ``kinds`` ``[N, M]`` (NaN and -1: none), which of them harm nobody now (``idle``), can be
+    shot at (``open``) and are hurt by it now (``shot``), the
     water's ``level``, the ``ink`` left and what comes down where (``falls``: :class:`Falls`)."""
 
     feet: np.ndarray
     foes: np.ndarray
     kinds: np.ndarray
+    idle: np.ndarray
     open: np.ndarray
     shot: np.ndarray
     level: np.ndarray
     ink: np.ndarray
     falls: np.ndarray
+
+    def harmful(self) -> np.ndarray:
+        """The Salmonids that are not ``idle``."""
+        return np.where(self.idle[..., None], np.nan, self.foes)
 
     def nearest(self) -> tuple[np.ndarray, np.ndarray]:
         """The Salmonid to face at each moment, the nearest that is ``open``, else the
@@ -396,7 +439,7 @@ def way_to_go(m: Moment, terrain: Terrain, before, speed) -> np.ndarray:
     """Which of the :data:`WAYS` to go, -1 to stand: least danger, least haste to turn
     (``before``: the way gone so far) and no dead end."""
     room = free(terrain, m.feet, m.level)
-    cost = costs(m.feet, m.foes, m.kinds, room, speed, m.falls)
+    cost = costs(m.feet, m.harmful(), m.kinds, room, speed, m.falls)
     turn = np.abs((np.arange(WAYS) - before[:, None] + WAYS // 2) % WAYS - WAYS // 2)
     cost[:, 1:] += np.where(before[:, None] >= 0, 0.02 * turn, 0.0)
     cost[:, 0] += 0.1
@@ -480,21 +523,25 @@ class Drill:
         aims, look, shot = aims_of(found, row.attacks)
         shut = self.terrain.hides(head, aims) | ~look if found else np.ones(1, bool)
         shot = shot if found else np.zeros(1, bool)
+        idle = np.array([is_down(s) for s in found] or [False])[None]
         level, falls = np.array([row.water_line]), self.falls.see(row)[None]
-        m = Moment(feet, foes, kinds, ~shut[None], shot[None], level, np.array([me.ink]), falls)
+        m = Moment(feet, foes, kinds, idle, ~shut[None], shot[None], level, np.array([me.ink]), falls)
         yaw, pitch, back = camera_of(row)
         pick, far = m.nearest()
         speed = np.array([SWIM if self.dives else WALK])
         go = way_to_go(m, self.terrain, np.array([self.way]), speed)[0]
-        risk = danger(feet, foes, bodies(kinds), np.zeros((1, WAYS)), speed, falls)[0, 0]
+        risk = danger(feet, m.harmful(), bodies(kinds), np.zeros((1, WAYS)), speed, falls)[0, 0]
         goal, held = errand(row)
-        if goal is None and found:  # to the next Salmonid worth it
+        down = down_of(found, feet[0])
+        if np.isfinite(down[0]):
+            goal = behind(feet, down[None])[0]
+        elif goal is None and found:  # to the next Salmonid worth it
             some = foes[0][look]
             goal = min(some, key=lambda p: np.linalg.norm(p - feet[0]), default=None)
         waits = goal is None  # by the basket, looking round
         goal = row.basket if waits else goal
         if risk < CALM and goal is not None:
-            stop = np.array([PUTS - 1.0 if held else 0.3])
+            stop = np.array([PUTS - 1.0 if held and np.isnan(down[0]) else 0.3])
             room = free(self.terrain, feet, level)
             room = np.where(under_it(feet, room, speed, falls), 0.0, room)
             go = way_there(room, feet, np.asarray(goal, float)[None], stop)[0]
@@ -545,12 +592,14 @@ def film_of(
     Salmonids that can harm
     (``foes`` in the world, ``kinds``, ``who`` each is and whether it is ``known``
     (:class:`Sight`; these first), ``aims``: where to look at them, ``open``: worth it and
-    the stage does not stand between, ``shot``: worth a shot now), what comes down where
-    (``falls``: :class:`Falls`), the
+    the stage does not stand between, ``shot``: worth a shot now, ``idle``: it harms nobody
+    now), the nearest Scrapper they know of that is ``down`` (:func:`down_of`), what comes
+    down where (``falls``: :class:`Falls`), the
     ``basket``, whether an egg is in hand (``held``), what there is to do with nothing near
     (``errand``: :data:`EGG` and so on, 0: nothing) and where (``goal``; NaN: nowhere): the
     :func:`errand` in sight, else to the nearest Salmonid they know of, else back to the
-    basket, but before all from where the water comes (:func:`refuge`); ``fit``: the row known and the player alive."""
+    basket, but before all from where the water comes (:func:`refuge`), and before the others
+    :func:`behind` a Scrapper that is down; ``fit``: the row known and the player alive."""
     from agentzero.rl.reward import is_dead
 
     use = [i for i, r in enumerate(rows) if r.in_job and r.player is not None and r.camera_ok]
@@ -576,6 +625,8 @@ def film_of(
         "known": np.zeros((n, MOST), bool),
         "open": np.zeros((n, MOST), bool),
         "shot": np.zeros((n, MOST), bool),
+        "idle": np.zeros((n, MOST), bool),
+        "down": np.full((n, 4), np.nan, np.float32),
         "aims": np.full((n, MOST, 3), np.nan, np.float32),
         "falls": np.full((n, FALLS, 3), np.nan, np.float32),
         "basket": np.full((n, 3), np.nan, np.float32),
@@ -598,9 +649,9 @@ def film_of(
         out["fit"][i] &= well and weapon.theirs
         if not out["fit"][i]:
             continue
-        yaw, pitch, behind = camera_of(r)
+        yaw, pitch, out["back"][i] = camera_of(r)
         out["feet"][i], out["view"][i] = me.position, (yaw, pitch)
-        out["back"][i], out["ink"][i], out["own"][i] = behind, me.ink, me.under_feet == OWN_INK
+        out["ink"][i], out["own"][i] = me.ink, me.under_feet == OWN_INK
         order = sorted(
             range(len(found)),
             key=lambda i: (not known[i], np.linalg.norm(found[i].position - me.position)),
@@ -614,6 +665,8 @@ def film_of(
             worth = known & look
             out["foes"][i, :k], out["kinds"][i, :k] = places, [s.kind for s in found]
             out["aims"][i, :k] = aims
+            out["idle"][i, :k] = [is_down(s) for s in found]
+            out["down"][i] = down_of([s for s, k in zip(found, known) if k], me.position)
             out["open"][i, :k] = look & ~terrain.hides(me.position + (0, 1.2, 0), aims)
         goal, out["held"][i] = errand(r)
         if r.basket is not None:
@@ -628,6 +681,10 @@ def film_of(
         dry = refuge(terrain, np.asarray(me.position, float), coming[i])
         if dry is not None:
             out["goal"][i], out["errand"][i] = dry, FLEE
+        elif np.isfinite(out["down"][i, 0]):
+            now = slice(i, i + 1)
+            out["goal"][i] = behind(out["feet"][now], out["down"][now])[0]
+            out["errand"][i] = REAR
         elif not out["errand"][i] and worth.any():
             out["goal"][i], out["errand"][i] = places[worth.argmax()], HUNT
         elif not out["errand"][i] and np.hypot(*(out["basket"][i] - out["feet"][i])[[0, 2]]) > HOME:
@@ -667,7 +724,7 @@ def ahead(film: dict, at: np.ndarray, frames: int, terrain: Terrain, pressed=Non
     each = np.arange(n)
     goal, basket = film["goal"][at].astype(float), film["basket"][at].astype(float)
     held, errand = film["held"][at].copy(), film["errand"][at]
-    wants, flees = errand > 0, errand == FLEE
+    wants, flees, rounds = errand > 0, errand == FLEE, errand == REAR
     turning = np.degrees(wrap(yaw - film["view"][np.maximum(at - 2, 0), 0])) * 15
     spin = np.where(np.abs(turning) > TURNS, np.sign(turning), 0.0)
     down = np.zeros(n, int) if pressed is None else np.minimum(pressed, PRESS).astype(int)
@@ -679,16 +736,19 @@ def ahead(film: dict, at: np.ndarray, frames: int, terrain: Terrain, pressed=Non
         kinds, open_, shot = np.where(of, film["kinds"][t], -1), film["open"][t] & of, film["shot"][t]
         falls, aims = film["falls"][t].astype(float), film["aims"][t].astype(float)
         level = film["level"][t].astype(float)
-        m = Moment(feet, foes, kinds, open_, shot, level, ink, falls)
+        m = Moment(feet, foes, kinds, film["idle"][t], open_, shot, level, ink, falls)
         speed = np.where(under, SWIM, WALK)
         flat = np.hypot(*(goal - feet)[:, [0, 2]].T)
         got = (errand == EGG) & ~held & (flat < 0.8)  # an egg taken: on to the basket
         held, goal = held | got, np.where(got[:, None], basket, goal)
         if k % AGAIN == 0:
+            lies = film["down"][t].astype(float)
+            still = rounds & np.isfinite(lies[:, 0])
+            goal = np.where(still[:, None], behind(feet, lies), goal)
             go = way_to_go(m, terrain, go, speed)
             room = free(terrain, feet, m.level)
-            risk = danger(feet, foes, bodies(kinds), np.zeros((n, WAYS)), speed, falls)[:, 0]
-            stop = np.where(errand == BACK, ABOUT, np.where(held & ~flees, PUTS - 1.0, 0.3))
+            risk = danger(feet, m.harmful(), bodies(kinds), np.zeros((n, WAYS)), speed, falls)[:, 0]
+            stop = np.where(errand == BACK, ABOUT, np.where(held & ~flees & ~rounds, PUTS - 1.0, 0.3))
             under_one = under_it(feet, room, speed, falls) & ~flees[:, None]
             to = way_there(np.where(under_one, 0.0, room), feet, np.nan_to_num(goal), stop)
             to = np.where(np.isfinite(goal[:, 0]), to, -1)
