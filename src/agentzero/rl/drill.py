@@ -63,6 +63,8 @@ PRESS, PRESS_AGAIN = 4, 12
 TURN = 5.0
 """Per second: the share of the angle closed, and the most degrees a second."""
 FASTEST = 400.0
+TURNS = 30.0
+"""Degrees a second from which a camera counts as turning already."""
 
 
 @dataclass(frozen=True)
@@ -216,6 +218,16 @@ def wrap(a):
     return (a + np.pi) % (2 * np.pi) - np.pi
 
 
+ROUND = math.radians(150)
+"""Past this an enemy is as near one way round as the other."""
+
+
+def on_round(off, spin):
+    """The angle left to turn, the way round one already turns (``spin``: 1 left, -1
+    right, 0 neither) where it is past :data:`ROUND`."""
+    return off + np.where((np.abs(off) > ROUND) & (off * spin < 0), 2 * np.pi * spin, 0.0)
+
+
 class Drill:
     """The rules at the controller, a coach (:class:`agentzero.rl.train.Relay`): an action
     for each row. With nothing near it goes for the eggs, straight."""
@@ -228,6 +240,7 @@ class Drill:
 
     def new_job(self) -> None:
         self.way = -1
+        self.spin = 0.0
         self.dives = False
         self.pressed = 0  # rows since A went down
 
@@ -263,7 +276,7 @@ class Drill:
         if pick[0] >= 0:
             target = foes[:, pick[0]] + (0, BODY, 0)
             to_yaw, to_pitch = towards(back[None], feet, target)
-            turn_yaw, turn_pitch = wrap(to_yaw[0] - yaw), to_pitch[0] - pitch
+            turn_yaw, turn_pitch = on_round(wrap(to_yaw[0] - yaw), self.spin), to_pitch[0] - pitch
             off = math.degrees(math.hypot(turn_yaw, turn_pitch))
             on = max(AT_LEAST, math.degrees(math.atan2(BODY, far[0])))
             reach = weapon_of(int(me.main)).reach + float(bodies(kinds[0, pick[0]]))
@@ -271,6 +284,7 @@ class Drill:
         elif go >= 0 or by:
             to = _WAY[go] if go >= 0 else np.arctan2(*(row.basket - feet[0])[[0, 2]])
             turn_yaw, turn_pitch = wrap(to - yaw), -0.1 - pitch
+        self.spin = np.sign(turn_yaw)
         self.dives = dives(self.dives, me.ink, far[0], me.under_feet == OWN_INK)
         rate = lambda a, gain: np.clip(math.degrees(a) * TURN, -FASTEST, FASTEST) / gain
         root = lambda r: float(np.sign(r) * np.sqrt(min(abs(r) / GYRO_FULL_DPS, 1.0)))
@@ -385,6 +399,8 @@ def ahead(film: dict, at: np.ndarray, frames: int, terrain: Terrain, pressed=Non
     each = np.arange(n)
     goal, basket = film["goal"][at].astype(float), film["basket"][at].astype(float)
     held, wants = film["held"][at].copy(), np.isfinite(goal[:, 0])
+    turning = np.degrees(wrap(yaw - film["view"][np.maximum(at - 2, 0), 0])) * 15
+    spin = np.where(np.abs(turning) > TURNS, np.sign(turning), 0.0)
     down = np.zeros(n, int) if pressed is None else np.minimum(pressed, PRESS).astype(int)
     for k in range(frames):
         t = np.minimum(at + 1 + k, last)
@@ -411,7 +427,8 @@ def ahead(film: dict, at: np.ndarray, frames: int, terrain: Terrain, pressed=Non
         target = np.where(there[:, None], foes[each, pick], goal)
         target = np.where(faces[:, None], target, feet) + (0, BODY, 0)
         to_yaw, to_pitch = towards(back, feet, target)
-        off_yaw = np.where(faces, wrap(to_yaw - yaw), 0.0)
+        off_yaw = np.where(faces, on_round(wrap(to_yaw - yaw), spin), 0.0)
+        spin = np.where(faces, np.sign(off_yaw), spin)
         off_pitch = np.where(faces, to_pitch - pitch, 0.0)
         off = np.degrees(np.hypot(off_yaw, off_pitch))
         on = np.maximum(AT_LEAST, np.degrees(np.arctan2(BODY, far)))

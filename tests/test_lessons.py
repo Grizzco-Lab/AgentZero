@@ -473,6 +473,20 @@ def test_the_rules_dive_with_an_empty_tank():
     assert dives[0] == dives[2] == 0 and dives[1] > 45
 
 
+def test_the_rules_go_on_round_the_way_they_turn():
+    # one almost behind, a little to the left; the camera at rest, or turning right
+    back = film(70, (1.0, 0.0, -8.0))
+    at, land = np.array([10]), plain_land()
+    assert ahead(back, at, 60, land)["turn"][0, :, 0].sum() > 150
+    view = back["view"].copy()
+    view[:11, 0] = np.radians(np.arange(10, -1, -1) * 4.0)  # 120 degrees a second
+    turned = ahead(back | {"view": view}, at, 60, land)["turn"][0, :, 0].sum()
+    assert turned == pytest.approx(-(360 - np.degrees(np.arctan2(1.0, -8.0))), abs=2)
+    # off to the side the near way round is the way, however it turns
+    side = film(70, (8.0, 0.0, -2.0)) | {"view": view}
+    assert ahead(side, at, 60, land)["turn"][0, :, 0].sum() > 80
+
+
 def test_the_rules_speak_of_what_is_there():
     at, land = np.array([0]), plain_land()
     hidden = {"open": np.zeros((70, 8), bool)}
