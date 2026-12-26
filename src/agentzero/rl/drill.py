@@ -9,8 +9,12 @@ itself into, a function of what can be seen from there. The bot's own commands f
 route in its mind and cannot be foreseen from the picture.
 """
 
+import json
 import math
+import os
 from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
 
 import numpy as np
 
@@ -35,8 +39,7 @@ WHEN = np.array([0.25, 0.5, 0.75, 1.0, 1.25])
 """Seconds ahead the danger of a way is weighed at."""
 
 SEES = 15.0
-"""How far off a Salmonid is faced, and fired at (the test weapon reaches 11.7)."""
-FIRES = 11.0
+"""How far off a Salmonid is faced."""
 BODY = 0.7
 """Half its width, and how high above its place it is aimed at."""
 AT_LEAST = 4.0
@@ -57,6 +60,32 @@ PRESS, PRESS_AGAIN = 4, 12
 TURN = 5.0
 """Per second: the share of the angle closed, and the most degrees a second."""
 FASTEST = 400.0
+
+
+@dataclass(frozen=True)
+class Weapon:
+    """What the rules know of a main weapon: how far off they fire it (a little less than
+    it reaches), the share of the tank it takes in a frame of film (two of the game's) while
+    it fires, and whether it is theirs to teach: it fires for as long as ZR is held, and
+    from farther than they let come near."""
+
+    reach: float = 11.0
+    spends: float = 0.0092 / 3
+    theirs: bool = True
+
+
+@lru_cache
+def weapon_of(main: int) -> Weapon:
+    """The main weapon with this id, from the local table of the game's
+    (``$GRIZZCO_DATA/weapons.json``); one it does not know: the Splattershot."""
+    folder = os.environ.get("GRIZZCO_DATA") or Path.home() / ".local/share/grizzco-lab"
+    path = Path(folder) / "weapons.json"
+    table = json.loads(path.read_text())["weapons"] if path.exists() else []
+    w = next((w for w in table if w["id"] == main), None)
+    if w is None:
+        return Weapon()
+    spends = w["ink"] / max(w["shot_frames"], 1) * 2
+    return Weapon(w["reach"] - 0.7, spends, w["fire"] == "hold" and w["reach"] >= 9)
 
 
 def bodies(kind: np.ndarray) -> np.ndarray:
@@ -233,7 +262,8 @@ class Drill:
             turn_yaw, turn_pitch = wrap(to_yaw[0] - yaw), to_pitch[0] - pitch
             off = math.degrees(math.hypot(turn_yaw, turn_pitch))
             on = max(AT_LEAST, math.degrees(math.atan2(BODY, far[0])))
-            fires = off < on and far[0] < FIRES + float(bodies(kinds[0, pick[0]])) and not shut[pick[0]]
+            reach = weapon_of(int(me.main)).reach + float(bodies(kinds[0, pick[0]]))
+            fires = off < on and far[0] < reach and not shut[pick[0]]
         elif go >= 0 or by:
             to = _WAY[go] if go >= 0 else np.arctan2(*(row.basket - feet[0])[[0, 2]])
             turn_yaw, turn_pitch = wrap(to - yaw), -0.1 - pitch
@@ -255,7 +285,8 @@ MOST = 8
 
 def film_of(rows: list, frames: np.ndarray, level: np.ndarray, terrain: Terrain) -> dict[str, np.ndarray]:
     """What the rules read, for each frame of a game's film: the ``feet``, the camera's
-    yaw and pitch (``view``) and where it is from them (``back``), the ``ink``, the water's
+    yaw and pitch (``view``) and where it is from them (``back``), the ``ink``, the weapon's
+    ``reach`` and what it ``spends`` (:class:`Weapon`), the water's
     ``level`` (given for each row) and the :data:`MOST` nearest Salmonids that can harm
     (``foes`` in the world, ``kinds``, ``open``: the stage does not stand between), the
     ``basket``, whether an egg is in hand (``held``) and the :func:`errand` where it is in
@@ -274,6 +305,8 @@ def film_of(rows: list, frames: np.ndarray, level: np.ndarray, terrain: Terrain)
         "view": np.zeros((n, 2), np.float32),
         "back": np.zeros((n, 3), np.float32),
         "ink": np.zeros(n, np.float32),
+        "reach": np.zeros(n, np.float32),
+        "spends": np.zeros(n, np.float32),
         "level": np.asarray(level, np.float32)[np.array(use)[at]],
         "foes": np.full((n, MOST, 3), np.nan, np.float32),
         "kinds": np.full((n, MOST), -1, np.int8),
@@ -286,7 +319,10 @@ def film_of(rows: list, frames: np.ndarray, level: np.ndarray, terrain: Terrain)
     for i in range(n):
         r = rows[use[at[i]]]
         me = r.player
-        out["fit"][i] &= me.hp > 0 and not is_dead(r) and np.isfinite(out["level"][i])
+        weapon = weapon_of(int(me.main))
+        out["reach"][i], out["spends"][i] = weapon.reach, weapon.spends
+        well = me.hp > 0 and not is_dead(r) and np.isfinite(out["level"][i])
+        out["fit"][i] &= well and weapon.theirs
         if not out["fit"][i]:
             continue
         yaw, pitch, behind = camera_of(r)
@@ -313,9 +349,8 @@ def film_of(rows: list, frames: np.ndarray, level: np.ndarray, terrain: Terrain)
 
 AGAIN = 6
 """Frames of film between two choices of a way."""
-SHOT = 0.0092 / 6 * 2
-"""The tank a frame of film takes, firing, and what one under in one's own ink gives back."""
 FILL = 0.33 / 30
+"""The tank a frame of film under in one's own ink gives back."""
 
 
 def ahead(film: dict, at: np.ndarray, frames: int, terrain: Terrain, pressed=None) -> dict[str, np.ndarray]:
@@ -380,7 +415,7 @@ def ahead(film: dict, at: np.ndarray, frames: int, terrain: Terrain, pressed=Non
         done = by & (down == PRESS)  # it is in
         held, goal = held & ~done, np.where(done[:, None], np.nan, goal)
         under = dives(under, ink, far) & ~puts
-        reaches = far < FIRES + bodies(kinds[each, pick])
+        reaches = far < film["reach"][at] + bodies(kinds[each, pick])
         fires = there & (off < on) & reaches & m.open[each, pick] & ~under & ~puts
         step = np.radians(FASTEST) / 30
         d_yaw = np.clip(off_yaw * TURN / 30, -step, step)
@@ -391,7 +426,7 @@ def ahead(film: dict, at: np.ndarray, frames: int, terrain: Terrain, pressed=Non
         out["turn"][:, k] = np.degrees(np.stack([d_yaw, d_pitch], 1))
         out["fires"][:, k], out["dives"][:, k], out["puts"][:, k] = fires, under, puts
         yaw, pitch = yaw + d_yaw, pitch + d_pitch
-        ink = np.clip(ink - SHOT * fires + FILL * under, 0, 1)
+        ink = np.clip(ink - film["spends"][at] * fires + FILL * under, 0, 1)
         stride = np.where((go >= 0) & says, speed / 30, 0.0)
         stride = np.minimum(stride, room[each, go])
         room[each, go] -= stride

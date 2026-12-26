@@ -46,7 +46,7 @@ from agentzero.policy.totals import (
     stick_vectors,
     totals_loss,
 )
-from agentzero.rl.drill import PRESS, PUTS, WALK, Drill, ahead
+from agentzero.rl.drill import PRESS, PUTS, WALK, Drill, Weapon, ahead, weapon_of
 from agentzero.rl.terrain import Terrain
 from agentzero.rl.train import GYRO_LSB_DPS, GYRO_REST, STICK_FULL, STICK_REST
 
@@ -391,6 +391,8 @@ def film(frames: int, foe, ink: float = 0.9, yaw: float = 0.0) -> dict:
         "view": np.tile(np.array([yaw, 0.0], np.float32), (n, 1)),
         "back": np.tile(np.array([0.0, 2.0, 5.0], np.float32), (n, 1)),
         "ink": np.full(n, ink, np.float32),
+        "reach": np.full(n, Weapon.reach, np.float32),
+        "spends": np.full(n, Weapon.spends, np.float32),
         "level": np.full(n, -1.0, np.float32),
         "foes": foes,
         "kinds": kinds,
@@ -432,6 +434,26 @@ def test_the_rules_back_off_on_dry_ground():
         x, z = walked(said, 0)
         assert (x > -5).all() and (x < 6).all()
         assert np.hypot(x - foe[0], z - foe[2])[-1] > 5
+
+
+def test_the_rules_know_the_weapon(tmp_path, monkeypatch):
+    table = [
+        {"id": 20050, "fire": "hold", "reach": 12.15, "ink": 0.013, "shot_frames": 9},
+        {"id": 22010, "fire": "charge", "reach": 24.0, "ink": 0.18, "shot_frames": 0},
+    ]
+    (tmp_path / "weapons.json").write_text(json.dumps({"weapons": table}))
+    monkeypatch.setenv("GRIZZCO_DATA", str(tmp_path))
+    weapon_of.cache_clear()
+    gravity, charger, unknown = (weapon_of(k) for k in (20050, 22010, 1))
+    weapon_of.cache_clear()
+    assert gravity.theirs and gravity.spends == pytest.approx(0.013 / 4.5)
+    assert not charger.theirs and unknown == Weapon()
+    # one 14 units off: only a long one reaches it
+    at = np.array([0])
+    far = film(70, (0.0, 0.0, 14.0))
+    assert not ahead(far, at, 60, plain_land())["fires"].any()
+    longer = far | {"reach": np.full(70, 17.0)}
+    assert ahead(longer, at, 60, plain_land())["fires"].any()
 
 
 def test_the_rules_dive_with_an_empty_tank():
@@ -481,13 +503,13 @@ def played(seconds: float, foes=(), held: int = 0, basket=(0.0, 0.0, 30.0)):
         forward = np.array([np.sin(yaw) * c, s, np.cos(yaw) * c])
         right = np.array([-np.cos(yaw), 0.0, np.sin(yaw)])
         turned = np.stack([right, np.cross(right, forward), -forward])
-        me = SimpleNamespace(position=feet, hp=1000, alive=1, motion=0, ink=0.9)
+        me = {"position": feet, "hp": 1000, "alive": 1, "motion": 0}
         action = drill.act(
             row(
                 2 * k,
                 rotation=turned,
                 camera_position=feet + np.array([0.0, 2.0, 5.0]) @ turned,
-                player=me,
+                player=SimpleNamespace(**me, ink=0.9, main=20040),
                 salmonids=[thing(*f) for f in foes],
                 egg_counts=[(held, 0, 0)],
                 basket=np.array(basket),
