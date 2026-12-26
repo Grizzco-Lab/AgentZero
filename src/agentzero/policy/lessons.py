@@ -68,6 +68,7 @@ from agentzero.policy import pixels
 from agentzero.policy.around import (
     ASKED,
     ASPECT,
+    BASKET,
     BASKET_NEAR,
     CLOSE_AT,
     KINDS,
@@ -947,11 +948,18 @@ UNSEEN = 0.1
 """How much a picture's own map counts for what is not in the picture: enough to
 guess what is likely there."""
 
+STAYS = 0.3
+"""The same of what stays where it is, the water and what is shut: one who knows the place
+can say it. Of the basket it is 1, for that is on every stage and to say which way it is
+takes nothing but knowing where one stands. At :data:`UNSEEN` a picture told of the far one
+at an average precision of 0.20 out of the picture (0.05 by chance), and by its own map the
+policy went where the rules go in 0.61 of all moments, with the true basket on it in 0.68."""
+
 
 def on_screen(pose: torch.Tensor) -> torch.Tensor:
     """float ``[N, WAYS, SAID]``: which answers a picture from a camera in ``pose``
     can give (1), by whether the ground there is in it, or any of a ring's; the
-    others :data:`UNSEEN`."""
+    others :data:`UNSEEN` or :data:`STAYS`."""
     right, ahead = places_round(ASKED, pose.device)
     seen = in_picture(pose, right[None], ahead[None])[1].float()
     far = torch.tensor(ASKED, device=pose.device)
@@ -965,7 +973,10 @@ def on_screen(pose: torch.Tensor) -> torch.Tensor:
     ]
     water, close = seen[..., : len(WATER_AT)], seen[..., : len(CLOSE_AT)]
     seen = torch.cat([water, *rings * 3, *basket, close, close], -1)
-    return seen.clamp(min=UNSEEN)
+    least = seen.new_full((SAID,), UNSEEN)
+    least[: len(WATER_AT)] = least[SHUT] = STAYS
+    least[BASKET] = 1.0
+    return torch.maximum(seen, least)
 
 
 def near_loss(said: torch.Tensor, truth: torch.Tensor, scale) -> torch.Tensor:
