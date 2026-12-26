@@ -492,9 +492,8 @@ def shore_at(shore: torch.Tensor, x: torch.Tensor, y: torch.Tensor) -> torch.Ten
 
 class Lessons:
     """The filmed games of a folder that :func:`make` wrote, read piece after
-    piece for ever (``length`` positions each, a third of a second between
-    them, ten a second, with the ``frames - 1`` frames before each), in another
-    order each time round."""
+    piece for ever (``length`` positions each, ten a second, with the
+    ``frames - 1`` frames before each), in another order each time round."""
 
     def __init__(self, folder: Path, length: int, frames: int, size, seed: int):
         self.folder = Path(folder)

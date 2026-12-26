@@ -388,6 +388,13 @@ picture (the area under the curve, a linear reader of the trunk's cell there):
 What a player does next says too little about what the picture holds: imitation
 had taught the trunk nothing about the scene.
 
+**Nor does it remember.** Read with the last 0.2 s alone in place of the last 8,
+ev13r3 points as well at where the player goes next (within 45 degrees at 0.53
+of the moments, with the whole window 0.52). All that the longer window tells it
+is whether the player had been standing (its push when they do not: 0.55, against
+0.70). So a live game's first seconds, whose windows are shorter than any it
+trained on, cost it nothing, and the water it saw a moment ago is lost on it.
+
 **Lessons in seeing** (`policy/lessons.py`, `pixel_train --lessons`). The
 emulator's games are filmed with the game's state (`agentzero.rl`), 723 of
 them on 25 December, 10 h: the bot's play, ev13's own and that of November's
