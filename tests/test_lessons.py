@@ -56,7 +56,18 @@ from agentzero.policy.totals import (
     stick_vectors,
     totals_loss,
 )
-from agentzero.rl.drill import PRESS, PUTS, WALK, Drill, Weapon, ahead, weapon_of
+from agentzero.rl.drill import (
+    BOMB,
+    MISSILE,
+    PRESS,
+    PUTS,
+    WALK,
+    Drill,
+    Falls,
+    Weapon,
+    ahead,
+    weapon_of,
+)
 from agentzero.rl.terrain import Terrain
 from agentzero.rl.train import GYRO_LSB_DPS, GYRO_REST, STICK_FULL, STICK_REST
 
@@ -102,6 +113,7 @@ def row(f: int, yaw: float = 0.0, **more):
         "aspect": 16 / 9,
         "player": SimpleNamespace(position=np.zeros(3), hp=1000, alive=1, motion=0),
         "salmonids": [],
+        "attacks": None,
         "eggs": [],
         "basket": np.array([0.0, 0.0, 10.0]),
     }
@@ -558,6 +570,9 @@ def film(frames: int, foe, ink: float = 0.9, yaw: float = 0.0) -> dict:
         "foes": foes,
         "kinds": kinds,
         "open": kinds >= 0,
+        "shot": kinds >= 0,
+        "aims": foes + np.array([0.0, 0.7, 0.0], np.float32),
+        "falls": np.full((n, 6, 3), np.nan, np.float32),
         "basket": np.tile(np.array([0.0, 0.0, 30.0], np.float32), (n, 1)),
         "held": np.zeros(n, bool),
         "goal": np.full((n, 3), np.nan, np.float32),
@@ -659,6 +674,49 @@ def test_the_rules_speak_of_what_is_there():
     assert not ahead(later, at, 60, land)["says"][0]
 
 
+def attack(kind, state, at, a=(np.nan,) * 3, b=(np.nan,) * 3):
+    at, a, b = (np.array(v, float) for v in (at, a, b))
+    return SimpleNamespace(
+        kind=kind, state=state, position=at, a=a, b=b, index=0, activation=1
+    )
+
+
+def test_the_rules_know_where_things_come_down():
+    falls, at_player = Falls(), np.array([5.0, 0.0, 5.0])
+    follows = attack(MISSILE, 3, (0, 30, 0), a=(1, 0, 2))
+    fixed = attack(MISSILE, 5, (0, 30, 0), a=(1, 0, 2), b=(3, 0, 4))
+    rises = attack(MISSILE, 0, (0, 30, 0))
+    held, thrown = attack(BOMB, 0, (9, 7, 9)), attack(BOMB, 1, (9, 9, 9))
+    landed = attack(BOMB, 2, (4, 0, 7))
+    seen = lambda *a: falls.see(row(0, attacks=list(a)))
+    assert np.isnan(falls.see(row(0))).all() and np.isnan(seen(rises, held)).all()
+    assert seen(follows)[0].tolist() == [1, 2, 6] and seen(fixed)[0].tolist() == [
+        3,
+        4,
+        6,
+    ]
+    assert seen(thrown)[0].tolist() == [0, 0, 10]  # where the player stood
+    moved = SimpleNamespace(position=at_player, hp=1000, alive=1, motion=0)
+    assert falls.see(row(9, player=moved, attacks=[thrown]))[0].tolist() == [0, 0, 10]
+    assert seen(landed)[0].tolist() == [4, 7, 10]
+
+
+def test_the_rules_run_from_what_comes_down():
+    nobody = film(70, (np.nan, np.nan, np.nan)) | {"kinds": np.full((70, 8), -1)}
+    falls = np.full((70, 6, 3), np.nan, np.float32)
+    falls[:36, 0] = 1.0, 0.0, 6.0  # a missile a unit beside them, for 1.2 seconds
+    said = ahead(nobody | {"falls": falls}, np.array([0]), 60, plain_land())
+    x, z = walked(said, 0)
+    assert said["says"].all() and np.hypot(x[35] - 1, z[35]) > 5.9
+    assert not said["dives"].any()
+    swum = nobody | {"falls": falls, "own": np.ones(70, bool)}
+    assert ahead(swum, np.array([0]), 60, plain_land())["dives"][0, 0]
+    far = np.where(np.isfinite(falls), falls + (20.0, 0.0, 0.0), np.nan)
+    assert not ahead(nobody | {"falls": far}, np.array([0]), 60, plain_land())[
+        "says"
+    ].any()
+
+
 def test_the_rules_fetch_an_egg_and_put_it_in():
     nobody = film(70, (np.nan, np.nan, np.nan)) | {"kinds": np.full((70, 8), -1)}
     nothing = ahead(nobody, np.array([0]), 60, plain_land())
@@ -687,7 +745,7 @@ def test_the_rules_fetch_an_egg_and_put_it_in():
     assert said["puts"].sum(1).tolist() == [PRESS, PRESS - 2, PRESS]
 
 
-def played(seconds: float, foes=(), held: int = 0, basket=(0.0, 0.0, 30.0)):
+def played(seconds: float, foes=(), held: int = 0, basket=(0.0, 0.0, 30.0), attacks=()):
     """The rules at the controller on plain land, from the origin, the camera level
     along z: where they stand, how they look (yaw and pitch) and the buttons, a row
     each (30 a second)."""
@@ -706,6 +764,7 @@ def played(seconds: float, foes=(), held: int = 0, basket=(0.0, 0.0, 30.0)):
                 camera_position=feet + np.array([0.0, 2.0, 5.0]) @ turned,
                 player=SimpleNamespace(**me, ink=0.9, main=20040, under_feet=4),
                 salmonids=[thing(*f) for f in foes],
+                attacks=list(attacks),
                 egg_counts=[(held, 0, 0)],
                 basket=np.array(basket),
             )
@@ -726,6 +785,22 @@ def test_the_rules_at_the_controller_face_and_fire(foe):
     way = np.arctan2(foe[0] - x, foe[1] - z)
     assert abs((yaw - way + np.pi) % (2 * np.pi) - np.pi) < np.radians(3)
     assert -0.3 < pitch < -0.02 and buttons == ["zr"]
+
+
+def test_the_rules_shoot_a_steelhead_at_its_bomb():
+    steelhead, bomb = (2.0, 9.0, 4), attack(BOMB, 0, (2.5, 6.8, 8.0))
+    *_, (x, _, z, yaw, pitch, buttons) = played(1.0, [steelhead], attacks=[bomb])
+    way = np.arctan2(2.5 - x, 8.0 - z)
+    assert abs((yaw - way + np.pi) % (2 * np.pi) - np.pi) < np.radians(3)
+    assert pitch > 0.2 and buttons == ["zr"]
+    *_, idle = played(1.0, [steelhead])  # nothing in its hands: watched, not shot at
+    assert idle[4] > 0.2 and idle[5] == []
+    # a kind no shot hurts is no reason to turn round
+    assert abs(played(1.0, [(9.0, -9.0, 5)])[-1][3]) < 0.1
+    # thrown at them: away from there
+    thrown = attack(BOMB, 1, (0.0, 8.0, 5.0))
+    *_, (x, _, z, *_) = played(2.5, attacks=[thrown])
+    assert np.hypot(x, z) > 8
 
 
 def test_the_rules_at_the_controller_put_an_egg_in():
