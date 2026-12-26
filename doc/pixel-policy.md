@@ -583,11 +583,8 @@ the player's films, and at 0.53 to one more than 25 degrees to a side. Twenty ra
 places a picture had taught it to tell a Salmonid from nothing, and of a picture's 920
 cells nearly all show nothing, so every cell was asked (`spots_loss`): 0.69 and 0.54
 after it, 0.66 and then 0.63 on the coach's films, and the cell surest of an enemy lay
-on one in 0.69 of the pictures before and 0.71 after. Most of what is left there is
-not the eye's fault: of 94 such cells beside every Salmonid in sight, 41 lie where one
-had been within 1.5 seconds (a splat's burst) and 28 on one the truth calls hidden by
-the stage. The bosses' places are rough (a Fish Stick's is its pillar's foot, a
-Drizzler's in the air).
+on one in 0.69 of the pictures before and 0.71 after. Its labels were wrong (the next
+section).
 
 **How far the choice looks.** It looked a second ahead at 6 units a second and went
 at 8 to 9. In three of those six drownings the policy took, step after step, a plan
@@ -627,3 +624,103 @@ python -m agentzero.policy.pixel_train ... --resume --lessons runs/lessons --les
 `agentzero.rl.train --prior CHECKPOINT --coach drill --coach-grid STAGE.npz`
 films games the two share, the policy 1 to 5 seconds at a time and the rules 4
 to 8; `--policy-seconds 0 0 --coach-seconds 999 999` has the rules play alone.
+
+## What it was told was wrong (26 December, the morning)
+
+The cells surest of an enemy where the truth had none, cut out of the held-back
+films to one scale, were often on one. Two things were wrong with the lessons.
+
+**When.** A picture of a film had been given the row of the game's state with its
+number. The rows run ahead of the pictures, by as many presents as the emulator's and
+the encoder's queues held that day:
+
+| presents ahead | 0 | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|---|
+| films | 8 | 153 | 286 | 275 | 114 | 12 |
+
+A flick turns the camera 400 degrees a second, so everything lay up to 30 degrees
+from where the picture showed it, the step's truth with it. How far one picture has
+shifted from the last does not tell which rows belong to them; `agreement` does: each
+picture's upper part is foretold from the one before it by the camera's turn between
+two rows, at every delay from -8 to 2, and the delay whose rows foretell best is the
+film's (they correlate at 0.46 to 0.51 at the right one, 0.10 to 0.17 with none).
+
+**What.** An enemy had been a circle round its middle: the face of a Cohock, the rim
+of a Slammin' Lid and all of a Stinger but its foot counted as nothing, which the
+trunk was then taught to say. `FIGURES` gives each kind the ellipses it fills, and
+which of them are always there; what the stage, the water or the player's own figure
+may hide need not be told. All were measured on pictures cut out to one scale
+(a Steel Eel's body lies on the points the state has of it).
+
+The eye alone then learnt 5,000 steps of 88 pictures from them, an hour, the tokens
+that the policy reads held to what they were on films and recordings (they moved by
+0.2% of their variance). On the 28 held-back films, the average precision of its cells
+and the share found where 8 in 10 of what it says are real:
+
+| | lessers | within 5, 10, 20, 60 units | bosses | within 5, 10, 20, 60 units |
+|---|---|---|---|---|
+| before | 0.50 | 0.48, 0.50, 0.31, 0.14 | 0.25 | 0.03, 0.02, 0.02, 0.07 |
+| after | 0.61 | 0.65, 0.66, 0.53, 0.34 | 0.53 | 0.59, 0.33, 0.37, 0.13 |
+
+**How far the camera turned** was the memory's weakest part. The maps of a window are
+laid over one another by the steps the trunk's cells tell, 16 pixels wide each: turns
+of 20 to 40 degrees in a tenth of a second were 12 degrees off in the middle case, and
+every map from before such a turn lay askew. `turns` measures them on the pictures. The
+camera swings round the player, so a picture's near things move less than its far ones
+and a plain shift finds three quarters of the turn; on the ground round the player,
+unrolled over way and distance, a turn is one shift for all of it. `Turned` reads the
+correlations over that shift and sets the cells' step right: 5 degrees off for the
+same turns, with the errors of both on the true steps the water behind the player at
+0.73 and 0.80 (average precision; 0.87 with no error).
+
+## What it did with what it knew (26 December, the forenoon)
+
+Ten games each with the same seeds, the policy's hands taught on that eye:
+
+| | alive | kills |
+|---|---|---|
+| its own map | 20.1 s | 1.5 |
+| the game's own memory in place of its map | 31.5 s | 4.2 |
+| the rules that taught it | 50.8 s | 14.9 |
+
+So half of what is missing is not the eye's. Four things were found by comparing the
+two at the same moments.
+
+**The tide.** Four of the ten drowned in the countdown, on a beach that was dry and
+about to be taken. The maps' water is now what will be wet three seconds on (`SOON`),
+the rules leave such a place first of all, and a share of the recordings' windows is
+cut as short as a game's first eight seconds are (`--short`).
+
+**The aim.** With a target in reach the reticle lay on it 0.11 of the time, the rules'
+0.56. The map says which way a Salmonid is to 15 degrees; told only that, the plans
+went on turning as the camera already turned (0.27 of the way within five frames when
+it turned that way, 0.14 from rest, 0.09 when it turned away). `Mark` has the eye say
+which Salmonid in the picture the rules would face and where on the screen to aim at
+it, geometry makes a turn of that, and the hands are told it: 0.29, 0.28 and 0.19, the
+rules 0.29. Their turn is taught to all eight plans. The nearest alone had learnt it,
+and the plans had shared the aims out among them.
+
+**The trigger.** A press as likely as 0.7 was taken up after 0.4 seconds (`FairDraws`
+draws a chance over ten frames), so it fired in 0.54 of the moments its reticle lay on
+one, the rules in 0.92. `--prior-sure 0.6` does at once, and keeps up, what is likelier
+than that.
+
+**The way out.** In 1,312 held-back moments of danger, the true map told, the
+plan it took went where the rules would (within 45 degrees) in 0.44, and one of the
+eight nearly always did (0.99). The scores say which plan is nearest to the next two
+seconds of a player, which is mostly a matter of what comes after the first of them,
+and they come from the state by one matrix, which cannot look up what lies the way a
+plan goes. Taught with the true map for 1,200 steps, on moments of games held back:
+
+| what chooses | where the rules go | danger there |
+|---|---|---|
+| the scores | 0.46 | 2.4 |
+| the nearest plan judged by its first half second | 0.46 | 2.4 |
+| and a network that reads the map along each plan | 0.56 | 2.0 |
+| `WayHead`: asked which of the 24 ways to go | 0.72 | 1.7 |
+| the scores and what it gives each plan's way | 0.69 | 1.7 |
+| the rules | 1 | 1.1 |
+
+(Danger is `drill.danger`: how near the Salmonids would come, and how deep that leads
+into what comes down; standing still 4.0, any way 3.2.) Told the policy's state as well it did worse (0.64): it learnt
+the films' habits. The water a plan leads to counts within 1.1 seconds now, not 1.9.
