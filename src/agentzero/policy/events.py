@@ -196,6 +196,9 @@ at 640 x 360, the labels' ``turn``) and the left stick's vector
 MOTION_HIDDEN = 256
 """Width of the motion head's hidden layer."""
 
+TOLD_HIDDEN = 256
+"""Width between what the policy says is round the player and its states."""
+
 WEAPON_SMOOTH = 30
 """Positions (3 s at 10 a second) over which the weapon head's
 probabilities are averaged to route a window's expert where no class is
@@ -663,6 +666,11 @@ class EventConfig(PolicyConfig):
     would learn to copy), trained beside the totals so that the encoder's
     tokens carry the motion its stem sees; the policy's outputs do not read
     it."""
+    truth: bool = False
+    """The heads that say what a pixel policy's eye sees
+    (:mod:`agentzero.policy.lessons`), taught by the game's own memory: what is
+    at a place of the picture, and what is round the player, which its states
+    are told (through a map that starts at zero)."""
 
 
 READER_GATE = 0.5
@@ -996,6 +1004,20 @@ class EventPolicy(Policy):
                 nn.GELU(),
                 nn.Linear(MOTION_HIDDEN, len(MOTION_LAGS) * len(MOTION_PARTS)),
             )
+        self.round_head = self.round_in = self.places_head = None
+        if c.truth:  # what its eye sees, by the game's own memory (after them all)
+            from agentzero.policy.lessons import SAID, WAYS, PlacesHead, RoundHead
+
+            if not c.pixels:
+                raise ValueError("the lessons are a pixel policy's")
+            width = c.hidden or d
+            self.round_head = RoundHead(width)
+            self.round_in = nn.Sequential(
+                nn.Linear(WAYS * SAID, TOLD_HIDDEN),
+                nn.GELU(),
+                zero_linear(TOLD_HIDDEN, width),
+            )
+            self.places_head = PlacesHead(self.frame_encoder.channels)
 
     def motion_outputs(self, tokens: torch.Tensor) -> torch.Tensor:
         """float ``[..., len(MOTION_LAGS), len(MOTION_PARTS)]``: the motion
@@ -1060,17 +1082,26 @@ class EventPolicy(Policy):
         ``idm_proj``; and with a reader (``pixel_reader``) each position's
         newest-frame tokens ``[..., pixel_reader, d_model]`` (else None),
         normed over the pictures (``pixel_reader_normed``)."""
-        x = self.frame_encoder(frames, grad)
-        newest = None
-        if self.frame_encoder.reader is not None:
-            x = x.unflatten(-1, (-1, self.config.d_model))
-            x, newest = x[..., 0, :], x[..., 1:, :]
-            if self.reader_norm is not None:
-                newest = self.reader_norm(newest).to(x.dtype)
+        x, newest = self.eye_parts(self.frame_encoder(frames, grad))
         if self.idm_proj is not None:
             if idm is None:
                 raise ValueError("this pixel policy reads the IDM's tokens")
             x = x + self.idm_proj(idm.float()).to(x.dtype)
+        return x, newest
+
+    def eye_parts(
+        self, x: torch.Tensor, see: bool = True
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """The frame encoder's outputs ``[..., outputs]`` as the policy reads
+        them: the tokens ``[..., d_model]`` and with a reader its tokens
+        ``[..., pixel_reader, d_model]``, normed over the pictures (``see``:
+        these count among them)."""
+        if self.frame_encoder.reader is None:
+            return x, None
+        x = x.unflatten(-1, (-1, self.config.d_model))
+        x, newest = x[..., 0, :], x[..., 1:, :]
+        if self.reader_norm is not None:
+            newest = self.reader_norm(newest, see).to(x.dtype)
         return x, newest
 
     def prefix_token(self, prefix: torch.Tensor, delay: torch.Tensor) -> torch.Tensor:
@@ -1099,6 +1130,19 @@ class EventPolicy(Policy):
         none: the shared trunk alone; :meth:`route`) added to its state.
         The window's attention to the reader and prefix tokens goes through
         :attr:`extra_gates`."""
+        return self.window_states(windows, newest, prefix, delay, weapon)[0]
+
+    def window_states(
+        self,
+        windows: torch.Tensor,
+        newest: torch.Tensor | None = None,
+        prefix: torch.Tensor | None = None,
+        delay: torch.Tensor | None = None,
+        weapon: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """:meth:`window_read`'s states and, with ``truth``, what the policy
+        says is round the player (:class:`~agentzero.policy.lessons.RoundHead`,
+        logits ``[N, WAYS, SAID]``; else None), which the states hold."""
         context = windows.shape[1]
         parts = [windows]
         if newest is not None:
@@ -1116,10 +1160,16 @@ class EventPolicy(Policy):
         positions = torch.arange(x.shape[1], device=x.device).clamp(max=context - 1)
         extra = x.shape[1] - context
         states = self.transformer(x, positions, None, extra, self.extra_gates)
+        said = None
+        if self.round_head is not None:  # graded by the truth alone: no gradient
+            said = self.round_head(states)  # from what the policy makes of it
+            told = self.round_in(torch.sigmoid(said.detach()).flatten(1))
         states = states[:, context - 1]
+        if said is not None:
+            states = states + told.to(states.dtype)
         if self.experts is not None and weapon is not None:
             states = self.route(states, weapon.long())
-        return states
+        return states, said
 
     def weapon_logits(self, tokens: torch.Tensor, inputs: dict) -> torch.Tensor:
         """``[B, T, len(WEAPON_CLASSES)]``: the weapon head's logits of each

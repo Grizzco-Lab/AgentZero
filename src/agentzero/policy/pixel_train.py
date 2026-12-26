@@ -78,6 +78,11 @@ Usage::
     uv run python -m agentzero.policy.pixel_train --cache .cache/corpus/v4
         .cache/corpus-others/v4 --corpus-dir TOP OWN --val-waves
         runs/chunks/val-waves.json --train-sessions --imagenet --out runs/policy/ev12
+
+**The lessons** (``--lessons``, from 25 December): each step reads some of the
+emulator's filmed games too, whose truth is known, and learns to say what is
+there (:mod:`agentzero.policy.lessons`); a run resumed with them gains their
+heads as they start.
 """
 
 import argparse
@@ -130,6 +135,7 @@ from agentzero.policy.events import (
     prefix_input,
     split_direct,
 )
+from agentzero.policy.lessons import Lesson, Lessons
 from agentzero.policy.pixels import (
     PIXEL_SIZE,
     TRUNKS,
@@ -219,6 +225,9 @@ GRAD_PARTS = {
     "transformer": "transformer.",
 }
 """The parts whose gradients a training's codes row gives the length of."""
+
+LESSON_WINDOWS = 20
+"""The positions of a lesson's piece of film past its first window's."""
 
 MOTION_UNITS = (3.0, 3.0, 0.5, 0.5)
 """Where the motion head's Huber loss turns linear for each of its parts
@@ -658,6 +667,20 @@ def still_windows(
     return windows, newest
 
 
+def part_grads(model: EventPolicy) -> dict[str, torch.Tensor]:
+    """The gradient of each of :data:`GRAD_PARTS` as it stands, in one row."""
+    out = {}
+    for part, names in GRAD_PARTS.items():
+        grads = [
+            p.grad.float().flatten()
+            for n, p in model.named_parameters()
+            if n.startswith(names) and p.grad is not None
+        ]
+        if grads:
+            out[part] = torch.cat(grads)
+    return out
+
+
 @torch.no_grad()
 def step_codes(model: EventPolicy, rgb: torch.Tensor) -> dict[str, float]:
     """What the codes of some of a step's frames have in common
@@ -678,15 +701,8 @@ def step_codes(model: EventPolicy, rgb: torch.Tensor) -> dict[str, float]:
         with torch.autocast(rgb.device.type, torch.bfloat16):
             out["reader_cells"] = attended(model.frame_encoder.looks(frames[:8]))
         out["reader_gates"] = float(model.extra_gates.abs().mean())
-    for part, names in GRAD_PARTS.items():
-        grads = [
-            p.grad.float().norm()
-            for n, p in model.named_parameters()
-            if n.startswith(names) and p.grad is not None
-        ]
-        if grads:
-            out[f"grad_{part}"] = float(torch.stack(grads).norm())
-    return out
+    lengths = {k: v.norm() for k, v in part_grads(model).items()}
+    return out | {f"grad_{k}": float(v) for k, v in lengths.items()}
 
 
 @torch.no_grad()
@@ -1008,7 +1024,8 @@ class Average:
         if saved is not None:
             self.steps = saved["steps"]
             for n, mean in self.mean.items():
-                mean.copy_(saved["mean"][n])
+                if n in saved["mean"]:  # a part the run gained: as it starts
+                    mean.copy_(saved["mean"][n])
 
     @torch.no_grad()
     def see(self) -> None:
@@ -1117,13 +1134,15 @@ def make_optimizer(
     ``lr``, with ``reader_lr`` the reader's at that (:data:`READER_PARTS`: a
     new one in a run that has learnt the rest); weight decay on matrices
     only; frozen parameters left out. A
-    motion head's parameters come last, groups of their own, so that a run
-    that gains one goes on with the optimizer's state it had
-    (:func:`load_optimizer`)."""
+    motion head's parameters and the lessons' (:data:`LESSON_PARTS`, at the
+    reader's rate) come last, groups of their own, so that a run that gains
+    them goes on with the optimizer's state it had (:func:`load_optimizer`)."""
     trunk = {id(p) for p in model.frame_encoder.trunk.parameters()}
     head, reader = set(), set()
     if model.motion_head is not None:
         head = {id(p) for p in model.motion_head.parameters()}
+    named = model.named_parameters()
+    lessons = {id(p) for n, p in named if n.startswith(LESSON_PARTS)}
     if reader_lr is not None:
         named = model.named_parameters()
         reader = {id(p) for n, p in named if n.startswith(READER_PARTS)}
@@ -1133,6 +1152,7 @@ def make_optimizer(
         ("rest", lr),
         ("reader", reader_lr),
         ("motion", lr),
+        ("lessons", reader_lr or lr),
     )
     for part, rate in rates:
         for decay in (True, False):
@@ -1145,6 +1165,8 @@ def make_optimizer(
                 == (
                     "motion"
                     if id(p) in head
+                    else "lessons"
+                    if id(p) in lessons
                     else "trunk"
                     if id(p) in trunk
                     else "reader"
@@ -1164,7 +1186,10 @@ def make_optimizer(
     return torch.optim.AdamW(groups, fused=torch.cuda.is_available())
 
 
-NEW_PARTS = ("idm_proj.", "encoder.", "flow.", "motion_head.")
+LESSON_PARTS = ("round_head.", "round_in.", "places_head.")
+"""The parameters of ``--lessons`` (:mod:`agentzero.policy.lessons`)."""
+
+NEW_PARTS = ("idm_proj.", "encoder.", "flow.", "motion_head.", *LESSON_PARTS)
 """The parameters a warm start (``--init``) may lack: the IDM's input map
 (it starts at zero, so the policy reads as it did), the IDM's frozen frame
 encoder and cell motion, which come from the IDM's checkpoint, and a motion
@@ -1182,14 +1207,16 @@ EV13_NEW = (
     "reader_norm.",
     "blank",
     "motion_head.",
+    *LESSON_PARTS,
 )
 """The parts of ev13 a stride-32 pixel policy (ev12's) has nothing of: the
 cells' position embedding (zero at first), the token map of the cells
 between the strided trunk's (zero at first), the newest frame's reader, the
 experts (zero at first), the prefix token, the gates of the window's
-attention to the reader and prefix tokens (zero at first), and the motion
-head (which the outputs do not read): they start as they would, so that
-ev13 starts as that policy without the IDM's input."""
+attention to the reader and prefix tokens (zero at first), the motion head
+(which the outputs do not read) and the lessons' heads (what they tell the
+states is zero at first): they start as they would, so that ev13 starts as
+that policy without the IDM's input."""
 
 
 def adapt_state(model: EventPolicy, saved: dict) -> tuple[dict, dict[str, list]]:
@@ -1644,6 +1671,31 @@ def main() -> None:
         "contrast, brightness)",
     )
     parser.add_argument(
+        "--lessons",
+        type=Path,
+        help="a folder of filmed emulator games and their truth "
+        "(agentzero.policy.lessons make): each step reads some of them too and "
+        "learns to say what is there",
+    )
+    parser.add_argument(
+        "--lesson-weight",
+        type=float,
+        default=1.0,
+        help="the weight of what is round the player and at places of the picture",
+    )
+    parser.add_argument(
+        "--sea-weight",
+        type=float,
+        default=1.0,
+        help="the weight of the plans' ways that lead into the water",
+    )
+    parser.add_argument(
+        "--lesson-moments",
+        type=int,
+        default=24,
+        help="single pictures a lesson teaches the trunk with",
+    )
+    parser.add_argument(
         "--closed-delay",
         type=int,
         default=4,
@@ -1870,6 +1922,7 @@ def main() -> None:
         prefix=args.prefix,
         experts=WEAPON_CLASSES if args.experts else (),
         motion_head=args.motion_aux > 0,
+        truth=args.lessons is not None,
         **{k: v for k, v in idm["config"].items() if k in sizes},
     )
     model = build_event_policy(config, idm, pretrained=args.imagenet)
@@ -1933,6 +1986,7 @@ def main() -> None:
         "wall_s": 0.0,
         "motion_from": 0 if args.motion_aux else None,
         "still_from": 0 if args.freeze_whole else None,
+        "lessons_from": 0 if args.lessons else None,
     }
     resume = args.out / RESUME
     averaged = None
@@ -1940,10 +1994,11 @@ def main() -> None:
         saved = torch.load(resume, map_location="cpu", weights_only=False)
         missing, unexpected = model.load_state_dict(saved["model"], strict=False)
         gained = [k for k in missing if k.startswith("motion_head.")]
+        taught = [k for k in missing if k.startswith(LESSON_PARTS)]
         dropped = [k for k in unexpected if k.startswith("motion_head.")]
-        if len(gained) != len(missing) or len(dropped) != len(unexpected):
+        if len(gained) + len(taught) != len(missing) or len(dropped) != len(unexpected):
             raise ValueError(
-                f"{resume}: missing {sorted(set(missing) - set(gained))}, "
+                f"{resume}: missing {sorted(set(missing) - {*gained, *taught})}, "
                 f"unexpected {sorted(set(unexpected) - set(dropped))}"
             )
         fresh, gone = load_optimizer(optimizer, saved["optimizer"])
@@ -1970,6 +2025,9 @@ def main() -> None:
                 f"tensors; {fresh} parameters' optimizer state fresh)",
                 flush=True,
             )
+        if taught:  # the lessons from here
+            state["lessons_from"] = state["step"]
+            print(f"the lessons new from step {state['step']}", flush=True)
         if dropped:  # the motion head off from here (the copy channel, 10-12)
             state["motion_from"] = None
             print(
@@ -2071,6 +2129,7 @@ def main() -> None:
                 "code": code_commit(),
                 "motion_head_from_step": state["motion_from"],
                 "still_windows_from_step": state["still_from"],
+                "lessons_from_step": state["lessons_from"],
                 "args": vars(args),
             },
         )
@@ -2079,6 +2138,18 @@ def main() -> None:
     average = Average(model, args.average, averaged) if args.average else None
     measured: list[tuple[float, float]] = []
     thermometer = Thermometer(args.cool) if args.cool else None
+    lesson, since = None, 0
+    if args.lessons:
+        films = Lessons(
+            args.lessons,
+            config.context + LESSON_WINDOWS,
+            config.pixel_frames,
+            PIXEL_SIZE,
+            args.seed + state["step"],
+        )
+        lesson = Lesson(films, args.lesson_moments, args.seed + state["step"])
+        since = state["lessons_from"]
+        print(f"lessons from {len(films.games)} filmed games", flush=True)
     sampler = GpuSampler() if args.bench and device.type == "cuda" else None
     log = (args.out / "metrics.jsonl").open("a")
     model.train()
@@ -2169,7 +2240,10 @@ def main() -> None:
                 )
                 losses["total"] = losses["total"] + args.motion_aux * losses["motion"]
             losses["total"].backward()
-            if not args.bench and (step % CODES_EVERY == 0 or step in (1, 50, 200)):
+            row = {}
+            if not args.bench and (
+                step % CODES_EVERY == 0 or step - since in (1, 50, 200)
+            ):
                 row = step_codes(model, rgb)
                 if model.blank is not None:
                     row |= reader_worth(
@@ -2179,6 +2253,21 @@ def main() -> None:
                         args.window_stride,
                         lambda o, b: totals_loss(o, b, *loss_args)["totals"],
                     )
+            if lesson is not None:  # what the pictures hold, by the game's memory
+                before = part_grads(model) if row else {}
+                taught = lesson.next(model, device)
+                (
+                    args.lesson_weight * (taught["round"] + taught["places"])
+                    + args.sea_weight * taught["sea"]
+                ).backward()
+                losses |= {f"lesson_{k}": v for k, v in taught.items()}
+                now = part_grads(model) if row else {}
+                row |= {
+                    f"grad_{k}_lesson": float((now[k] - before[k]).norm())
+                    for k in before
+                }
+                del before, now
+            if row:
                 about = {"step": step, "epoch": epoch, "split": "codes_train"}
                 log.write(json.dumps(about | row) + "\n")
                 print(
@@ -2246,6 +2335,13 @@ def main() -> None:
                     + (
                         f"motion {row['loss_motion']:.3f}  "
                         if "loss_motion" in row
+                        else ""
+                    )
+                    + (
+                        f"lessons {row['loss_lesson_round']:.3f} round, "
+                        f"{row['loss_lesson_places']:.3f} places, "
+                        f"{row['loss_lesson_sea']:.3f} sea  "
+                        if "loss_lesson_round" in row
                         else ""
                     )
                     + f"{took * 1000:.0f} ms/step ({row['frames_per_s']:.0f} frames/s, "

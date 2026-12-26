@@ -1,0 +1,692 @@
+"""Lessons in seeing, from the game's own memory (ev13 from 25 December).
+
+A policy that learns from players' inputs alone does not learn to see. After
+200 hours of them ev13's trunk told water from ground, and an enemy from
+nothing, no better than ImageNet's does as it comes; a new head on that eye
+chose no better than its own plans; and a small network that is *told* where
+everything is keeps out of the water and turns to the enemies much as the
+player does, from half an hour of his games. What a player does next says too
+little about what the picture holds.
+
+The emulator's games are filmed with the game's state beside them
+(:mod:`agentzero.rl`), which says it all. So beside the players' films a step
+reads some of those (:class:`Lessons`), whoever played them, and learns from
+them what is there, not what the one who played did:
+
+- **What is at a place of the picture** (:class:`PlacesHead`), off the trunk's
+  map there: water or ground, a lesser Salmonid, a boss, an egg, the basket.
+- **What is round the player** (:class:`RoundHead`), :data:`WAYS` ways from
+  where the camera looks: how near the water is, the enemies, the eggs, the
+  basket, what is behind the player too (most of the water one walks into is
+  not on the screen: it was, some seconds ago). It reads all that a window's
+  transformer gives, the reader's tokens among them, so that these must carry
+  it, and what it says is added to the state the plans are read from: the
+  policy is told what its eye saw.
+- **The sea** (:func:`into_water`): of the ways the plans go, those that lead
+  into the water within a second cost what they are chosen by.
+
+A game's truth is one file (:func:`truth_of`, ``python -m
+agentzero.policy.lessons make``) of a row every third frame of its film, the
+policy's own ten a second; the films stay where they are.
+"""
+
+import argparse
+import json
+import math
+from collections import deque
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch import nn
+from torch.nn import functional as F
+from torch.utils.checkpoint import checkpoint
+
+from agentzero.policy.pixels import (
+    EVERY,
+    Clip,
+    ClipReader,
+    clip_windows,
+    mirror_,
+    rgb_frames,
+    tint_,
+)
+
+WAYS = 24
+"""The ways round the player, 15 degrees apart: the first is where the camera
+looks, the next ones to its right."""
+
+WATER_AT = (1.5, 3.0, 5.0, 8.0, 12.0, 18.0)
+"""The distances from the player at which each way is asked about water (the
+game's units; the player walks 4.6 a second and swims 8 to 11)."""
+
+NEAR = (0.0, 5.0, 10.0, 20.0)
+"""The rings an enemy or an egg is in."""
+
+BASKET_NEAR = 12.0
+"""Where the basket stops being near."""
+
+SPREAD = 9.0
+"""Degrees a thing's place is spread over its neighbouring ways."""
+
+LESSERS = 3
+"""The first kinds of Salmonid are the lesser ones, the next the Snatcher, which
+harms nobody, then the bosses (``gameplay_data.tables``' ``salmonid_kinds``)."""
+
+SAID = len(WATER_AT) + 3 * (len(NEAR) - 1) + 2
+"""What is said of a way: water at each distance, a lesser, a boss and an egg in
+each ring, the basket near and far."""
+
+KINDS = ("water", "lesser", "boss", "egg", "basket")
+"""What :class:`PlacesHead` says of a place."""
+
+MOST_FOES, MOST_EGGS = 12, 6
+
+FIGURE_BOX = (0.12, -0.1, 0.65)
+"""Where the player's own figure hides the ground: its half width, top and
+bottom, of the picture's from -1 to 1."""
+
+
+# The truth of a game
+
+
+def _row(r, terrain) -> dict[str, np.ndarray] | None:
+    """A state row's truth, a row of :func:`truth_of`'s (None: the player is
+    dead or in the water)."""
+    from agentzero.rl.reward import is_dead
+    from agentzero.rl.terrain import camera_yaw
+
+    me = r.player.position
+    if r.player.hp <= 0 or is_dead(r) or me[1] < r.water_line - 0.2:
+        return None
+    yaw = camera_yaw(r.rotation)
+    half = np.array((r.tan_half_fov * r.aspect, r.tan_half_fov))
+
+    def seen(p, up=0.0):
+        v = (p + np.array((0, up, 0)) - r.camera_position) @ r.rotation.T
+        ahead = -v[..., 2]
+        xy = np.stack([v[..., 0], -v[..., 1]], -1)
+        xy = xy / np.maximum(ahead, 0.3)[..., None] / half
+        xy[ahead <= 0.3] = 9
+        return xy.clip(-9, 9)
+
+    def way(p):
+        d = p - me
+        a = np.degrees(yaw - np.arctan2(d[..., 0], d[..., 2]))
+        return (a + 180) % 360 - 180, np.hypot(d[..., 0], d[..., 2])
+
+    def nearest(things, most):
+        found = sorted(things, key=lambda s: np.linalg.norm(s.position - me))[:most]
+        return found, np.array([s.position for s in found], float).reshape(-1, 3)
+
+    ways = np.radians(np.arange(WAYS) * 360.0 / WAYS)
+    x = me[0] + np.sin(yaw - ways)[:, None] * np.array(WATER_AT)
+    z = me[2] + np.cos(yaw - ways)[:, None] * np.array(WATER_AT)
+    ground = terrain.ground(x, z, me[1])
+    wet = ~(ground >= r.water_line)
+    y = np.where(wet, r.water_line, ground)
+    foes = np.full((MOST_FOES, 5), np.nan)
+    alive = [s for s in r.salmonids or () if any(h > 0 for h in s.hp)]
+    found, p = nearest(alive, MOST_FOES)
+    foes[: len(p)] = np.stack([*way(p), [s.kind for s in found], *seen(p, 0.8).T], 1)
+    eggs = np.full((MOST_EGGS, 4), np.nan)
+    _, p = nearest(r.eggs or (), MOST_EGGS)
+    eggs[: len(p)] = np.stack([*way(p), *seen(p, 0.3).T], 1)
+    basket = np.full(4, np.nan)
+    if r.basket is not None:
+        p = np.asarray(r.basket, float)
+        basket[:] = (*way(p), *seen(p, 1.0))
+    return {
+        "wet": wet,
+        "places": seen(np.stack([x, y, z], -1).astype(float)),
+        "foes": foes,
+        "eggs": eggs,
+        "basket": basket,
+    }
+
+
+def truth_of(rows: list, frames: np.ndarray, terrain) -> dict[str, np.ndarray] | None:
+    """A game's truth, a row for every third frame of its film from the third
+    on, from its state's rows (:func:`agentzero.rl.jobs.read_rows`), the game's
+    frame each picture shows (``frames``) and the stage's height map: ``alive``
+    (the player in the job, and the row known), ``wet`` (:data:`WAYS` ways at
+    :data:`WATER_AT`, packed bits) and where those places are in the picture
+    (``places``), the nearest Salmonids (``foes``: way in degrees, distance,
+    kind, place), the eggs (``eggs``) and the basket (``basket``: way, distance,
+    place). Places run from -1 to 1, to the right and down; past 1: not in the
+    picture. None: the game never began."""
+    rows = [
+        r
+        for r in rows
+        if r.in_job
+        and r.player is not None
+        and r.camera_ok
+        and r.water_line is not None
+    ]
+    if not rows:
+        return None
+    of = np.array([r.f for r in rows])
+    shown = frames[2::EVERY].astype(np.int64)
+    n, back = len(shown), np.searchsorted(of, shown).clip(0, len(of) - 1)
+    before = (back - 1).clip(0)
+    at = np.where(np.abs(of[before] - shown) < np.abs(of[back] - shown), before, back)
+    alive = np.abs(of[at] - shown) <= 2
+    wet = np.zeros((n, WAYS, len(WATER_AT)), bool)
+    out = {
+        "places": np.full((*wet.shape, 2), 9, np.float16),
+        "foes": np.full((n, MOST_FOES, 5), np.nan, np.float16),
+        "eggs": np.full((n, MOST_EGGS, 4), np.nan, np.float16),
+        "basket": np.full((n, 4), np.nan, np.float16),
+    }
+    for i in np.flatnonzero(alive):
+        row = _row(rows[at[i]], terrain)
+        alive[i] = row is not None
+        if row is not None:
+            wet[i] = row.pop("wet")
+            for k, v in row.items():
+                out[k][i] = v
+    return {"alive": alive, "wet": np.packbits(wet.reshape(n, -1), 1)} | out
+
+
+@dataclass
+class Truth:
+    """Some rows of games' truth as the heads are graded by it."""
+
+    alive: torch.Tensor
+    """bool ``[N]``."""
+    said: torch.Tensor
+    """float ``[N, WAYS, SAID]``: what is round the player (:data:`SAID`), a
+    thing spread over the ways beside its own."""
+    wet: torch.Tensor
+    """float ``[N, WAYS, len(WATER_AT)]``: water there."""
+    xy: torch.Tensor
+    """float ``[N, P, 2]``: places of the picture."""
+    kind: torch.Tensor
+    """long ``[N, P]``: what is there (0 ground, then :data:`KINDS`), -1 for a
+    place not in the picture."""
+
+    def take(self, rows) -> Truth:
+        return Truth(*(getattr(self, k)[rows] for k in self.__dataclass_fields__))
+
+    def to(self, device) -> Truth:
+        parts = (getattr(self, k) for k in self.__dataclass_fields__)
+        return Truth(*(v.to(device, non_blocking=True) for v in parts))
+
+    def mirror_(self) -> None:
+        """The same games seen in a mirror, in place."""
+        back = (-torch.arange(WAYS, device=self.wet.device)) % WAYS
+        self.said, self.wet = self.said[:, back], self.wet[:, back]
+        self.xy = self.xy * self.xy.new_tensor([-1.0, 1.0])
+
+    @staticmethod
+    def together(parts: list[Truth]) -> Truth:
+        fields = Truth.__dataclass_fields__
+        return Truth(*(torch.cat([getattr(p, k) for p in parts]) for k in fields))
+
+
+def targets_of(truth: dict[str, np.ndarray], rows: np.ndarray) -> Truth:
+    """The rows (past the game's end: not alive) of a game's truth
+    (:func:`truth_of`) as :class:`Truth`."""
+    n = len(truth["alive"])
+    alive = truth["alive"][rows.clip(0, n - 1)] & (rows >= 0) & (rows < n)
+    rows = rows.clip(0, n - 1)
+    count = len(rows)
+    wet = np.unpackbits(truth["wet"][rows], 1).reshape(count, WAYS, len(WATER_AT))
+    wet = wet.astype(np.float32)
+    foes, eggs, basket = (
+        truth[k][rows].astype(np.float32) for k in ("foes", "eggs", "basket")
+    )
+    ways = np.arange(WAYS) * 360.0 / WAYS
+    rings = len(NEAR) - 1
+    things = np.zeros((count, WAYS, 3 * rings + 2), np.float32)
+
+    def spread(way, there):  # [..., WAYS]
+        off = (np.nan_to_num(way)[..., None] - ways + 180) % 360 - 180
+        return np.exp(-0.5 * (off / SPREAD) ** 2) * there[..., None]
+
+    def put(way, distance, there, first):
+        near = spread(way, there)
+        for k in range(rings):
+            within = (distance >= NEAR[k]) & (distance < NEAR[k + 1])
+            things[:, :, first + k] = (near * within[..., None]).max(1)
+
+    kind = np.nan_to_num(foes[..., 2], nan=-1)
+    lesser, boss = (kind >= 0) & (kind < LESSERS), kind > LESSERS
+    egg = np.isfinite(eggs[..., 0])
+    with np.errstate(invalid="ignore"):
+        put(foes[..., 0], foes[..., 1], lesser, 0)
+        put(foes[..., 0], foes[..., 1], boss, rings)
+        put(eggs[..., 0], eggs[..., 1], egg, 2 * rings)
+        near = basket[:, 1] < BASKET_NEAR
+    where = spread(basket[:, 0], np.isfinite(basket[:, 0]))
+    things[:, :, -2] = where * near[:, None]
+    things[:, :, -1] = where * ~near[:, None]
+    ground = truth["places"][rows].astype(np.float32).reshape(count, -1, 2)
+    xy = np.concatenate(
+        [ground, foes[..., 3:5], eggs[..., 2:4], basket[:, None, 2:]], 1
+    )
+    what = [
+        wet.reshape(count, -1).astype(np.int64),
+        np.where(lesser, 2, np.where(boss, 3, -1)),
+        np.where(egg, 4, -1),
+        np.where(np.isfinite(basket[:, :1]), 5, -1),
+    ]
+    what = np.concatenate(what, 1).astype(np.int64)
+    xy = np.nan_to_num(xy, nan=9.0)
+    half, top, bottom = FIGURE_BOX
+    hidden = (np.abs(xy[..., 0]) < half) & (xy[..., 1] > top) & (xy[..., 1] < bottom)
+    what[~(np.abs(xy) < 0.97).all(-1) | (hidden & (what < 2)) | ~alive[:, None]] = -1
+    return Truth(
+        torch.from_numpy(alive),
+        torch.from_numpy(np.concatenate([wet, things], -1)),
+        torch.from_numpy(wet),
+        torch.from_numpy(xy),
+        torch.from_numpy(what),
+    )
+
+
+# The heads
+
+
+class PlacesHead(nn.Module):
+    """What is at places of the picture (:data:`KINDS`, logits), off the
+    trunk's map there."""
+
+    def __init__(self, channels: int, hidden: int = 128):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.LayerNorm(channels),
+            nn.Linear(channels, hidden),
+            nn.GELU(),
+            nn.Linear(hidden, len(KINDS)),
+        )
+
+    def forward(self, cells: torch.Tensor, xy: torch.Tensor) -> torch.Tensor:
+        """``[N, P, len(KINDS)]`` for the map ``cells`` ``[N, C, rows, cols]``
+        at ``xy`` ``[N, P, 2]`` (-1 to 1)."""
+        with torch.autocast(cells.device.type, enabled=False):
+            at = F.grid_sample(cells.float(), xy[:, None].float(), align_corners=False)
+            return self.net(at[:, :, 0].transpose(1, 2))
+
+
+class RoundHead(nn.Module):
+    """What is round the player (logits ``[N, WAYS, SAID]``) from all that a
+    window's transformer gives ``[N, T, width]``: a query a way, which look at
+    the window and at one another."""
+
+    def __init__(self, width: int, hidden: int = 256, layers: int = 2):
+        super().__init__()
+        self.project = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, hidden))
+        self.ways = nn.Parameter(torch.randn(1, WAYS, hidden) * 0.02)
+        layer = nn.TransformerDecoderLayer(
+            hidden, 8, 2 * hidden, 0.1, "gelu", batch_first=True, norm_first=True
+        )
+        self.body = nn.TransformerDecoder(layer, layers)
+        self.out = nn.Sequential(nn.LayerNorm(hidden), nn.Linear(hidden, SAID))
+
+    def forward(self, window: torch.Tensor) -> torch.Tensor:
+        ways = self.ways.expand(len(window), -1, -1)
+        return self.out(self.body(ways, self.project(window))).float()
+
+
+# What they are graded by
+
+
+FRONT = 45.0
+"""Degrees to either side of where the camera looks that are on the screen: an
+enemy or an egg past them counts a tenth (it may have been seen)."""
+
+
+def round_loss(said: torch.Tensor, truth: Truth) -> torch.Tensor:
+    """The cross-entropy of :class:`RoundHead`'s logits, over the rows alive."""
+    water, things = len(WATER_AT), SAID - len(WATER_AT) - 2
+    way = torch.arange(WAYS, device=said.device) * 360.0 / WAYS
+    front = ((way + 180) % 360 - 180).abs() <= FRONT
+    weight = said.new_ones(WAYS, SAID)
+    weight[:, water : water + things] = torch.where(front, 1.0, 0.1)[:, None]
+    rare = said.new_tensor([3.0] * water + [4.0] * (SAID - water))
+    each = F.binary_cross_entropy_with_logits(
+        said, truth.said, pos_weight=rare, reduction="none"
+    )
+    each = (each * weight).sum((1, 2)) / weight.sum()
+    alive = truth.alive.float()
+    return (each * alive).sum() / alive.sum().clamp(min=1)
+
+
+def nowhere(truth: Truth, count: int) -> Truth:
+    """The rows with ``count`` random places of the picture more."""
+    n, device = len(truth.xy), truth.xy.device
+    places = (torch.rand(n, count, 2, device=device) * 2 - 1) * 0.95
+    kind = torch.full((n, count), -1, device=device)
+    xy, kinds = torch.cat([truth.xy, places], 1), torch.cat([truth.kind, kind], 1)
+    return Truth(truth.alive, truth.said, truth.wet, xy, kinds)
+
+
+def places_loss(logits: torch.Tensor, truth: Truth, count: int) -> torch.Tensor:
+    """The cross-entropy of :class:`PlacesHead`'s logits at ``truth.xy``, the
+    last ``count`` of which are random places (:func:`nowhere`): water against
+    ground where the ground is, each thing against the others and against the
+    random places that have none near."""
+    kind, xy = truth.kind, truth.xy
+    things = len(WATER_AT) * WAYS
+    known = kind[:, things:-count] >= 2
+    off = (xy[:, -count:, None] - xy[:, None, things:-count]).abs()
+    clear = (off > off.new_tensor([0.12, 0.2])).any(-1) | ~known[:, None]
+    empty = clear.all(-1) & truth.alive[:, None]
+    kind = torch.cat([kind[:, :-count], torch.where(empty, len(KINDS) + 1, -1)], 1)
+
+    def graded(k, where, there, rare):
+        each = F.binary_cross_entropy_with_logits(
+            logits[..., k],
+            there.float(),
+            pos_weight=logits.new_tensor(rare),
+            reduction="none",
+        )
+        return (each * where).sum() / where.sum().clamp(min=1)
+
+    loss = graded(0, (kind == 0) | (kind == 1), kind == 1, 4.0)
+    for k in range(1, len(KINDS)):
+        loss = loss + 0.5 * graded(k, kind >= 2, kind == k + 1, 3.0)
+    return loss
+
+
+PIXELS_A_DEGREE = 7.237 / 3.0
+"""The labels' pixels of a degree the camera turns to the left (negative: to the
+right)."""
+
+SEA_FRAMES = 30
+"""The frames of a plan that must not lead into the water: a second."""
+
+PACE = 0.2
+"""How far a full push goes a frame (6 units a second: between a walk and a
+swim)."""
+
+
+def wetness(wet: torch.Tensor, x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+    """How much water is at places round the player, ``x`` to the right of
+    where the camera looks and ``y`` ahead (``[N, ...]``, units), between the
+    ways and distances of ``wet`` ``[N, WAYS, len(WATER_AT)]``; none where the
+    player stands."""
+    n, shape = len(wet), x.shape
+    x, y = x.reshape(n, -1), y.reshape(n, -1)
+    full = torch.cat([wet.new_zeros(n, WAYS, 1), wet], -1)
+    at = wet.new_tensor((0.0, *WATER_AT))
+    r = (x.square() + y.square() + 1e-6).sqrt().clamp(max=WATER_AT[-1] - 1e-3)
+    way = torch.atan2(x, y + 1e-6) * WAYS / (2 * math.pi)
+    j = torch.searchsorted(at, r.detach().contiguous(), right=True) - 1
+    out = (r - at[j]) / (at[j + 1] - at[j])
+    k = way.detach().floor()
+    side = way - k
+    k = k.long()
+
+    def look(a, b):
+        return full.flatten(1).gather(1, (a % WAYS) * full.shape[-1] + b)
+
+    near = look(k, j) * (1 - side) + look(k + 1, j) * side
+    far = look(k, j + 1) * (1 - side) + look(k + 1, j + 1) * side
+    return (near * (1 - out) + far * out).view(shape)
+
+
+def into_water(plans: torch.Tensor, scores: torch.Tensor, truth: Truth) -> torch.Tensor:
+    """How much of what the plans may do next goes into the water: each plan's
+    path over its first :data:`SEA_FRAMES` frames at :data:`PACE`, the camera
+    turning as it says, the water on it (the wettest place of each), by the
+    plan's chance, over the rows alive with some water near. The plans' ways
+    and their chances learn from it; how hard they push does not, for standing
+    still would be the easiest way out of it, nor do their turns."""
+    stick = plans[..., :SEA_FRAMES, :2].float()
+    turn = plans[..., :SEA_FRAMES, 2].float().detach()
+    turned = torch.cumsum(turn, -1) - turn
+    left = torch.deg2rad(turned / PIXELS_A_DEGREE)
+    push = stick.norm(dim=-1, keepdim=True)
+    stick = stick / push.clamp(min=1e-3) * push.detach().clamp(max=1.0)
+    x = stick[..., 0] * left.cos() - stick[..., 1] * left.sin()
+    y = stick[..., 0] * left.sin() + stick[..., 1] * left.cos()
+    wet = wetness(truth.wet, torch.cumsum(x, -1) * PACE, torch.cumsum(y, -1) * PACE)
+    each = (torch.softmax(scores.float(), -1) * wet.amax(-1)).sum(-1)
+    near = (truth.wet[:, :, :4].amax((1, 2)) > 0) & truth.alive
+    return (each * near).sum() / near.sum().clamp(min=1)
+
+
+# The films
+
+
+class Lessons:
+    """The filmed games of a folder that :func:`make` wrote, read piece after
+    piece for ever (``length`` positions each, a third of a second between
+    them, ten a second, with the ``frames - 1`` frames before each), in another
+    order each time round."""
+
+    def __init__(self, folder: Path, length: int, frames: int, size, seed: int):
+        self.folder = Path(folder)
+        self.games = json.loads((self.folder / "games.json").read_text())
+        self.names = [g["name"] for g in self.games]
+        self.length, self.frames, self.size = length, frames, size
+        self.rng = np.random.default_rng(seed)
+        self.truth: dict[int, dict] = {}
+        self.clips = self.endless()
+
+    def endless(self):
+        while True:
+            clips = []
+            for k, game in enumerate(self.games):
+                first, last = game["alive"]  # the rows between which it is played
+                start = first - int(self.rng.integers(0, self.length // 2 + 1))
+                clips += [
+                    Clip(k, 2 + EVERY * max(row, 0), self.length)
+                    for row in range(start, last - self.length // 4, self.length)
+                ]
+            for k in self.rng.permutation(len(clips)):
+                yield clips[k]
+
+    def pieces(self, workers: int = 1, ahead: int = 2):
+        """``(frames, truth)`` of piece after piece: the film's frames as a
+        reader of clips hands them over and :class:`Truth` of each position."""
+
+        def source(clip):
+            return Path(self.games[clip.track]["video"]), clip.first / 30.0
+
+        reader = ClipReader(self.clips, source, workers, ahead, self.size, self.frames)
+        for clip, frames, got in reader:
+            rows = (clip.first - 2) // EVERY + np.arange(self.length)
+            rows[got:] = -1
+            yield frames, targets_of(self.of(clip.track), rows)
+
+    def of(self, game: int) -> dict:
+        """A game's truth, the last few kept."""
+        if game not in self.truth:
+            if len(self.truth) >= 32:
+                self.truth.pop(next(iter(self.truth)))
+            with np.load(self.folder / f"{self.names[game]}.npz") as z:
+                self.truth[game] = {k: z[k] for k in z.files}
+        return self.truth[game]
+
+
+class Lesson:
+    """A step's lesson: the newest piece read as the policy reads a game, its
+    windows of ``context`` positions; and ``moments`` single pictures out of the
+    last few pieces, each a window that shows nothing else (half of them the
+    reader's tokens alone), from which the trunk learns."""
+
+    KEPT = 8
+    """Pieces the moments are taken from."""
+
+    def __init__(self, lessons: Lessons, moments: int, seed: int, tint: bool = True):
+        self.moments = moments
+        self.tint = tint
+        self.gen = torch.Generator().manual_seed(seed)
+        self.pieces = lessons.pieces()
+        self.kept: deque = deque(maxlen=self.KEPT)
+
+    def next(self, model, device) -> dict[str, torch.Tensor]:
+        """The losses of the next one: ``round``, ``places`` and ``sea``."""
+        c = model.config
+        planes, truth = next(self.pieces)
+        self.kept.append((torch.from_numpy(planes), truth))
+        rgb, mine = self.shown([(planes, truth, None)], c, device)
+        with torch.no_grad(), torch.autocast(device.type, torch.bfloat16):
+            tokens, newest = model.pixel_parts(rgb)
+            route = weapon_route(model, tokens)
+            tokens = model.fuse(tokens[None], {})
+        windows = clip_windows(tokens, c.context, 2)[0]
+        ends = torch.arange(len(windows), device=device) * 2 + c.context - 1
+        n = max(1, self.moments // len(self.kept))
+        some = []
+        for frames, t in self.kept:
+            alive = torch.nonzero(t.alive)[:, 0]
+            if len(alive):
+                pick = torch.randint(len(alive), (n,), generator=self.gen)
+                some.append((frames.numpy(), t, alive[pick]))
+        out = {"places": torch.zeros((), device=device)}
+        with torch.autocast(device.type, torch.bfloat16):
+            views, looks = windows, None if newest is None else newest[ends]
+            truths = [mine.take(ends)]
+            routes = [None if route is None else route[ends]]
+            if some:
+                rgb, theirs = self.shown(some, c, device)
+                asked = nowhere(theirs, NOWHERE)
+                token, look, places = self.seen(model, rgb, asked.xy)
+                out["places"] = places_loss(places, asked, NOWHERE)
+                routes.append(weapon_route(model, token, alone=True))
+                token = model.fuse(token[None], {})[0]
+                view = token[:, None].expand(-1, c.context, -1).to(views.dtype)
+                if look is not None and model.blank is not None:
+                    dark = torch.arange(len(rgb), device=device) % 2 == 1
+                    blank = model.blank.to(view.dtype)
+                    view = torch.where(dark[:, None, None], blank, view)
+                views = torch.cat([views, view])
+                if look is not None:
+                    looks = torch.cat([looks, look.to(looks.dtype)])
+                truths.append(theirs)
+            states, said = model.window_states(
+                views, looks, weapon=torch.cat(routes) if route is not None else None
+            )
+            outputs = model.direct_outputs(states)
+        truth = Truth.together(truths)
+        out["round"] = round_loss(said, truth)
+        if "plans" in outputs:
+            out["sea"] = into_water(outputs["plans"], outputs["scores"], truth)
+        return out
+
+    def shown(self, parts: list, c, device) -> tuple[torch.Tensor, Truth]:
+        """Pictures of pieces (``frames, truth, rows``; None: every position) as
+        the policy reads them, each piece in a light of its own and half of them
+        mirrored, and their truth."""
+        pictures, truths = [], []
+        for frames, truth, rows in parts:
+            rows = torch.arange(len(truth.alive)) if rows is None else rows
+            at = rows[:, None] * EVERY + torch.arange(c.pixel_frames)
+            some = torch.from_numpy(frames)[at.flatten()].to(device, non_blocking=True)
+            rgb = rgb_frames(some, inplace=True)
+            truth = truth.take(rows).to(device)
+            if torch.rand((), generator=self.gen) < 0.5:
+                mirror_(rgb)
+                truth.mirror_()
+            if self.tint:
+                tint_(rgb, self.gen)
+            shape = (len(rows), c.pixel_frames, *rgb.shape[1:])
+            pictures.append(rgb.view(shape) if c.pixel_frames > 1 else rgb)
+            truths.append(truth)
+        return torch.cat(pictures), Truth.together(truths)
+
+    def seen(self, model, rgb: torch.Tensor, xy: torch.Tensor):
+        """The policy's tokens of single pictures, with gradients, and what its
+        trunk's map says of the places ``xy`` of each."""
+        eye = model.frame_encoder
+
+        def look(frames, xy):
+            cells = eye.cells_of(frames)
+            return eye.read(cells), model.places_head(cells, xy)
+
+        out, places = checkpoint(look, rgb, xy, use_reentrant=False)
+        token, newest = model.eye_parts(out, see=False)
+        return token, newest, places
+
+
+NOWHERE = 24
+"""Random places a picture is asked about beside those that hold something."""
+
+
+def weapon_route(model, tokens: torch.Tensor, alone: bool = False):
+    """long ``[N]``: the expert of each of a game's positions, by the class its
+    weapon head is surest of over all of them, or with ``alone`` over each
+    position's own (None: no experts)."""
+    if model.experts is None:
+        return None
+    with torch.no_grad():
+        probs = torch.softmax(model.weapon_head(tokens.float()).float(), -1)
+        if not alone:
+            probs = probs.mean(0, keepdim=True).expand(len(tokens), -1)
+        return probs.argmax(-1)
+
+
+# Making them
+
+
+def _one(job: tuple) -> dict | None:
+    name, folder, out, stage = job
+    from agentzero.rl.jobs import read_rows
+    from agentzero.rl.terrain import Terrain
+
+    shown = np.fromfile(Path(folder) / "video-01.frames.bin", "<u4")
+    truth = truth_of(read_rows(Path(folder)), shown, Terrain.load(stage))
+    if truth is None or truth["alive"].sum() < 30:
+        return None
+    np.savez_compressed(Path(out) / f"{name}.npz", **truth)
+    alive = np.flatnonzero(truth["alive"])
+    ends = [int(alive[0]), int(alive[-1]) + 1]
+    video = str((Path(folder) / "video-01.mkv").resolve())
+    return {"name": name, "video": video, "alive": ends, "rows": len(alive)}
+
+
+def make(runs: list[Path], out: Path, terrain: Path, workers: int, hold: int) -> dict:
+    """The truth of every filmed game of the harness's runs (their ``jobs``
+    folders, which may be anywhere under ``runs``) into ``out``, and
+    ``games.json`` beside it; every ``hold``-th game of a run is left out of
+    that and named in ``held.json`` instead, to be asked about."""
+    out.mkdir(parents=True, exist_ok=True)
+    jobs, seen = [], set()
+    for root in runs:
+        for link in sorted(root.glob("**/jobs")):
+            real = link.resolve()
+            if real in seen or not real.is_dir():
+                continue
+            seen.add(real)
+            run = str(link.parent.relative_to(root)).replace("/", "+")
+            for folder in sorted(real.iterdir()):
+                parts = ("video-01.mkv", "video-01.frames.bin", "state.bin")
+                if all((folder / p).exists() for p in parts):
+                    name = f"{run}+{folder.name}" if run != "." else folder.name
+                    jobs.append((name, str(folder), str(out), str(terrain)))
+    with ProcessPoolExecutor(workers) as pool:
+        games = [g for g in pool.map(_one, jobs, chunksize=4) if g]
+    held = games[::hold] if hold else []
+    kept = [g for g in games if g not in held]
+    (out / "games.json").write_text(json.dumps(kept, indent=1))
+    (out / "held.json").write_text(json.dumps(held, indent=1))
+    hours = [sum(g["rows"] for g in part) / 36000 for part in (kept, held)]
+    return {
+        "games": len(kept),
+        "hours": hours[0],
+        "held": len(held),
+        "held_h": hours[1],
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    making = commands.add_parser("make", help="the truth of the harness's films")
+    making.add_argument("--runs", type=Path, nargs="+", required=True)
+    making.add_argument("--terrain", type=Path, required=True, help="the stage's .npz")
+    making.add_argument("--out", type=Path, required=True)
+    making.add_argument("--workers", type=int, default=8)
+    making.add_argument("--hold", type=int, default=30, help="1 of so many kept back")
+    args = parser.parse_args()
+    print(make(args.runs, args.out, args.terrain, args.workers, args.hold))
+
+
+if __name__ == "__main__":
+    main()

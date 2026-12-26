@@ -299,10 +299,11 @@ class RunningNorm(nn.Module):
         self.register_buffer("var", torch.ones(shape))
         self.register_buffer("seen", torch.zeros(()))
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, see: bool = True) -> torch.Tensor:
+        """``x`` normed; ``see``: these pictures count in the statistics."""
         with torch.autocast(x.device.type, enabled=False):
             x = x.float()
-            if self.training and torch.is_grad_enabled():
+            if see and self.training and torch.is_grad_enabled():
                 self.see(x.detach().flatten(0, -1 - self.mean.dim()))
             return (x - self.mean) / (self.var + 1e-6).sqrt()
 
@@ -371,6 +372,7 @@ class FrameEncoder(nn.Module):
         self.motion_scale = motion_scale
         self.width = width
         self.trunk, channels = make_trunk(trunk, imagenet, pretrained)
+        self.channels = channels
         if frames > 1:  # the frame, then its differences: those weights at zero
             old = self.trunk[0]
             stem = nn.Conv2d(
@@ -443,8 +445,16 @@ class FrameEncoder(nn.Module):
     def encode(self, frames: torch.Tensor) -> torch.Tensor:
         """``[N, 3, H, W]`` (or ``[N, frames, 3, H, W]``) uint8 -> ``[N,
         outputs]``."""
+        return self.read(self.cells_of(frames))
+
+    def cells_of(self, frames: torch.Tensor) -> torch.Tensor:
+        """The trunk's map ``[N, channels, rows, cols]`` of frames as
+        :meth:`encode` takes them."""
         x = self.stem_input(frames).contiguous(memory_format=torch.channels_last)
-        x = self.trunk(x)
+        return self.trunk(x)
+
+    def read(self, x: torch.Tensor) -> torch.Tensor:
+        """The encodings ``[N, outputs]`` of the trunk's maps."""
         if self.position is not None:
             x = x + self.position.to(x.dtype)
         token = self.out(self.cells(x).flatten(1).float())
@@ -457,8 +467,7 @@ class FrameEncoder(nn.Module):
     def looks(self, frames: torch.Tensor) -> torch.Tensor:
         """float ``[N, heads, queries, cells]``: where the reader's queries
         look on frames as :meth:`encode` takes them."""
-        x = self.stem_input(frames).contiguous(memory_format=torch.channels_last)
-        x = self.trunk(x)
+        x = self.cells_of(frames)
         if self.position is not None:
             x = x + self.position.to(x.dtype)
         return self.reader.weights(x)
