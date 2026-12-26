@@ -406,8 +406,9 @@ but the coach's (below).
 - `PlacesHead` says what is at a place of the trunk's map: water, a lesser, a
   boss, an egg, the basket.
 - `RoundHead` says what is round the player, 24 ways: water at six distances,
-  enemies and eggs in three rings, the basket. It reads the whole window's
-  transformer, so the water behind has to be remembered.
+  enemies and eggs in three rings, the basket. It first read the whole window's
+  transformer, which had to remember the water behind; since 26 December each
+  picture draws a map of its own and those are laid over one another (below).
 - `Told` adds what the head said to the state the plans are read from, zero at
   first: a run resumed with the lessons starts as it was.
 - `wet_ahead` is the chance that each of its plans leads into the water by what
@@ -516,6 +517,40 @@ second (chance in brackets):
 
 The player often goes past or around an enemy that the rules back off from. So
 the recordings stay the larger part of the training and the rules' weight small.
+
+**A trial** (the night to 26 December). A copy of ev13r4 learnt 2,000 steps from
+the lessons alone, the rules' hands at full weight. Offline it had learnt them:
+the way at 0.79 of the moments (0.47 before), ZR at 0.93, ZL at 0.98 (the area
+under the curve). In ten games it lived 11.4 s (its start 3.3 s), 6 drowned (10)
+and nobody was hit: it hardly fired. Three things were wrong.
+
+- Its start was the run's weights of one step, not their running average, which
+  is what every epoch is played with.
+- With no recordings in its steps it forgot them: on the player's films its
+  likeliest plan led into the water at 0.30 of the moments, the run's at 0.10.
+- *Its map was dead in play.* It gave water within 5 units 0.08 where there was
+  some and 0.08 where there was none, the run's own as well.
+
+**The map is drawn from the picture** (`policy/around.py`). The trunk of that same
+copy told water from ground at a place of the picture at 0.98. Which place that is,
+as seen by the player, is geometry: the camera stands 6.2 units behind and above,
+and its pitch says where the ground at any way and distance lies in the picture.
+The transformer had only a few summed-up tokens to learn that from. Now it is
+given:
+
+- `Rays` reads the camera's pose off the rows of the trunk's map, looks at the
+  cells where the ground (and what stands on it) must be at 24 ways and 11
+  distances, and says what is there: a map of each picture.
+- It also reads how the player stepped and the camera turned since the picture
+  before. The trunk is not taught by that: what its own hands just did is what a
+  policy copies instead of looking.
+- `RoundHead` lays the maps of the window's 80 pictures over one another by those
+  steps, so that water stays where it was after it has left the screen, and a small
+  network makes of them what the policy is told.
+
+What such a memory could tell at best, each picture's map and step taken from the
+truth: the ways that lead to water within 5 units at 0.98 to 0.99, with steps wrong
+by 30% at 0.95 to 0.97, the newest picture alone at 0.89 to 0.94.
 
 ```bash
 # The truth of every filmed game under runs/rl (a minute), then a run with it

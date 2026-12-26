@@ -41,6 +41,7 @@ from agentzero.policy.lessons import (
     places_loss,
     round_loss,
     shore_at,
+    spots_loss,
     targets_of,
     truth_of,
     waters,
@@ -146,10 +147,17 @@ def test_the_truth_is_told_from_where_the_camera_looks():
     assert abs(x) < 1e-3 and 0 < y < 0.5  # straight ahead, below the camera's level
     assert t.xy[0, kinds.index(2), 0] > 0.2  # to the right in the picture too
     assert (t.kind[2:] == -1).all()
+    # each thing and its size there
+    spot = {int(k): v for *v, k in t.spots[0].tolist()}
+    assert set(spot) == {-1, 2, 3, 4, 5}
+    assert spot[3][:2] == pytest.approx([x, y], abs=1e-3)
+    assert spot[3][2] == pytest.approx(1 / (13 * 0.522), abs=0.01)  # 13 off the camera
     # what the stage hides is in no place of the picture, but still round the player
     fog = Beach()
     fog.sight = 10.0
     hidden = targets_of(truth_of(rows, shown, fog), np.zeros(1, int))
+    spot = {int(k): v for *v, k in hidden.spots[0].tolist()}
+    assert set(spot) == {-1, -2, 2, 4}  # something is where the boss was
     assert torch.equal(hidden.said, t.said[:1])
     assert (hidden.kind[0] == 3).sum() == 0 and (hidden.kind[0] == 2).sum() == 1
     assert (hidden.kind[0] >= 0).sum() < (t.kind[0] >= 0).sum()
@@ -283,7 +291,8 @@ def test_the_ground_is_in_the_picture_where_the_camera_shows_it():
     truth = truth_of([one], np.zeros(3), Endless())
     t = targets_of(truth, np.zeros(1, int))
     assert t.pose[0].tolist() == pytest.approx([-20, 6.2, 4.2], abs=0.02)
-    xy, there = in_picture(t.pose, *places_round(WATER_AT))
+    right, ahead = places_round(WATER_AT)
+    xy, there, _ = in_picture(t.pose, right[None], ahead[None])
     places = torch.from_numpy(truth["places"][:1].astype(np.float32)).view(
         1, WAYS, -1, 2
     )
@@ -313,7 +322,8 @@ def truth_with(shore: torch.Tensor) -> Truth:
     alive = torch.ones(n, dtype=torch.bool)
     hands = next_inputs({}, np.arange(n), alive.numpy())
     unknown = torch.full((n, 3), torch.nan)
-    return Truth(alive, said, shore, xy, kind, *hands, unknown, unknown)
+    nothing = torch.full((n, 19, 4), -1.0)
+    return Truth(alive, said, shore, xy, kind, *hands, unknown, unknown, nothing)
 
 
 def plan(x: float, y: float, turn: float = 0.0) -> torch.Tensor:
@@ -375,6 +385,29 @@ def test_live_play_shuns_the_plan_its_own_map_shows_in_the_water():
 
     assert chosen(right, 0.0) == chosen(left, 0.0)
     assert (chosen(right, 100.0), chosen(left, 100.0)) == (1, 0)
+
+
+def test_every_cell_says_whether_it_shows_an_enemy():
+    truth = truth_of([row(0, salmonids=[thing(-3.0, 3.0)])], np.zeros(3), Beach())
+    t = targets_of(truth, np.zeros(1, int))
+    u, v = t.xy[0, 144].tolist()
+    logits = torch.full((1, 23 * 40, len(KINDS)), -8.0)
+    empty = spots_loss(logits, t, (23, 40))
+    column, line = int((u + 1) * 20), int((v + 1) * 11.5)
+    near = [(line + i) * 40 + column + j for i in (-1, 0, 1) for j in (-1, 0, 1)]
+    logits[0, near, 1] = 8.0
+    found = spots_loss(logits, t, (23, 40))
+    assert found < 0.3 * empty
+    logits[0, 40 * 3 + 5, 1] = 8.0  # one more, where there is none
+    assert spots_loss(logits, t, (23, 40)) > found + 0.1
+    logits[0, 40 * 3 + 5, 1] = -8.0
+    logits[0, near, 1], logits[0, near, 2] = -8.0, 8.0  # a boss, it says
+    assert spots_loss(logits, t, (23, 40)) > empty
+    # mirrored, the enemy is on the other side
+    t.mirror_()
+    mirrored = logits.unflatten(1, (23, 40)).flip(2).flatten(1, 2)
+    mirrored[..., 1], mirrored[..., 2] = mirrored[..., 2].clone(), -8.0
+    assert spots_loss(mirrored, t, (23, 40)) == pytest.approx(float(found), rel=0.1)
 
 
 def test_the_heads_losses_are_least_at_the_truth():

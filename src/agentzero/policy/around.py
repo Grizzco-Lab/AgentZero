@@ -107,11 +107,16 @@ class PlacesHead(nn.Module):
             nn.Linear(hidden, len(KINDS)),
         )
 
-    def forward(self, cells: torch.Tensor, xy: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self, cells: torch.Tensor, xy: torch.Tensor | None = None
+    ) -> torch.Tensor:
         """``[N, P, len(KINDS)]`` for the map ``cells`` ``[N, C, rows, cols]``
-        at ``xy`` ``[N, P, 2]`` (-1 to 1)."""
+        at ``xy`` ``[N, P, 2]`` (-1 to 1); without, at every cell, row after row."""
         with torch.autocast(cells.device.type, enabled=False):
-            return self.net(cells_at(cells.float(), xy.float()))
+            cells = cells.float()
+            if xy is None:
+                return self.net(cells.flatten(2).transpose(1, 2))
+            return self.net(cells_at(cells, xy.float()))
 
 
 def cells_at(cells: torch.Tensor, xy: torch.Tensor) -> torch.Tensor:
@@ -131,21 +136,23 @@ def places_round(distances, device=None) -> tuple[torch.Tensor, torch.Tensor]:
 
 def in_picture(
     pose: torch.Tensor, right: torch.Tensor, ahead: torch.Tensor, up: float = 0.0
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """Where the places ``right`` and ``ahead`` of the player (``[...]``), ``up``
-    above their feet, are in the pictures of cameras in ``pose`` ``[N, 3]``: ``[N,
-    ..., 2]`` from -1 to 1, right and down, and whether they lie in it."""
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Where places ``right`` and ``ahead`` of the player (``[N, ...]``, or ``[1,
+    ...]`` for the same ones), ``up`` above their feet, are in the pictures of cameras
+    in ``pose`` ``[N, 3]``: ``[N, ..., 2]`` from -1 to 1, right and down; whether they
+    lie in it; and how far off the camera they are."""
     pitch, behind, high = (
-        v.view(-1, *(1,) * right.dim()) for v in pose.float().unbind(-1)
+        v.view(-1, *(1,) * (right.dim() - 1)) for v in pose.float().unbind(-1)
     )
     pitch = torch.deg2rad(pitch)
     y, z = up - high, ahead + behind
     depth = y * pitch.sin() + z * pitch.cos()
     rise = y * pitch.cos() - z * pitch.sin()
     there = depth > 0.3
-    depth = depth.clamp(min=0.3) * TAN_HALF_FOV
-    xy = torch.stack([right / depth / ASPECT, -rise / depth], -1)
-    return xy, there & (xy.abs() < 1).all(-1)
+    depth = depth.clamp(min=0.3)
+    far = depth * TAN_HALF_FOV
+    xy = torch.stack([right / far / ASPECT, -rise / far], -1)
+    return xy, there & (xy.abs() < 1).all(-1), depth
 
 
 class Rays(nn.Module):
@@ -200,8 +207,8 @@ class Rays(nn.Module):
         self.body = nn.TransformerDecoder(layer, 2)
         self.out = nn.Sequential(nn.LayerNorm(hidden), nn.Linear(hidden, SAID))
         right, ahead = places_round(ASKED)
-        self.register_buffer("right", right, persistent=False)
-        self.register_buffer("ahead", ahead, persistent=False)
+        self.register_buffer("right", right[None], persistent=False)
+        self.register_buffer("ahead", ahead[None], persistent=False)
         for name, start, scale in (
             ("pose", POSE, POSE_SCALE),
             ("move", (0.0,) * 3, MOVE_SCALE),
@@ -231,7 +238,7 @@ class Rays(nn.Module):
             cells = cells.float()
             parts = []
             for up in (0.0, BODY):
-                xy, there = in_picture(pose, self.right, self.ahead, up)
+                xy, there, _ = in_picture(pose, self.right, self.ahead, up)
                 xy = xy.detach().clamp(-1, 1)
                 at = cells_at(cells, xy.flatten(1, 2))
                 look = torch.cat([self.cell(at), self.places.net(at)], -1)

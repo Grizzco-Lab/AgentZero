@@ -1205,7 +1205,7 @@ def make_optimizer(
 LESSON_PARTS = ("round_head.", "round_in.", "frame_encoder.rays.")
 """The parameters of ``--lessons`` (:mod:`agentzero.policy.lessons`)."""
 
-LESSON_LOSSES = ("round", "places", "now", "pose", "moved")
+LESSON_LOSSES = ("round", "places", "spots", "now", "pose", "moved")
 """What a lesson teaches the eye (:meth:`~agentzero.policy.lessons.Lesson.next`)."""
 
 NEW_PARTS = ("idm_proj.", "encoder.", "flow.", "motion_head.", *LESSON_PARTS)
@@ -2378,6 +2378,7 @@ def main() -> None:
                     + (
                         f"lessons {row['loss_lesson_round']:.3f} round, "
                         f"{row['loss_lesson_places']:.3f} places, "
+                        f"{row['loss_lesson_spots']:.3f} spots, "
                         f"{row['loss_lesson_now']:.3f} each picture's, "
                         f"{row['loss_lesson_pose']:.3f} pose, "
                         f"{row['loss_lesson_moved']:.3f} steps, "
