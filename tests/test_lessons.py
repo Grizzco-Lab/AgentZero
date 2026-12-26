@@ -12,7 +12,10 @@ import torch
 from test_ev13 import EV13, ev13_model
 from test_pixels import SIZE, make_video
 
+from agentzero.data.controller import BUTTON_NAMES
+from agentzero.policy.events import direct_width
 from agentzero.policy.lessons import (
+    AHEAD,
     KINDS,
     NEAR,
     PACE,
@@ -24,7 +27,9 @@ from agentzero.policy.lessons import (
     Lesson,
     Lessons,
     Truth,
+    hands_of,
     into_water,
+    next_inputs,
     nowhere,
     places_loss,
     round_loss,
@@ -35,6 +40,12 @@ from agentzero.policy.lessons import (
     wet_ahead,
 )
 from agentzero.policy.pixels import PixelLive
+from agentzero.policy.totals import (
+    TOTAL_INDEX,
+    held_runs,
+    stick_vectors,
+    totals_loss,
+)
 
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 
@@ -190,7 +201,9 @@ def truth_with(shore: torch.Tensor) -> Truth:
     said = torch.zeros(n, WAYS, SAID)
     said[:, :, : len(WATER_AT)] = (shore[..., None] < torch.tensor(WATER_AT)).float()
     xy, kind = torch.zeros(n, 163, 2), torch.full((n, 163), -1)
-    return Truth(torch.ones(n, dtype=torch.bool), said, shore, xy, kind)
+    alive = torch.ones(n, dtype=torch.bool)
+    hands = next_inputs({}, np.arange(n), alive.numpy())
+    return Truth(alive, said, shore, xy, kind, *hands)
 
 
 def plan(x: float, y: float, turn: float = 0.0) -> torch.Tensor:
@@ -294,11 +307,70 @@ def test_a_policy_gains_the_heads_as_it_was_and_is_told_what_it_says():
     assert all(p.grad is None for p in told.round_head.parameters())
 
 
+def command(f: int, buttons=(), stick=(2100, 1847), mode="teacher"):
+    return {"f": f, "mode": mode, "buttons": list(buttons), "left_stick": stick}
+
+
+def taught(presents: int = 480):
+    """The commands of a teacher, its state rows and the presents filmed: it shoots
+    from present 100 on, pushes the stick to the right from 200 on, and turns the
+    camera to the left by a degree a present from 300 on."""
+    actions = [
+        command(f, ["zr"] * (f >= 100), (3600, 1847) if f >= 200 else (2100, 1847))
+        for f in range(presents)
+    ]
+    turned = np.radians(np.maximum(np.arange(presents) - 300, 0))
+    foe = [thing(-3.0, 3.0)]
+    rows = [row(f, turned[f], salmonids=foe) for f in range(0, presents, 2)]
+    return actions, rows, np.arange(0, presents, 2)
+
+
+def test_a_teachers_commands_are_labels_like_a_players():
+    actions, rows, shown = taught()
+    actions[150]["buttons"] = ["zr", "b"]  # one present alone
+    for a in actions[400:]:
+        a["mode"] = "prior"  # no longer the teacher's
+    hands = hands_of(actions, rows, shown)
+    held = np.unpackbits(hands["buttons"], 1, count=len(BUTTON_NAMES)) > 0
+    zr, b = (held[:, BUTTON_NAMES.index(n)] for n in ("zr", "b"))
+    # the first picture that shows a command is three presents after it
+    assert shown[zr.argmax()] == 104 and zr[52:].all() and not zr[:52].any()
+    assert shown[b.argmax()] == 154 and b.sum() == 1
+    assert shown[(hands["sticks"][:, 0] == 3600).argmax()] == 204
+    assert hands["turn"][100, 0] == 0
+    assert hands["turn"][200] == pytest.approx([2 * PIXELS_A_DEGREE, 0], abs=0.01)
+    assert not hands["played"][:2].any() and hands["played"][2:201].all()
+    assert not hands["played"][203:].any()
+
+    truth = truth_of(rows, shown, Beach()) | hands
+    truth["run"] = held_runs(held[:, TOTAL_INDEX])
+    t = targets_of(truth, np.array([10, 50, 60, 75]))  # pictures 32, 152, 182, 227
+    assert t.played.shape == (4, 1 + AHEAD)
+    # a chunk that runs past where the teacher plays does not count
+    assert t.played.all(1).tolist() == [True, False, False, False]
+    assert t.played[1].sum() == 201 - 152 + 1
+    t.turn = torch.nan_to_num(t.turn)
+    t.played[:] = True
+    for truth in (t, t.take(torch.arange(4))):
+        if truth is not t:
+            truth.mirror_()
+        labels = truth.labels()
+        stick = stick_vectors(labels["ahead_sticks"][:, 1:])
+        good = torch.cat([stick, labels["ahead_turn"][:, 1:]], -1)
+        plans = torch.stack([good, torch.zeros_like(good)], 1)[:, None]
+        chance = torch.zeros(4, 1, AHEAD, direct_width(totals=True, plans=True))
+        outputs = {"plans": plans, "scores": torch.zeros(4, 1, 2), "direct": chance}
+        losses = totals_loss(outputs, labels, AHEAD, 0, "forward")
+        assert losses["totals_stick"] == losses["totals_camera"] == 0
+        assert losses["totals_scores"] == pytest.approx(np.log(2))
+    assert stick[3, -1, 0] < -0.8 and labels["ahead_turn"][3, -1, 0] < -4
+
+
 def lessons_in(folder, frames: int = 240):
-    """A folder of one made-up game filmed for eight seconds."""
+    """A folder of one made-up game filmed for eight seconds, a teacher's."""
     make_video(folder / "film.mp4", frames / 30)
-    rows = [row(f, salmonids=[thing(-3.0, 3.0)]) for f in range(0, 2 * frames, 2)]
-    truth = truth_of(rows, np.arange(0, 2 * frames, 2), Beach())
+    actions, rows, shown = taught(2 * frames)
+    truth = truth_of(rows, shown, Beach()) | hands_of(actions, rows, shown)
     np.savez(folder / "one.npz", **truth)
     game = {"name": "one", "video": str(folder / "film.mp4"), "alive": [0, 79]}
     (folder / "games.json").write_text(json.dumps([game]))
@@ -324,6 +396,12 @@ def test_a_lesson_reads_the_films_and_teaches_the_trunk(tmp_path):
     assert model.frame_encoder.reader.queries.grad.abs().sum() > 0
     assert model.plan_head.weight.grad is None  # nothing teaches it where to go
     assert torch.equal(model.reader_norm.seen, before)  # its films are not the players'
+    # with a teacher's hands
+    hands = (model.config.direct, 0, model.config.totals)
+    out = Lesson(lessons, 6, 0, hands=hands).next(model, torch.device("cpu"))
+    assert out["hands"] > 0 and not out["hands_stick"].requires_grad
+    out["hands"].backward()
+    assert model.plan_head.weight.grad.abs().sum() > 0
 
 
 def test_a_resumed_run_gains_the_lessons_with_its_optimizer_state():

@@ -30,9 +30,17 @@ them what is there, not what the one who played did:
   plans within 500 steps to curl up on the spot (the stick turning 52 degrees a
   frame, a player's 4.5), which keeps out of the water too and needs no eye.
 
+**The hands** (:func:`hands_of`, ``--hands-weight``): some of the games were
+played by a teacher, a bot that plays from the game's memory. What it did next
+is graded as what the players of the recordings did, over the same windows and
+single pictures: what to do with an enemy behind, an empty tank or the water
+near, which good players' recordings hold little of and the policy's own games
+are full of.
+
 A game's truth is one file (:func:`truth_of`, ``python -m
 agentzero.policy.lessons make``) of a row every third frame of its film, the
-policy's own ten a second; the films stay where they are.
+policy's own ten a second, and its teacher's inputs of every frame; the films
+stay where they are.
 """
 
 import argparse
@@ -40,7 +48,7 @@ import json
 import math
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -49,6 +57,7 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
+from agentzero.data.controller import BUTTON_NAMES
 from agentzero.policy import pixels
 from agentzero.policy.pixels import (
     EVERY,
@@ -58,6 +67,13 @@ from agentzero.policy.pixels import (
     mirror_,
     rgb_frames,
     tint_,
+)
+from agentzero.policy.totals import (
+    TOTAL_BUTTONS,
+    TOTAL_INDEX,
+    held_runs,
+    on_device,
+    totals_loss,
 )
 
 WAYS = 24
@@ -104,6 +120,20 @@ WAVE_FRAMES = 6000
 COUNTDOWN = 816
 """Frames from where the harness hands a game over, the player on the ground,
 to its first wave's beginning."""
+
+TEACHER = "teacher"
+"""What the harness's log calls a command of its teacher's (``mode``)."""
+
+AHEAD = 60
+"""The frames of a chunk: how far on a teacher's inputs are graded."""
+
+INPUT_LAG = 3
+"""Presents (60 a second) from a command to the picture that shows it: the
+gyro's rate goes best with the camera's turn that much later, in ten games of
+the teacher's alike."""
+
+JUMP = 60.0
+"""Degrees a frame that no camera turns: it was put elsewhere."""
 
 TIDE_TURNS = (650, 150)
 """The frames before a wave begins between which its tide comes in."""
@@ -263,9 +293,52 @@ def truth_of(rows: list, frames: np.ndarray, terrain) -> dict[str, np.ndarray] |
     return {"alive": alive, "wet": np.packbits(wet.reshape(n, -1), 1)} | out
 
 
+def hands_of(
+    actions: list[dict], rows: list, frames: np.ndarray
+) -> dict[str, np.ndarray]:
+    """What a game's teacher did, as the recordings' labels say what a player
+    did, for each frame of the film: the ``buttons`` held (packed bits), the
+    left ``sticks`` (raw) and the ``turn`` since the frame before (the camera's
+    own, in the labels' pixels; NaN: it jumped); ``played``: the inputs are the
+    teacher's and its player is alive. From the harness's log of commands, the
+    game's state and the game's frame each picture shows."""
+    from agentzero.rl.reward import is_dead
+    from agentzero.rl.terrain import camera_yaw
+
+    shown = frames.astype(np.int64)
+    at = np.array([a["f"] for a in actions])
+    held = np.array([[n in a["buttons"] for n in BUTTON_NAMES] for a in actions], bool)
+    theirs = np.array([a["mode"] == TEACHER for a in actions])
+    first, last = (
+        np.searchsorted(at, shown - INPUT_LAG - k, "right") for k in (EVERY - 1, 0)
+    )
+    now = (last - 1).clip(0)
+    count = np.concatenate([np.zeros((1, held.shape[1]), int), np.cumsum(held, 0)])
+    buttons = (count[last] - count[np.minimum(first, now)]) > 0
+    sent = (last > 0) & (shown - INPUT_LAG - at[now] <= 2 * EVERY)
+    rows = [r for r in rows if r.in_job and r.player is not None and r.camera_ok]
+    of = np.array([r.f for r in rows])
+    ahead = np.array([-r.rotation[2] for r in rows])
+    yaw = np.degrees(np.unwrap([camera_yaw(r.rotation) for r in rows]))
+    pitch = np.degrees(np.arcsin(ahead[:, 1].clip(-1, 1)))
+    turned = np.stack([np.interp(shown, of, v) for v in (yaw, pitch)], 1)
+    turned = np.diff(turned, axis=0, prepend=turned[:1])
+    turned[np.abs(turned).max(1) > JUMP] = np.nan
+    row = np.searchsorted(of, shown).clip(0, len(of) - 1)
+    alive = np.array([r.player.hp > 0 and not is_dead(r) for r in rows])
+    known = np.abs(of[row] - shown) <= 2
+    return {
+        "played": theirs[now] & sent & known & alive[row],
+        "buttons": np.packbits(buttons, 1),
+        "sticks": np.array([a["left_stick"] for a in actions], np.uint16)[now],
+        "turn": (turned * PIXELS_A_DEGREE).astype(np.float16),
+    }
+
+
 @dataclass
 class Truth:
-    """Some rows of games' truth as the heads are graded by it."""
+    """Some rows of games' truth as the heads are graded by it, and where a
+    teacher played, its inputs of the row's frame and the :data:`AHEAD` after it."""
 
     alive: torch.Tensor
     """bool ``[N]``."""
@@ -279,6 +352,16 @@ class Truth:
     kind: torch.Tensor
     """long ``[N, P]``: what is there (0 ground, then :data:`KINDS`), -1 for a
     place not in the picture."""
+    played: torch.Tensor
+    """bool ``[N, 1 + AHEAD]``: the frame's inputs are a teacher's."""
+    buttons: torch.Tensor
+    """bool ``[N, 1 + AHEAD, buttons]``."""
+    run: torch.Tensor
+    """uint8 ``[N, 1 + AHEAD, 8]``: how long each of the totals' has been held."""
+    sticks: torch.Tensor
+    """float ``[N, 1 + AHEAD, 2]``: the left stick, raw."""
+    turn: torch.Tensor
+    """float ``[N, 1 + AHEAD, 2]``: the camera's turn in the labels' pixels."""
 
     def take(self, rows) -> Truth:
         return Truth(*(getattr(self, k)[rows] for k in self.__dataclass_fields__))
@@ -291,7 +374,27 @@ class Truth:
         """The same games seen in a mirror, in place."""
         back = (-torch.arange(WAYS, device=self.shore.device)) % WAYS
         self.said, self.shore = self.said[:, back], self.shore[:, back]
-        self.xy = self.xy * self.xy.new_tensor([-1.0, 1.0])
+        other = self.xy.new_tensor([-1.0, 1.0])
+        self.xy, self.turn = self.xy * other, self.turn * other
+        middle = on_device("rest", self.sticks.device)[0]
+        self.sticks = self.sticks.clone()
+        self.sticks[..., 0] = 2 * middle - self.sticks[..., 0]
+
+    def labels(self, frames: int = AHEAD) -> dict[str, torch.Tensor]:
+        """The teacher's next ``frames`` as
+        :func:`~agentzero.policy.totals.totals_loss` reads a player's, each row
+        a window of its own."""
+        one = torch.ones_like(self.played[:, :1])
+        ahead = {
+            "valid": self.played,
+            "buttons": self.buttons,
+            "held": self.buttons[..., TOTAL_INDEX],
+            "run": self.run,
+            "sticks": self.sticks,
+            "turn": self.turn,
+        }
+        strips = {f"ahead_{k}": v[:, : 1 + frames] for k, v in ahead.items()}
+        return {"mask": one, "ahead_from": one[0]} | strips
 
     @staticmethod
     def together(parts: list[Truth]) -> Truth:
@@ -357,7 +460,26 @@ def targets_of(truth: dict[str, np.ndarray], rows: np.ndarray) -> Truth:
         torch.from_numpy(truth["shore"][rows].astype(np.float32)),
         torch.from_numpy(xy),
         torch.from_numpy(what),
+        *next_inputs(truth, rows, alive),
     )
+
+
+def next_inputs(truth: dict, rows: np.ndarray, alive: np.ndarray) -> list:
+    """:class:`Truth`'s fields of what a teacher did at the rows' frames and
+    after, from its game's (:func:`hands_of`; none in it: nothing played)."""
+    strip = (len(rows), 1 + AHEAD)
+    if "played" not in truth:
+        shapes = ((), (len(BUTTON_NAMES),), (len(TOTAL_BUTTONS),), (2,), (2,))
+        kinds = (torch.bool, torch.bool, torch.uint8, torch.float32, torch.float32)
+        return [torch.zeros(*strip, *s, dtype=k) for s, k in zip(shapes, kinds)]
+    count = len(truth["played"])
+    at = 2 + EVERY * rows[:, None] + np.arange(1 + AHEAD)
+    inside, at = at < count, at.clip(0, count - 1)
+    played = truth["played"][at] & inside & alive[:, None]
+    buttons = np.unpackbits(truth["buttons"][at], -1, count=len(BUTTON_NAMES)) > 0
+    sticks, turn = (truth[k][at].astype(np.float32) for k in ("sticks", "turn"))
+    parts = (played, buttons, truth["run"][at], sticks, turn)
+    return [torch.from_numpy(v) for v in parts]
 
 
 # The heads
@@ -460,7 +582,7 @@ def nowhere(truth: Truth, count: int) -> Truth:
     places = (torch.rand(n, count, 2, device=device) * 2 - 1) * 0.95
     kind = torch.full((n, count), -1, device=device)
     xy, kinds = torch.cat([truth.xy, places], 1), torch.cat([truth.kind, kind], 1)
-    return Truth(truth.alive, truth.said, truth.shore, xy, kinds)
+    return replace(truth, xy=xy, kind=kinds)
 
 
 def places_loss(logits: torch.Tensor, truth: Truth, count: int) -> torch.Tensor:
@@ -624,9 +746,18 @@ class Lessons:
         if game not in self.truth:
             if len(self.truth) >= 32:
                 self.truth.pop(next(iter(self.truth)))
-            with np.load(self.folder / f"{self.names[game]}.npz") as z:
-                self.truth[game] = {k: z[k] for k in z.files}
+            self.truth[game] = load(self.folder / f"{self.names[game]}.npz")
         return self.truth[game]
+
+
+def load(path: Path) -> dict[str, np.ndarray]:
+    """A game's truth as :func:`targets_of` reads it, from its file."""
+    with np.load(path) as z:
+        truth = {k: z[k] for k in z.files}
+    if "played" in truth:
+        held = np.unpackbits(truth["buttons"], 1, count=len(BUTTON_NAMES))
+        truth["run"] = held_runs(held[:, TOTAL_INDEX] > 0)
+    return truth
 
 
 class Lesson:
@@ -638,17 +769,27 @@ class Lesson:
     KEPT = 8
     """Pieces the moments are taken from."""
 
-    def __init__(self, lessons: Lessons, moments: int, seed: int, tint: bool = True):
+    def __init__(
+        self,
+        lessons: Lessons,
+        moments: int,
+        seed: int,
+        tint: bool = True,
+        hands: tuple | None = None,
+    ):
         self.moments = moments
         self.tint = tint
+        self.hands = hands  # totals_loss's settings; None: only the eye's
         self.gen = torch.Generator().manual_seed(seed)
         self.pieces = lessons.pieces()
         self.kept: deque = deque(maxlen=self.KEPT)
 
     def next(self, model, device) -> dict[str, torch.Tensor]:
-        """The losses of the next one, ``round`` and ``places``, and how far into
-        the water its plans would go (:func:`into_water`) by their scores alone
-        (``sea``) and weighed by what it says of them (``shunned``)."""
+        """The losses of the next one, ``round`` and ``places`` and with
+        ``hands`` that of what the teacher did next (``hands``, and its parts
+        without gradient), and how far into the water its plans would go
+        (:func:`into_water`) by their scores alone (``sea``) and weighed by what
+        it says of them (``shunned``)."""
         c = model.config
         planes, truth = next(self.pieces)
         self.kept.append((torch.from_numpy(planes), truth))
@@ -694,12 +835,17 @@ class Lesson:
             )
             truth = Truth.together(truths)
             out["round"] = round_loss(said, truth)
-            with torch.no_grad():
-                outputs = model.direct_outputs(states.detach())
+            outputs = model.direct_outputs(states[:, None])
+        if self.hands is not None:
+            losses = totals_loss(outputs, truth.labels(c.direct), *self.hands)
+            out["hands"] = losses["totals"]
+            for part in ("buttons", "stick", "camera", "scores"):
+                out[f"hands_{part}"] = losses[f"totals_{part}"].detach()
         if "plans" in outputs:
-            parts = split_direct(outputs["direct"].float(), totals=True, plans=True)
+            mine = {k: v[:, 0].detach().float() for k, v in outputs.items()}
+            parts = split_direct(mine["direct"], totals=True, plans=True)
             pushed = torch.sigmoid(parts["pushed"][..., :SEA_FRAMES, 0]).mean(-1)
-            plans, scores = outputs["plans"], outputs["scores"].float()
+            plans, scores = mine["plans"], mine["scores"]
             out["sea"] = into_water(plans, scores, pushed, truth)
             scores = scores - SHUN * wet_ahead(plans, said.detach())
             out["shunned"] = into_water(plans, scores, pushed, truth)
@@ -773,14 +919,21 @@ def _one(job: tuple) -> dict | None:
     from agentzero.rl.terrain import Terrain
 
     shown = np.fromfile(Path(folder) / "video-01.frames.bin", "<u4")
-    truth = truth_of(read_rows(Path(folder)), shown, Terrain.load(stage))
+    rows = read_rows(Path(folder))
+    truth = truth_of(rows, shown, Terrain.load(stage))
     if truth is None or truth["alive"].sum() < 30:
         return None
+    log = Path(folder) / "actions.jsonl"
+    actions = [json.loads(line) for line in log.read_text().splitlines()]
+    taught = any(a["mode"] == TEACHER for a in actions)
+    if taught:
+        truth |= hands_of(actions, rows, shown)
     np.savez_compressed(Path(out) / f"{name}.npz", **truth)
     alive = np.flatnonzero(truth["alive"])
     ends = [int(alive[0]), int(alive[-1]) + 1]
     video = str((Path(folder) / "video-01.mkv").resolve())
-    return {"name": name, "video": video, "alive": ends, "rows": len(alive)}
+    found = {"name": name, "video": video, "alive": ends, "rows": len(alive)}
+    return found | {"taught": int(truth["played"].sum()) if taught else 0}
 
 
 def make(runs: list[Path], out: Path, terrain: Path, workers: int, hold: int) -> dict:
@@ -812,6 +965,7 @@ def make(runs: list[Path], out: Path, terrain: Path, workers: int, hold: int) ->
     return {
         "games": len(kept),
         "hours": hours[0],
+        "taught_h": sum(g["taught"] for g in kept) / 108000,
         "held": len(held),
         "held_h": hours[1],
     }

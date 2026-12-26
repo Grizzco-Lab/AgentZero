@@ -227,7 +227,7 @@ GRAD_PARTS = {
 }
 """The parts whose gradients a training's codes row gives the length of."""
 
-LESSON_WINDOWS = 20
+LESSON_WINDOWS = 80
 """The positions of a lesson's piece of film past its first window's."""
 
 MOTION_UNITS = (3.0, 3.0, 0.5, 0.5)
@@ -1685,6 +1685,14 @@ def main() -> None:
         help="the weight of what is round the player and at places of the picture",
     )
     parser.add_argument(
+        "--hands-weight",
+        type=float,
+        default=0.0,
+        help="the weight of what the teacher that played a lesson's game did next "
+        "(1: its windows' mean counts as the players' windows' does; 0: only what "
+        "the pictures hold)",
+    )
+    parser.add_argument(
         "--lesson-moments",
         type=int,
         default=24,
@@ -2142,9 +2150,17 @@ def main() -> None:
             PIXEL_SIZE,
             args.seed + state["step"],
         )
-        lesson = Lesson(films, args.lesson_moments, args.seed + state["step"])
+        hands = loss_args if args.hands_weight else None
+        lesson = Lesson(
+            films, args.lesson_moments, args.seed + state["step"], hands=hands
+        )
         since = state["lessons_from"]
-        print(f"lessons from {len(films.games)} filmed games", flush=True)
+        taught = sum(g.get("taught", 0) for g in films.games) / 108000
+        print(
+            f"lessons from {len(films.games)} filmed games"
+            + (f", the hands of a teacher in {taught:.1f} h of them" if hands else ""),
+            flush=True,
+        )
     sampler = GpuSampler() if args.bench and device.type == "cuda" else None
     log = (args.out / "metrics.jsonl").open("a")
     model.train()
@@ -2251,7 +2267,10 @@ def main() -> None:
             if lesson is not None:  # what the pictures hold, by the game's memory
                 before = part_grads(model) if row else {}
                 taught = lesson.next(model, device)
-                (args.lesson_weight * (taught["round"] + taught["places"])).backward()
+                total = args.lesson_weight * (taught["round"] + taught["places"])
+                if args.hands_weight:
+                    total = total + args.hands_weight * taught["hands"]
+                total.backward()
                 losses |= {f"lesson_{k}": v for k, v in taught.items()}
                 now = part_grads(model) if row else {}
                 row |= {
@@ -2333,7 +2352,12 @@ def main() -> None:
                         f"lessons {row['loss_lesson_round']:.3f} round, "
                         f"{row['loss_lesson_places']:.3f} places, "
                         f"{row['loss_lesson_sea']:.3f} into the sea, "
-                        f"{row['loss_lesson_shunned']:.3f} by its own map  "
+                        f"{row['loss_lesson_shunned']:.3f} by its own map"
+                        + (
+                            f", {row['loss_lesson_hands']:.3f} the teacher's hands  "
+                            if "loss_lesson_hands" in row
+                            else "  "
+                        )
                         if "loss_lesson_round" in row
                         else ""
                     )
