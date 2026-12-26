@@ -5,7 +5,7 @@ A policy that learns from players' inputs alone does not learn to see. After
 nothing, no better than ImageNet's does as it comes; a new head on that eye
 chose no better than its own plans; and a small network that is *told* where
 everything is keeps out of the water and turns to the enemies much as the
-player does, from half an hour of his games. What a player does next says too
+player does, from half an hour of that player's games. What a player does next says too
 little about what the picture holds.
 
 The emulator's games are filmed with the game's state beside them
@@ -437,27 +437,21 @@ WATER_WEIGHT = 3.0
 """How much more water there counts than none: :class:`RoundHead`'s odds of it
 are that many times too long."""
 
-FRONT = 45.0
-"""Degrees to either side of where the camera looks that are on the screen: an
-enemy or an egg past them counts a tenth (it may have been seen)."""
-
 
 def round_loss(said: torch.Tensor, truth: Truth) -> torch.Tensor:
     """The cross-entropy of :class:`RoundHead`'s logits, a way's mean over what
     is said of it, summed over the ways, over the rows alive (so that it moves
-    the transformer about as much as what the player does next)."""
-    water, things = len(WATER_AT), SAID - len(WATER_AT) - 2
-    way = torch.arange(WAYS, device=said.device) * 360.0 / WAYS
-    front = ((way + 180) % 360 - 180).abs() <= FRONT
-    weight = said.new_ones(WAYS, SAID)
-    weight[:, water : water + things] = torch.where(front, 1.0, 0.1)[:, None]
+    the transformer about as much as what the player does next). What is off the
+    screen counts as much as what is on it: of the Salmonids within 10 of the
+    player that are not on the screen nine in ten were within the last 8
+    seconds, a window's length, and they are what the policy died of."""
+    water = len(WATER_AT)
     rare = said.new_tensor([WATER_WEIGHT] * water + [4.0] * (SAID - water))
     each = F.binary_cross_entropy_with_logits(
         said, truth.said, pos_weight=rare, reduction="none"
     )
-    each = (each * weight).sum((1, 2)) / weight.sum() * WAYS
     alive = truth.alive.float()
-    return (each * alive).sum() / alive.sum().clamp(min=1)
+    return (each.mean(-1).sum(-1) * alive).sum() / alive.sum().clamp(min=1)
 
 
 def nowhere(truth: Truth, count: int) -> Truth:
