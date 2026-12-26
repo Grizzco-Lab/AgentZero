@@ -90,7 +90,14 @@ LOOK = 120.0
 """Degrees a second the camera goes round at where nothing is known of: on the way it already
 turns, else to the right."""
 
-STEELHEAD = 4
+STEELHEAD, STINGER = 4, 8
+TAKES_AIM, SHOOTS = 6, 7
+"""A Stinger's behaviour before and while its jet comes, along the way it faces: by 27 games
+nothing else it does hurts from afar, and that takes 30 to 40 four times in five rows."""
+JET = 2.5
+"""How far from the middle of the jet one is safe."""
+POTS = 2.5
+"""How high over its place a Stinger is shot at: it stands on a tower of pots."""
 MISSILE, BOMB, EEL = 3, 5, 11
 """Kinds of :class:`~agentzero.rl.rows.Attack`: a Flyfish's missile, a Steelhead's bomb, a
 point of a Steel Eel's body."""
@@ -106,8 +113,14 @@ HEAD = 6.8
 """How high over its place a Steelhead holds its bomb."""
 FALLS = 6
 """How many of them a moment keeps, the nearest."""
-DEEP = 1.5
-"""The danger of being a unit inside the reach of one."""
+CALM = 1.0
+"""The danger of standing still under which the rules say nothing of where to go: one chum
+five units off."""
+DEEP, KEEP = 1.5, 1.0
+"""The danger of being a unit inside the reach of one, and how far from that reach they keep.
+Inside it nothing is calm: by the danger alone two thirds of a unit still were, the rules went
+back to their errands there, and stood 9.2 units from the middle of the bombs of ten games
+when they burst, which takes 300 up to 10."""
 SHOT_AT = (0, 1, 2, 6, 8, 13, 14)
 """The kinds of Salmonid a shot at their body hurts, or stops (a Scrapper). Of the others only
 a Steelhead's bomb is worth one, while it holds it."""
@@ -205,7 +218,8 @@ class Sight:
 class Falls:
     """Where what is in the air comes down, read row by row: a missile on the player for as
     long as it follows them, then where its landing point is; a bomb about where the player
-    stood when it was thrown (3.7 units off in the median)."""
+    stood when it was thrown (3.7 units off in the median); a Stinger's jet where it passes
+    them."""
 
     def __init__(self):
         self.thrown = {}
@@ -227,15 +241,21 @@ class Falls:
                 found.append((x, z, BLAST[BOMB]))
             elif a.kind == BOMB and a.state == LANDED:
                 found.append((a.position[0], a.position[2], BLAST[BOMB]))
+        for s in row.salmonids or ():
+            aims = s.kind == STINGER and s.behaviour in (TAKES_AIM, SHOOTS)
+            if aims and s.forward is not None and any(h > 0 for h in s.hp):
+                along = max(float(np.dot(me - s.position, s.forward)), 0.0)
+                x, _, z = s.position + along * np.asarray(s.forward, float)
+                found.append((x, z, JET))
         found = sorted(found, key=lambda f: math.hypot(f[0] - me[0], f[1] - me[2]))[:FALLS]
         return np.array(found + [(np.nan,) * 3] * (FALLS - len(found)))
 
 
 def inside(feet, falls) -> np.ndarray:
     """``[N]``: whether one who stands at ``feet`` ``[N, 3]`` is in reach of what comes down
-    at ``falls`` ``[N, FALLS, 3]``."""
+    at ``falls`` ``[N, FALLS, 3]``, or nearly."""
     off = np.hypot(falls[..., 0] - feet[:, None, 0], falls[..., 1] - feet[:, None, 2])
-    return (off < falls[..., 2]).any(1)
+    return (off < falls[..., 2] + KEEP).any(1)
 
 
 def aims_of(found: list, attacks) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -250,6 +270,8 @@ def aims_of(found: list, attacks) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
             over = [p for p in held if math.hypot(*(p - s.position)[[0, 2]]) < 4.0]
             aims[i] = over[0] if over else s.position + (0, HEAD, 0)
             look[i], shot[i] = True, bool(over)
+        elif s.kind == STINGER:
+            aims[i] = s.position + (0, POTS, 0)
     return aims, look, shot
 
 
@@ -265,8 +287,18 @@ def danger(feet, foes, reach, room, speed, falls) -> np.ndarray:
     left = np.linalg.norm(apart, axis=-1) - CHASE * WHEN - reach[:, None, :, None]
     each = np.exp(-np.maximum(left, -2.0) / 1.5).max(-1)  # its nearest
     off = np.linalg.norm(me[..., -1, :] - falls[:, None, :, :2], axis=-1)
-    deep = np.maximum(falls[:, None, :, 2] - off, 0.0)
-    return np.nansum(np.where(np.isfinite(each), each, 0.0), -1) + DEEP * np.nansum(deep, -1)
+    deep = np.maximum(falls[:, None, :, 2] + KEEP - off, 0.0)
+    deep = np.where(deep > 0, CALM + DEEP * deep, 0.0)
+    return np.nansum(np.where(np.isfinite(each), each, 0.0), -1) + deep.sum(-1)
+
+
+def under_it(feet, room, speed, falls) -> np.ndarray:
+    """``[N, WAYS]``: whether one who goes each way comes into the reach of what comes down
+    at ``falls`` (as :func:`danger` takes them) by any of :data:`WHEN`."""
+    gone = np.minimum(speed[:, None, None] * WHEN, room[..., None])
+    me = feet[:, None, None, [0, 2]] + _UNIT[:, None] * gone[..., None]
+    off = np.linalg.norm(me[:, :, None] - falls[:, None, :, None, :2], axis=-1)
+    return (off < falls[:, None, :, None, 2] + KEEP).any((2, 3))
 
 
 @dataclass
@@ -441,7 +473,9 @@ class Drill:
         goal = row.basket if waits else goal
         if risk < CALM and goal is not None:
             stop = np.array([PUTS - 1.0 if held else 0.3])
-            go = way_there(free(self.terrain, feet, m.level), feet, np.asarray(goal, float)[None], stop)[0]
+            room = free(self.terrain, feet, level)
+            room = np.where(under_it(feet, room, speed, falls), 0.0, room)
+            go = way_there(room, feet, np.asarray(goal, float)[None], stop)[0]
         self.way = int(go)
         by = held and row.basket is not None and np.hypot(*(row.basket - feet[0])[[0, 2]]) < PUTS
         self.pressed = self.pressed % PRESS_AGAIN + 1 if by else 0
@@ -633,7 +667,8 @@ def ahead(film: dict, at: np.ndarray, frames: int, terrain: Terrain, pressed=Non
             room = free(terrain, feet, m.level)
             risk = danger(feet, foes, bodies(kinds), np.zeros((n, WAYS)), speed, falls)[:, 0]
             stop = np.where(errand == BACK, ABOUT, np.where(held & ~flees, PUTS - 1.0, 0.3))
-            to = way_there(room, feet, np.nan_to_num(goal), stop)
+            under_one = under_it(feet, room, speed, falls) & ~flees[:, None]
+            to = way_there(np.where(under_one, 0.0, room), feet, np.nan_to_num(goal), stop)
             to = np.where(np.isfinite(goal[:, 0]), to, -1)
             go = np.where(wants & (risk < CALM) | flees, to, go)
         if k == 0:  # they steer as long as they say, or not at all
@@ -679,11 +714,6 @@ def ahead(film: dict, at: np.ndarray, frames: int, terrain: Terrain, pressed=Non
     whole = film["fit"][np.minimum(at[:, None] + np.arange(frames + 1), last)].all(1)
     out["says"] = whole & (at + frames <= last)
     return out
-
-
-CALM = 1.0
-"""The danger of standing still under which the rules say nothing of where to go: one chum
-five units off."""
 
 
 def dives(now, ink, far, own):

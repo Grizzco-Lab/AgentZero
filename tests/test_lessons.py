@@ -98,6 +98,7 @@ from agentzero.rl.drill import (
     PRESS,
     PUT,
     PUTS,
+    STINGER,
     WALK,
     Drill,
     Falls,
@@ -1274,6 +1275,28 @@ def test_the_rules_run_from_what_comes_down():
     far = np.where(np.isfinite(falls), falls + (20.0, 0.0, 0.0), np.nan)
     said = ahead(nobody | {"falls": far}, np.array([0]), 60, plain_land())
     assert np.isnan(said["stick"]).all()
+
+
+def test_the_rules_leave_a_blast_whole_and_stay_out():
+    # a bomb behind them, and past it the basket they have an egg for
+    film_ = film(130, (np.nan, np.nan, np.nan)) | {"kinds": np.full((130, 8), -1)}
+    film_["falls"][:, 0] = 0.0, -3.0, 10.0
+    film_["goal"][:] = film_["basket"][:] = 0.0, 0.0, -12.0
+    film_["held"][:], film_["errand"][:] = True, PUT
+    x, z = walked(ahead(film_, np.array([0]), 120, plain_land()), 0)
+    assert (np.hypot(x, z + 3)[60:] > 10).all()
+    landed = attack(BOMB, 2, (0.0, 0.0, -3.0))
+    steps = played(4.0, held=1, basket=(0.0, 0.0, -12.0), attacks=[landed])
+    assert all(np.hypot(s[0], s[2] + 3) > 10 for s in steps[60:])
+
+
+def test_the_rules_step_out_of_a_stingers_jet():
+    stinger = thing(0.0, 12.0, STINGER)
+    stinger.forward, stinger.behaviour = np.array([0.0, 0.0, -1.0]), 7
+    seen = Falls().see(row(0, salmonids=[stinger]))
+    assert seen[0].tolist() == [0, 0, 2.5] and np.isnan(seen[1:]).all()
+    stinger.behaviour = 4  # it does not shoot
+    assert np.isnan(Falls().see(row(0, salmonids=[stinger]))).all()
 
 
 def test_the_rules_fetch_an_egg_and_put_it_in():
