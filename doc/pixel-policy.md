@@ -600,9 +600,10 @@ much as that risk (`RISK`), and the map counts twice what it did (`SHUN` 32). In
 last 4 to 1 seconds before those drownings a plan that met the water within 1.4 s was
 taken at 0.32 of the moments; it would be at 0.07 so, and the best of the eight met it
 at 0.01. Ten games with the eye of the second round and this choice: none drowned,
-19.5 s alive, 1.3 kills a game. What it dies of now is a Chum at its back: six hits
-in ten come from off the screen, and while one is within 3 units it is aimed at for a
-tenth of the time (the player: 0.28).
+19.5 s alive, 1.3 kills a game. What it dies of now is a Chum (eight games of the
+ten): two hits in three come from off the screen, one within 3 units is aimed at for
+an eighth of the time (the player: 0.28), and of the ink it shoots 0.13 goes towards
+an enemy.
 
 **The run goes on** from step 15,590 with that eye (its weights and their average both
 become the school's; the lessons' heads begin their optimizer's state anew). The
@@ -613,7 +614,7 @@ rules' hands 0.3, on the transformer and the plans as much as the recordings too
 ```bash
 # The truth of every filmed game under runs/rl (a minute), then a run with it
 python -m agentzero.policy.lessons make --runs runs/rl --terrain STAGE.npz --out runs/lessons
-python -m agentzero.policy.pixel_train ... --resume --lessons runs/lessons --hands-weight 0.3
+python -m agentzero.policy.pixel_train ... --resume --lessons runs/lessons --lesson-weight 0.2 --hands-weight 0.3
 ```
 
 `agentzero.rl.train --prior CHECKPOINT --coach drill --coach-grid STAGE.npz`
