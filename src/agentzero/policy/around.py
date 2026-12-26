@@ -140,6 +140,13 @@ def anew(part: nn.Module, state: dict, prefix: str, *_) -> None:
         state.update(part.state_dict(prefix=prefix))
 
 
+def unasked(_, state: dict, prefix: str, *__) -> None:
+    """A policy that said which way the rules go (its ``way_head``, 25 and 26 December) loads
+    without: :class:`DangerHead` has taken its place."""
+    for name in [k for k in state if k.startswith(f"{prefix}way_head.")]:
+        del state[name]
+
+
 def wider(state: dict, name: str, dim: int, *parts: int) -> None:
     """The weights ``name`` of a policy whose map gave :data:`WAS` answers a way, for one
     whose map gives :data:`SAID`, the new ones nothing at first: along ``dim`` it holds
@@ -732,24 +739,28 @@ class RoundHead(nn.Module):
             return known + self.out(self.body(x))
 
 
-class WayHead(nn.Module):
-    """Which of the :data:`WAYS` to go now (logits ``[N, WAYS]``), read off what the policy
-    says is round the player. The plans are a fan: where the rules of
-    :mod:`agentzero.rl.drill` had someone in danger go, one of the eight went in 0.99 of
-    the moments (within 45 degrees), the one with the best score in 0.46, though the policy
-    was told the true map: which plan is nearest to a player's next two seconds says little
-    of which way is safe now. Asked for the way itself this head finds it in 0.72, and the
-    plan it speaks for goes there in 0.69 (with :data:`CLOSE_AT` on the map 0.82 and 0.78).
+class DangerHead(nn.Module):
+    """How dangerous it is to go each of the :data:`WAYS` now and, the last, to stay
+    (``[N, WAYS + 1]``, as the rules of :mod:`agentzero.rl.drill` weigh it: 1 is a chum five
+    units off), read off what the policy says is round the player.
+
+    The plans are a fan: where the rules had someone in danger go, one of the eight went in
+    0.99 of the moments (within 45 degrees), the one with the best score in 0.46, though the
+    policy was told the true map: which plan is nearest to a player's next two seconds says
+    little of which way is safe now. A head asked which way the rules go found it in 0.82 by
+    the true map; but the policy's own leaves much open, and then it learnt how often one goes
+    each way who knows more, which is not how safe the way is. Asked what each way costs it
+    learns the mean of the costs, and the way with the least is the best there is to do with
+    what the map says: with an enemy within 5 units the way it says is of danger 2.0 where that
+    of the other was 2.8 (any way 3.5, the least 0.8), with one that has left the picture 1.1
+    for 2.5 (any 2.5, the least 0.5).
+
     It is the same whichever way the map is turned, and in a mirror: convolutions round the
-    ways, asked of the map and of its mirror image (by the policy's own maps, with an enemy
-    within 5 units, 0.50 of the moments right for 0.46)."""
+    ways, asked of the map and of its mirror image."""
 
     def __init__(self, hidden: int = 96, layers: int = 3):
         super().__init__()
         self.register_load_state_dict_pre_hook(anew)
-        self.register_load_state_dict_pre_hook(
-            lambda _, state, prefix, *__: wider(state, f"{prefix}first.weight", 1, 0)
-        )
 
         def round_(channels, reach):
             return nn.Conv1d(
@@ -759,33 +770,38 @@ class WayHead(nn.Module):
         self.first = round_(SAID, 5)
         self.body = nn.ModuleList([round_(hidden, 7) for _ in range(layers)])
         self.whole = nn.ModuleList([nn.Linear(hidden, hidden) for _ in range(layers)])
-        self.out = nn.Conv1d(hidden, 1, 1)
-        nn.init.zeros_(self.out.weight)
-        nn.init.zeros_(self.out.bias)
+        self.go, self.stay = nn.Conv1d(hidden, 1, 1), nn.Linear(hidden, 1)
+        for part in (self.go, self.stay):
+            nn.init.zeros_(part.weight)
+            nn.init.zeros_(part.bias)
 
     def forward(self, said: torch.Tensor) -> torch.Tensor:
         """For the logits ``[N, WAYS, SAID]`` of :class:`RoundHead`, which learn nothing
         from it."""
         with torch.autocast(said.device.type, enabled=False):
             x = torch.sigmoid(said.detach().float()).transpose(1, 2)
-            mirror = -torch.arange(WAYS, device=x.device) % WAYS
-            return (self.read(x) + self.read(x[..., mirror])[:, mirror]) / 2
+            mirror = -torch.arange(WAYS + 1, device=x.device) % WAYS
+            mirror[WAYS] = WAYS
+            return (self.read(x) + self.read(x[..., mirror[:WAYS]])[:, mirror]) / 2
 
     def read(self, x: torch.Tensor) -> torch.Tensor:
-        """The logits for the chances ``[N, SAID, WAYS]`` of a map."""
+        """The same for the chances ``[N, SAID, WAYS]`` of a map."""
         x = F.gelu(self.first(x))
         for body, whole in zip(self.body, self.whole):
             x = x + F.gelu(body(x) + whole(x.mean(-1))[..., None])
-        return self.out(x)[:, 0]
+        return torch.cat([self.go(x)[:, 0], self.stay(x.mean(-1))], 1)
 
 
-def chance_of(ways: torch.Tensor, way: torch.Tensor) -> torch.Tensor:
-    """What :class:`WayHead`'s logits ``[N, WAYS]`` give the ways ``way`` ``[N, K]`` (to
-    the right of where the camera looks, radians), between their two: the logarithm of the
-    chance."""
-    logs = ways.log_softmax(-1)
+def danger_of(
+    dangers: torch.Tensor, way: torch.Tensor, far: torch.Tensor
+) -> torch.Tensor:
+    """What :class:`DangerHead` says (``[N, WAYS + 1]``) of going the ways ``way`` ``[N, K]``
+    (to the right of where the camera looks, radians), between their two, as ``far`` ``[N,
+    K]`` as one can (1; 0: staying)."""
     way = way * WAYS / (2 * math.pi)
     k = way.floor()
     side, k = way - k, k.long()
-    near, next_ = (logs.gather(1, (k + i) % WAYS) for i in (0, 1))
-    return torch.lerp(near, next_, side)
+    near, next_ = (dangers.gather(1, (k + i) % WAYS) for i in (0, 1))
+    return torch.lerp(
+        dangers[:, WAYS:], torch.lerp(near, next_, side), far.clamp(max=1)
+    )

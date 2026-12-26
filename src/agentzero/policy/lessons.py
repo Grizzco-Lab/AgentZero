@@ -602,6 +602,9 @@ class Truth:
     and whose (the how-manieth nearest Salmonid's)."""
     mark: torch.Tensor
     """float ``[N, 4]``: the Salmonid in the picture to aim at (:func:`marked`)."""
+    danger: torch.Tensor
+    """float ``[N, WAYS + 1]``: how dangerous it is to go each way and, the last, to stay
+    (:func:`agentzero.rl.drill.dangers`), NaN where it is not known."""
 
     def take(self, rows) -> Truth:
         return Truth(*(getattr(self, k)[rows] for k in self.__dataclass_fields__))
@@ -619,6 +622,7 @@ class Truth:
         self.spots = self.spots * self.spots.new_tensor([-1.0, 1.0, 1.0, 1.0, 1.0, 1.0])
         self.moved = self.moved * self.moved.new_tensor([-1.0, -1.0, 1.0])
         self.mark = self.mark * self.mark.new_tensor([-1.0, 1.0, 1.0, 1.0])
+        self.danger = torch.cat([self.danger[:, back], self.danger[:, WAYS:]], 1)
         middle = on_device("rest", self.sticks.device)[0]
         self.sticks = self.sticks.clone()
         self.sticks[..., 0] = 2 * middle - self.sticks[..., 0]
@@ -757,6 +761,7 @@ def targets_of(truth: dict[str, np.ndarray], rows: np.ndarray, terrain=None) -> 
         ),
         torch.from_numpy(np.nan_to_num(spots)),
         torch.from_numpy(marked(truth, rows, alive)),
+        torch.from_numpy(endangered(truth, rows, alive, terrain)),
     )
 
 
@@ -788,6 +793,19 @@ call holding them."""
 
 DRILL = "drill_"
 """What a game's file calls the arrays of :func:`agentzero.rl.drill.film_of`."""
+
+
+def endangered(truth: dict, rows: np.ndarray, alive: np.ndarray, terrain) -> np.ndarray:
+    """:attr:`Truth.danger` at a game's rows; without its ``terrain`` nothing is known."""
+    from agentzero.rl.drill import dangers
+
+    out = np.full((len(rows), WAYS + 1), np.nan, np.float32)
+    film = {k[len(DRILL) :]: v for k, v in truth.items() if k.startswith(DRILL)}
+    if terrain is not None and film:
+        at = 2 + EVERY * rows
+        known = alive & (rows >= 0) & (at < len(film["fit"]))
+        out[known] = dangers(film, at[known], terrain)
+    return out
 
 
 def marked(truth: dict, rows: np.ndarray, alive: np.ndarray) -> np.ndarray:
@@ -1150,7 +1168,13 @@ def swung(truth: Truth, by: torch.Tensor) -> Truth:
     a = torch.deg2rad(places[..., 0] - gone[..., 0])
     stick = torch.stack([x * a.cos() + y * a.sin(), y * a.cos() - x * a.sin()], -1)
 
-    new = replace(truth, said=aside(truth.said, by), shore=aside(truth.shore, by))
+    danger = torch.cat([aside(truth.danger[:, :WAYS], by), truth.danger[:, WAYS:]], 1)
+    new = replace(
+        truth,
+        said=aside(truth.said, by),
+        shore=aside(truth.shore, by),
+        danger=danger,
+    )
     for name in ("turn", "sticks", "buttons", "run"):
         setattr(new, name, getattr(truth, name).clone())
     some = (by != 0).any(-1)
@@ -1238,31 +1262,22 @@ def heading(plans: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     return torch.atan2(x, y), (x.square() + y.square()).sqrt() / PACE / (last - first)
 
 
-WAY_SPREAD = 12.0
-"""Degrees: how far beside the way they went another counts as it too."""
+MOST_DANGER, IN_DANGER = 8.0, 3.0
+"""What a way costs at most in :func:`danger_loss`, and how many times more a moment counts in
+which it is dangerous to stay."""
 
 
-def way_loss(ways: torch.Tensor, truth: Truth) -> torch.Tensor:
-    """How well :class:`~agentzero.policy.around.WayHead` says (``[N, WAYS]``) which way
-    the teacher goes now: the cross-entropy of the ways about it, over the rows where it
-    goes any. One with a Salmonid within 10 units counts twice, within 5 five times."""
-    from agentzero.policy.totals import stick_vectors
+def danger_loss(said: torch.Tensor, truth: Truth) -> torch.Tensor:
+    """How far off :class:`~agentzero.policy.around.DangerHead` is (``[N, WAYS + 1]``), nearly
+    the mean square: what it learns for a map is the mean of what there was about all who had
+    the like."""
+    from agentzero.rl.drill import CALM
 
-    ahead = slice(1, 1 + GOING[1])
-    stick, turn = stick_vectors(truth.sticks[:, ahead]), truth.turn[:, ahead].float()
-    moves = torch.cat([stick, turn], -1)
-    known = torch.isfinite(moves).flatten(1).all(1) & truth.played[:, ahead].all(1)
-    way, far = heading(torch.nan_to_num(moves))
-    known = known & (far > 0.5) & (stick.norm(dim=-1).mean(1) > 0.5)
-    each = torch.arange(WAYS, device=ways.device) * 360.0 / WAYS
-    off = (torch.rad2deg(way)[:, None] - each + 180) % 360 - 180
-    want = torch.softmax(-0.5 * (off / WAY_SPREAD).square(), -1)
-    loss = -(want * ways.float().log_softmax(-1)).sum(-1)
-    first, rings = len(WATER_AT), len(NEAR) - 1
-    foes = truth.said[..., first : first + 2 * rings].unflatten(-1, (2, rings))
-    foes = foes.amax((1, 2)) > 0.5  # [N, rings]
-    weight = known * (1.0 + foes[:, :2].any(1) + 3.0 * foes[:, 0])
-    return (loss * weight).sum() / weight.sum().clamp(min=1)
+    known = torch.isfinite(truth.danger).all(-1)
+    want = truth.danger.nan_to_num().clamp(max=MOST_DANGER)
+    each = F.smooth_l1_loss(said.float(), want, beta=MOST_DANGER / 2, reduction="none")
+    weight = known * (1.0 + IN_DANGER * (want[:, WAYS] > CALM))
+    return (each.mean(-1) * weight).sum() / weight.sum().clamp(min=1)
 
 
 def into_water(
@@ -1431,7 +1446,7 @@ class Lesson:
         ``hands`` that of what the teacher did next (``hands``, and its parts
         without gradient), and how far into the water its plans would go
         (:func:`into_water`) by their scores alone (``sea``) and weighed by what
-        it says of them (``shunned``); and which way it goes now (``way``)."""
+        it says of them (``shunned``); and how dangerous each way is (``danger``)."""
         c = model.config
         planes, truth = next(self.pieces)
         self.kept.append((torch.from_numpy(planes), truth))
@@ -1456,7 +1471,7 @@ class Lesson:
                 pick = torch.randint(len(alive), (n,), generator=self.gen)
                 some.append((frames.numpy(), t, alive[pick]))
         none = torch.zeros((), device=device)
-        eyes = ("places", "spots", "mark", "now", "pose", "moved", "way")
+        eyes = ("places", "spots", "mark", "now", "pose", "moved", "danger")
         out = {k: none for k in eyes}
         with torch.autocast(device.type, torch.bfloat16):
             views, looks = windows, None if newest is None else newest[ends]
@@ -1504,9 +1519,9 @@ class Lesson:
             if by is not None:
                 said, truth = aside(said, by), swung(truth, by)
             outputs = model.direct_outputs(states[:, None], said)
+        if "dangers" in outputs:
+            out["danger"] = danger_loss(outputs["dangers"][:, 0], truth)
         if self.hands is not None:
-            if "ways" in outputs:
-                out["way"] = way_loss(outputs["ways"][:, 0], truth)
             labels = truth.labels(c.direct)
             if self.graded is not None:
                 labels["ahead_graded"] = self.graded.to(device)

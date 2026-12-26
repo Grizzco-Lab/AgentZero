@@ -292,6 +292,29 @@ def danger(feet, foes, reach, room, speed, falls) -> np.ndarray:
     return np.nansum(np.where(np.isfinite(each), each, 0.0), -1) + deep.sum(-1)
 
 
+def costs(feet, foes, kinds, room, speed, falls) -> np.ndarray:
+    """:func:`danger`, and of a way with little room what a dead end counts for."""
+    cost = danger(feet, foes, bodies(kinds), room, speed, falls)
+    cost[:, 1:] += 0.25 * np.clip(2.5 - room, 0, None)
+    return cost
+
+
+def dangers(film: dict, at: np.ndarray, terrain: Terrain) -> np.ndarray:
+    """float32 ``[N, WAYS + 1]``: how dangerous it was at the moments ``at`` ``[N]`` of a
+    game's film (:func:`film_of`) to walk each of the :data:`WAYS`, the first where the camera
+    looked and the next ones to its right, and (the last) to stay: :func:`costs` by all the
+    Salmonids there were, known of or not; NaN where the film does not say."""
+    feet, foes, falls = (film[k][at].astype(float) for k in ("feet", "foes", "falls"))
+    room = free(terrain, feet, film["level"][at].astype(float))
+    cost = costs(feet, foes, film["kinds"][at], room, np.full(len(at), WALK), falls)
+    way = (film["view"][at][:, :1].astype(float) - _WAY) / _WAY[1]  # the world's of each
+    first = np.floor(way).astype(int)
+    side = way - first
+    near, next_ = (np.take_along_axis(cost, 1 + (first + i) % WAYS, 1) for i in (0, 1))
+    out = np.concatenate([near * (1 - side) + next_ * side, cost[:, :1]], 1)
+    return np.where(film["fit"][at][:, None], out, np.nan).astype(np.float32)
+
+
 def under_it(feet, room, speed, falls) -> np.ndarray:
     """``[N, WAYS]``: whether one who goes each way comes into the reach of what comes down
     at ``falls`` (as :func:`danger` takes them) by any of :data:`WHEN`."""
@@ -373,8 +396,7 @@ def way_to_go(m: Moment, terrain: Terrain, before, speed) -> np.ndarray:
     """Which of the :data:`WAYS` to go, -1 to stand: least danger, least haste to turn
     (``before``: the way gone so far) and no dead end."""
     room = free(terrain, m.feet, m.level)
-    cost = danger(m.feet, m.foes, bodies(m.kinds), room, speed, m.falls)
-    cost[:, 1:] += 0.25 * np.clip(2.5 - room, 0, None)
+    cost = costs(m.feet, m.foes, m.kinds, room, speed, m.falls)
     turn = np.abs((np.arange(WAYS) - before[:, None] + WAYS // 2) % WAYS - WAYS // 2)
     cost[:, 1:] += np.where(before[:, None] >= 0, 0.02 * turn, 0.0)
     cost[:, 0] += 0.1
