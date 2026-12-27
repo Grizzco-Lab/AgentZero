@@ -133,6 +133,11 @@ its landing point is fixed; a bomb takes all there is within 4 units and 300 at 
 after the throw and 1.65 after it landed."""
 HEAD = 6.8
 """How high over its place a Steelhead holds its bomb."""
+THROWS = {5: 6.6, 6: 16.1}
+"""How far from a Steelhead its bomb comes down, along where it looks as it throws, by its
+behaviour: a throw to one nearer than 10 and one to further off. Of 156 bombs in 45 games that
+lay within 0.7 units of it in the median and 1.6 in nine of ten, however far off the player
+was; where the player stood at the throw, 4.6 and 9.7."""
 UNDER_IT, PRIZE = 0.5, 4.0
 """How far under its bomb's place one aims: a shot passes 1.5 units over where the reticle
 lies there, 8 units off, and by 7,240 moments of 736 games it hurts from 0.4 to 2 over that
@@ -393,9 +398,8 @@ class Sight:
 
 class Falls:
     """Where what is in the air comes down, read row by row: a missile on the player for as
-    long as it follows them, then where its landing point is; a bomb about where the player
-    stood when it was thrown (3.7 units off in the median); a Stinger's jet where it passes
-    them."""
+    long as it follows them, then where its landing point is; a bomb where its Steelhead
+    throws it (:data:`THROWS`); a Stinger's jet where it passes them."""
 
     def __init__(self):
         self.thrown = {}
@@ -413,8 +417,10 @@ class Falls:
             elif a.kind == EEL and np.any(a.position):
                 found.append((a.position[0], a.position[2], BLAST[EEL]))
             elif a.kind == BOMB and a.state == THROWN:
-                x, z = self.thrown.setdefault((a.index, a.activation), (me[0], me[2]))
-                found.append((x, z, BLAST[BOMB]))
+                key = a.index, a.activation
+                if key not in self.thrown:
+                    self.thrown[key] = self.lands(a, row) or (me[0], me[2])
+                found.append((*self.thrown[key], BLAST[BOMB]))
             elif a.kind == BOMB and a.state == LANDED:
                 found.append((a.position[0], a.position[2], BLAST[BOMB]))
         for s in row.salmonids or ():
@@ -432,6 +438,20 @@ class Falls:
                 found.append((x, z, JET))
         found = sorted(found, key=lambda f: math.hypot(f[0] - me[0], f[1] - me[2]))[:FALLS]
         return np.array(found + [(np.nan,) * 3] * (FALLS - len(found)))
+
+    @staticmethod
+    def lands(bomb, row) -> tuple[float, float] | None:
+        """Where a ``bomb`` in the air comes down, x and z: from the Steelhead it came from,
+        the nearest that throws; None: there is none."""
+        flat = lambda v: np.asarray(v, float)[[0, 2]]
+        throw = [s for s in row.salmonids or () if s.kind == STEELHEAD and s.behaviour in THROWS]
+        throw = [s for s in throw if s.forward is not None and np.any(flat(s.forward))]
+        if not throw:
+            return None
+        by = min(throw, key=lambda s: math.hypot(*flat(s.position) - flat(bomb.position)))
+        ahead = flat(by.forward) / math.hypot(*flat(by.forward))
+        x, z = flat(by.position) + ahead * THROWS[by.behaviour]
+        return float(x), float(z)
 
 
 def inside(feet, falls) -> np.ndarray:

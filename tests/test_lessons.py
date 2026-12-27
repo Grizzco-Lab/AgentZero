@@ -133,6 +133,7 @@ from agentzero.rl.drill import (
     STRIKES,
     SWIM,
     TAKES,
+    THROWS,
     UNDER,
     WALK,
     Drill,
@@ -1422,6 +1423,19 @@ def test_the_rules_know_where_things_come_down():
         10,
     ]
     assert seen(landed)[0].tolist() == [4, 7, 10]
+    # with its Steelhead in the row: along where that one looks, by which throw it is,
+    # and there it stays though the thrower turns and the player goes
+    for does, far in THROWS.items():
+        by = SimpleNamespace(
+            kind=4, behaviour=does, position=np.array([9.0, 0, 9.0]), hp=(500, 1)
+        )
+        by.forward, bomb = np.array([0.0, 0.1, -2.0]), attack(BOMB, 1, (9, 9, 8))
+        falls = Falls()
+        told = falls.see(row(0, attacks=[bomb], salmonids=[by]))[0]
+        np.testing.assert_allclose(told, (9, 9 - far, 10))
+        by.forward = np.array([1.0, 0, 0])
+        again = falls.see(row(9, players=[moved], attacks=[bomb], salmonids=[by]))[0]
+        np.testing.assert_allclose(again, told)
 
 
 def test_the_rules_run_from_what_comes_down():
