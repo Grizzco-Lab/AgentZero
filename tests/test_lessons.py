@@ -100,10 +100,16 @@ from agentzero.policy.totals import (
 from agentzero.rl.drill import (
     BACK,
     BOMB,
+    COMES,
     DOWN,
+    EEL,
     EGG,
     FLEE,
+    HOVERS,
     HUNT,
+    LID,
+    LIES,
+    LURE,
     MISSILE,
     PRESS,
     PUT,
@@ -111,7 +117,10 @@ from agentzero.rl.drill import (
     REAR,
     ROUND_IT,
     SCRAPPER,
+    SLAM,
+    STEEL_EEL,
     STINGER,
+    UNDER,
     WALK,
     Drill,
     Falls,
@@ -1605,19 +1614,65 @@ def test_the_rules_go_round_behind_a_scrapper_that_is_down():
     x, _, z, *_ = played(3.0, [scrapper(behaviour=4)])[-1]
     assert np.hypot(x, z - 6) > 6
 
-    me = SimpleNamespace(
-        position=np.zeros(3), hp=1000, ink=0.9, main=20040, under_feet=4
-    )
-    more = {"players": [me], "egg_counts": None}
-    rows = [row(f, salmonids=[scrapper()], **more) for f in range(0, 200, 2)]
-    level = np.full(len(rows), -5.0)
-    seen = film_of(rows, np.arange(0, 200, 2), level, level, plain_land())
+    seen = seen_by_the_rules([scrapper()])
     assert (seen["errand"] == REAR).all() and seen["idle"][:, 0].all()
     assert seen["down"][0].tolist() == pytest.approx([0, 0, 6, np.pi], abs=1e-3)
     assert not dangers(seen, np.arange(1), plain_land())[0, WAYS:].any()
     x, z = walked(ahead(seen, np.array([0]), 90, plain_land()), 0)
     off = np.hypot(x, z - 6)
     assert z[-1] > 7 and off.min() > 3 and off[-1] < 6
+
+
+def seen_by_the_rules(foes: list, attacks=()) -> dict:
+    """The film of a second in which the player stands at the origin."""
+    me = SimpleNamespace(
+        position=np.zeros(3), hp=1000, ink=0.9, main=20040, under_feet=4
+    )
+    more = {"players": [me], "egg_counts": None, "attacks": list(attacks)}
+    rows = [row(f, salmonids=foes, **more) for f in range(0, 200, 2)]
+    level = np.full(len(rows), -5.0)
+    return film_of(rows, np.arange(0, 200, 2), level, level, plain_land())
+
+
+def test_the_rules_go_for_a_steel_eels_driver():
+    eel = thing(4.0, 24.0, STEEL_EEL, hp=(5000,), who=(1, 1))
+    eel.aim = np.array([-3.0, 1.5, 13.0])
+    line = np.linspace(eel.position, (-3.0, 0.0, 13.5), 9)
+    body = [attack(EEL, 0, p) for p in line]
+    said = played(3.0, [eel], attacks=body)
+    x, _, z, yaw, _, buttons = said[-1]
+    way = np.arctan2(-3 - x, 13 - z)
+    assert abs((yaw - way + np.pi) % (2 * np.pi) - np.pi) < np.radians(4)
+    assert np.hypot(-3 - x, 13 - z) < 12.5 and buttons == ["zr"]
+    # never into its body, which bites
+    assert min(np.hypot(*(np.array(p[:3]) - q)[[0, 2]]) for p in said for q in line) > 4
+    seen = seen_by_the_rules([eel], body)
+    assert (seen["errand"] == HUNT).all() and seen["goal"][0].tolist() == [-3, 1.5, 13]
+    # its driver, the nearer, is worth a shot and harms nobody
+    assert seen["shot"][0, :2].tolist() == seen["idle"][0, :2].tolist() == [True, False]
+
+
+def lid(z: float, up: float, behaviour: int):
+    one = thing(0.0, z, LID, hp=(5000,))
+    one.position[1], one.behaviour, one.forward = up, behaviour, np.array([0, 0, 1.0])
+    return one
+
+
+def test_the_rules_bring_a_lid_down():
+    # under its rim, and no shot wasted on it up there
+    said = played(3.0, [lid(14.0, 7.0, HOVERS[-1])])
+    assert np.hypot(said[-1][0], said[-1][2] - 14) == pytest.approx(UNDER, abs=0.5)
+    assert said[-1][4] > 0.3 and not any(p[5] for p in said)  # looking up at it
+    seen = seen_by_the_rules([lid(14.0, 7.0, HOVERS[-1])])
+    assert (seen["errand"] == LURE).all() and seen["goal"][0].tolist() == [0, 7, 14]
+    stick = ahead(seen, np.array([0]), 90, plain_land())["stick"][0]
+    assert stick[0].tolist() == pytest.approx([0, 1], abs=0.1) and not stick[-1].any()
+    # out from under it as it comes
+    x, _, z, *_ = played(1.2, [lid(UNDER, 9.0, COMES[0])])[-1]
+    assert np.hypot(x, z - UNDER) > SLAM + 0.5
+    # and its pilot shot on the ground, from where one stands
+    x, _, z, _, _, buttons = played(1.0, [lid(6.0, 0.0, LIES)])[-1]
+    assert np.hypot(x, z) < 1 and buttons == ["zr"]
 
 
 def test_the_rules_at_the_controller_put_an_egg_in():
