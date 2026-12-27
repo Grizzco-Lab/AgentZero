@@ -534,9 +534,11 @@ class Heart(nn.Module):
 
     def known(self, rays: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """``[N, WAYS, len(SAYS)]``, logits of what is round the player by the plan, and
-        the log of how many units it may be out: nothing where that is not known."""
+        the log of how many units it may be out: nothing where that is not known. The tide
+        counts for as much as it is likely: of the windows held back 13% took it for another,
+        and with one tide alone the water within 5 units was told no better than by chance
+        there."""
         place, yaw, out, tide = self.where(rays)
-        tide = tide.argmax(1)
         far, turn, aside = self.places.unbind(-1)
         wide = out.clamp(max=3).exp()[:, None]
         x = place[:, :1] + wide * far * turn.sin()
@@ -544,10 +546,14 @@ class Heart(nn.Module):
         yaws = yaw[:, None] + (wide * TURN_OF_FAR).clamp(max=0.5) * aside
         count = len(far)
         x, z, yaws = x.flatten(), z.flatten(), yaws.flatten()
-        y, tide = place[:, 1].repeat_interleave(count), tide.repeat_interleave(count)
-        water, shut = self.plan.round(x, y, z, yaws, self.plan.levels[tide])
-        said = [water.float(), shut.float(), self.plan.basket(x, z, yaws, tide)]
-        said = torch.cat(said, -1).unflatten(0, (-1, count)).mean(1)
+        y = place[:, 1].repeat_interleave(count)
+        said = 0.0
+        for k, chance in enumerate(tide.softmax(1).unbind(1)):
+            each = torch.full_like(x, k, dtype=torch.long)
+            water, shut = self.plan.round(x, y, z, yaws, self.plan.levels[each])
+            there = [water.float(), shut.float(), self.plan.basket(x, z, yaws, each)]
+            there = torch.cat(there, -1).unflatten(0, (-1, count)).mean(1)
+            said = said + chance[:, None, None] * there
         said = torch.logit(said.clamp(0.02, 0.98))
         return said * (out < NOWHERE - 1)[:, None, None], out
 
