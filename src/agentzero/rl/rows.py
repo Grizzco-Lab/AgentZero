@@ -92,6 +92,9 @@ SALMONID_TAIL = struct.Struct("<3f f B b b B 3f B B")
 """A Salmonid's later fields: forward, state time, behaviour's state, target, sub target,
 flags, aim and shots left and right."""
 SALMONID_TAIL_AT = 48
+SALMONID_PROGRESS_AT = SALMONID_TAIL_AT + SALMONID_TAIL.size + 1 + 2 * 5 * 4 + 8 * 12
+"""Where its progress is, past the count of its HP's receivers, five more of them with their
+most, and eight weak points."""
 
 ATTACK_FORMAT = struct.Struct("<B B H f 3f 3f 3f f i H")
 """An attack: kind, state, index, state time, position, a, b, r, generation, activation."""
@@ -160,6 +163,7 @@ class Entity:
     flags: int = UNKNOWN_U8  # bit 0: a Steelhead's bomb out
     aim: np.ndarray | None = None
     shots: tuple[int, int] = (UNKNOWN_U8, UNKNOWN_U8)
+    progress: float = float("nan")  # the share of a Flipper-Flopper's ring that is painted
 
 
 @dataclass
@@ -303,6 +307,8 @@ def _entity(data: bytes, at: int, with_hp: bool, size: int = 0) -> Entity:
         entity.behaviour, entity.target, entity.sub_target, entity.flags = v[4], v[5], v[6], v[7]
         entity.aim = np.array(v[8:11], np.float32)
         entity.shots = (v[11], v[12])
+    if with_hp and size >= SALMONID_PROGRESS_AT + 4:
+        (entity.progress,) = struct.unpack_from("<f", data, at + SALMONID_PROGRESS_AT)
     return entity
 
 

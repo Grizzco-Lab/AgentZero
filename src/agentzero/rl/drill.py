@@ -2,7 +2,8 @@
 fire while the reticle is near it, back off from what comes near along ground that stays dry,
 run from where a missile or a bomb comes down and from ground the tide is about to cover,
 dive while the tank is low, go round behind a Scrapper that is down, shoot a Steel Eel's
-driver, bring a Slammin' Lid down, and with nothing near fetch the eggs, put them in the
+driver, bring a Slammin' Lid down, throw a bomb where a Maws comes up, paint a
+Flipper-Flopper's ring, and with nothing near fetch the eggs, put them in the
 basket and stay about it. They know of the Salmonids what one who plays can
 (:class:`Sight`), and look round where they know of none.
 
@@ -54,6 +55,8 @@ AT_LEAST, SPRAY = 4.0, 2.0
 off one is already shot at. Ten games of the rules that waited until they were on it lasted
 43 seconds and took 12.9 Salmonids each, with this 51 and 14.9; and a policy that learnt from
 the ones that waited, its own aim 9 degrees off in the middle case, never shot."""
+PAINTS = 60.0
+"""How many degrees off a place to paint is near enough: another of the ring gets it."""
 LOW, FULL = 0.12, 0.6
 """The tank it dives at, and comes up at."""
 CLEAR, TOP_UP, BRIM = 12.0, 0.5, 0.95
@@ -96,7 +99,7 @@ LOOK = 120.0
 """Degrees a second the camera goes round at where nothing is known of: on the way it already
 turns, else to the right."""
 
-STEELHEAD, SCRAPPER, STEEL_EEL, STINGER, LID = 4, 6, 7, 8, 14
+STEELHEAD, SCRAPPER, STEEL_EEL, STINGER, MAWS, FLIPPER, LID = 4, 6, 7, 8, 9, 12, 14
 TAKES_AIM, SHOOTS = 6, 7
 """A Stinger's behaviour before and while its jet comes, along the way it faces: by 27 games
 nothing else it does hurts from afar, and that takes 30 to 40 four times in five rows."""
@@ -127,7 +130,36 @@ ROUND_IT, ARC = 4.5, math.radians(45)
 """How far from its middle one goes round it, and how much of the way round is one goal."""
 DRIVER = 1000
 """Added to a Steel Eel's record: its driver, at the end of its twenty units, whom 14 shots
-kill. In 100 games of the rules and of what learnt from them none was ever hurt."""
+kill. In 100 games of the rules and of what learnt from them none was ever hurt. And to a
+Flipper-Flopper's: the place of its ring to paint now."""
+RISES, BITES, SINKS, RISE = 5, 6, 8, 62
+"""A Maws's behaviours: coming up, for 62 frames of the game, where it began to; biting; and
+going down again."""
+TAKES = 3.5
+"""How far from its middle it takes what is there as it begins to bite: 9 of 9 within 2.5,
+none of 14 from 3.5 on."""
+CHARGE, COSTS, BOMBS = 0.72, 0.7, 8.0
+"""The ink to throw a bomb with, what it takes, and from how far off: let go of so that it
+comes as the Maws bites, 144 of the 146 thrown from 3.5 and more of its middle killed it."""
+HOLDS = 10
+"""For how many frames of the game R is held before it is let go."""
+THROWN_AT = (-0.10, 0.045)
+"""The camera's pitch for one five units off on the same level, and what a unit more adds."""
+RING_IS_UP = {4: 0, 5: 41, 6: 202}
+"""A Flipper-Flopper's behaviours with its ring on the ground, and how many frames of the
+game after its throw each begins; it strikes after 330."""
+STRIKES, LEAVES = 6.3, 230
+"""How far from the ring's middle it kills, and when one goes out from there."""
+PAINTED = 0.64
+"""The share of a ring that has to be painted: 15 of 15 then fell on their side, at a
+quarter of their health, and 212 of 212 with less did not."""
+SWEEPS = ((5.0, 130), (2.5, 100))
+"""The circles in a ring one paints along, one after the other, and for how many frames: no
+faster than the camera follows from its middle."""
+ASIDE = 9
+"""Its behaviour when it lies on its side."""
+WEAK = 4000
+"""The health it has left then, and a little."""
 HOVERS, COMES, LIES = (5, 6, 7), (8, 9), 10
 """A Slammin' Lid's behaviours: nine units up, where nothing hurts it; coming down, from 0.9
 seconds before it is there; and on the ground, its pilot in reach for 1.7 seconds."""
@@ -150,8 +182,8 @@ HASTE = 0.5
 """What it counts to be under one of them all the way: of two ways out of it the sooner."""
 SHOT_AT = (0, 1, 2, 6, 8, 13)
 """The kinds of Salmonid a shot at their body hurts, or stops (a Scrapper). Of the others a
-Steelhead's bomb is worth one, while it holds it, a Steel Eel's driver, and the pilot of a
-Slammin' Lid that lies on the ground."""
+Steelhead's bomb is worth one, while it holds it, a Steel Eel's driver, the pilot of a
+Slammin' Lid that lies on the ground, and a Flipper-Flopper on its side."""
 PLAYS = 40.0
 """How far the camera may be from the player in play."""
 
@@ -196,11 +228,20 @@ def reaches_over(kind: np.ndarray) -> np.ndarray:
 
 
 def foes_of(row) -> list:
-    """The Salmonids of a row that live and can harm, and beside each Steel Eel its driver, an
-    entry of its own that harms nobody."""
+    """The Salmonids of a row that live and can harm, and beside each Steel Eel its driver, and
+    beside each Flipper-Flopper whose ring lies there the place of it to paint: entries of
+    their own that harm nobody."""
     found = [s for s in row.salmonids or () if any(h > 0 for h in s.hp) and s.kind != 3]
-    eels = [s for s in found if s.kind == STEEL_EEL and np.isfinite(_aim(s)).all()]
-    return found + [replace(s, position=_aim(s), record=s.record + DRIVER) for s in eels]
+    more = []
+    for s in found:
+        at = _aim(s)
+        if not np.isfinite(at).all():
+            continue
+        if s.kind == FLIPPER and s.behaviour in RING_IS_UP and not _painted(s):
+            more.append(replace(s, position=at + sweep(since(s)), record=s.record + DRIVER))
+        elif s.kind == STEEL_EEL:
+            more.append(replace(s, position=at, record=s.record + DRIVER))
+    return found + more
 
 
 def _aim(s) -> np.ndarray:
@@ -208,14 +249,78 @@ def _aim(s) -> np.ndarray:
     return np.full(3, np.nan) if aim is None else np.asarray(aim, float)
 
 
-def is_driver(s) -> bool:
-    return s.kind == STEEL_EEL and s.record >= DRIVER
+def _painted(s) -> bool:
+    return getattr(s, "progress", math.nan) >= PAINTED
+
+
+def _strikes(s) -> bool:
+    """Whether a Flipper-Flopper comes down on its ring soon."""
+    soon = s.behaviour == 7 or s.behaviour in RING_IS_UP and since(s) > LEAVES
+    return soon and bool(np.isfinite(_aim(s)).all())
+
+
+def since(s) -> float:
+    """How many frames of the game ago a Flipper-Flopper threw its ring."""
+    return RING_IS_UP[s.behaviour] + float(np.nan_to_num(s.state_time))
+
+
+def sweep(frames: float) -> np.ndarray:
+    """Where in a ring, from its middle, one paints so many frames after its throw: round and
+    round along the :data:`SWEEPS`."""
+    frames = frames % sum(f for _, f in SWEEPS)
+    for far, takes in SWEEPS:
+        if frames < takes:
+            break
+        frames -= takes
+    turn = 2 * math.pi * frames / takes
+    return np.array([far * math.sin(turn), 0.0, far * math.cos(turn)])
+
+
+def added(s) -> bool:
+    """Whether it is one of the entries :func:`foes_of` adds."""
+    return s.record >= DRIVER
 
 
 def harmless(s) -> bool:
-    """Whether its body harms nobody now: a Scrapper that is down, a Steel Eel's driver, and
-    a Slammin' Lid, but for its fall (:class:`Falls`)."""
-    return is_down(s) or is_driver(s) or s.kind == LID
+    """Whether its body harms nobody now: a Scrapper that is down, a Steel Eel's driver, a
+    Slammin' Lid, a Maws under the ground and a Flipper-Flopper in the air or on its side, but
+    for how they come down, or up (:class:`Falls`)."""
+    if s.kind == MAWS:
+        return s.behaviour not in (BITES, SINKS)
+    aloft = s.kind == FLIPPER and s.behaviour in (*RING_IS_UP, 7, ASIDE)
+    return is_down(s) or added(s) or s.kind == LID or aloft
+
+
+def rise_of(found: list, feet: np.ndarray) -> np.ndarray:
+    """``[4]``: where the nearest Maws comes up of those ``found``, and how many frames of the
+    game ago it began to; NaN: none within :data:`BOMBS`."""
+    flat = lambda s: math.hypot(*(s.position - feet)[[0, 2]])
+    some = [s for s in found if s.kind == MAWS and s.behaviour in (RISES, BITES) and flat(s) < BOMBS]
+    if not some:
+        return np.full(4, np.nan)
+    s = min(some, key=flat)
+    return np.append(s.position, float(np.nan_to_num(s.state_time)) + RISE * (s.behaviour == BITES))
+
+
+def let_go(feet, rise, ink, held, own) -> np.ndarray:
+    """``[N]``: in how many frames of the game R has to be let go of for a bomb to come to
+    where a Maws ``rise``s ``[N, 4]`` (:func:`rise_of`) as it bites; NaN: there is none, or
+    an egg in hand, or not the ink even if one filled the tank till then."""
+    to = rise[:, :3] - feet
+    off = np.hypot(to[:, 0], to[:, 2])
+    left = RISE + 4 - np.maximum(off - 2.5, 0) - rise[:, 3]
+    full = ink + np.where(own, FILL / 2, 0.0) * np.maximum(left - HOLDS, 0)
+    can = (np.abs(to[:, 1]) < TALL) & (left > 0) & np.logical_not(held) & (full >= CHARGE)
+    return np.where(can, left, np.nan)
+
+
+def thrown_at(place: np.ndarray, feet: np.ndarray, back: np.ndarray) -> np.ndarray:
+    """``[3]``: the point over a ``place`` to look at to throw a bomb there."""
+    off = math.hypot(*(place - feet)[[0, 2]])
+    pitch = THROWN_AT[0] + THROWN_AT[1] * (off - 5) + math.atan2(place[1] - feet[1], max(off, 1.0))
+    up = back[1] * math.cos(pitch) - back[2] * math.sin(pitch)  # as in towards()
+    behind = back[2] * math.cos(pitch) + back[1] * math.sin(pitch)
+    return np.array([place[0], feet[1] + up + math.tan(pitch) * (off + behind), place[2]])
 
 
 def free(terrain: Terrain, feet: np.ndarray, level: np.ndarray, ways=_UNIT, far=FAR) -> np.ndarray:
@@ -295,8 +400,13 @@ class Falls:
                 found.append((a.position[0], a.position[2], BLAST[BOMB]))
         for s in row.salmonids or ():
             aims = s.kind == STINGER and s.behaviour in (TAKES_AIM, SHOOTS)
-            if s.kind == LID and s.behaviour in COMES and any(h > 0 for h in s.hp):
+            lives = any(h > 0 for h in s.hp)
+            if s.kind == LID and s.behaviour in COMES and lives:
                 found.append((s.position[0], s.position[2], SLAM))
+            if s.kind == MAWS and s.behaviour == RISES and lives:
+                found.append((s.position[0], s.position[2], TAKES))
+            if s.kind == FLIPPER and lives and _strikes(s) and not _painted(s):
+                found.append((_aim(s)[0], _aim(s)[2], STRIKES))
             if aims and s.forward is not None and any(h > 0 for h in s.hp):
                 along = max(float(np.dot(me - s.position, s.forward)), 0.0)
                 x, _, z = s.position + along * np.asarray(s.forward, float)
@@ -345,11 +455,12 @@ def lid_over(found: list, feet: np.ndarray) -> np.ndarray:
     return np.array(min(some, key=flat).position if some else (np.nan,) * 3, float)
 
 
-def aims_of(found: list, attacks) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def aims_of(found: list, attacks, bomb=None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Where to look at each of the Salmonids ``found`` (``[M, 3]``), which are worth a look
     and which a shot now: a Steelhead its bomb, over its head, for as long as it holds it; a
     Scrapper that is down its driver; a Steel Eel its own; a Slammin' Lid from when it comes
-    down, and a shot once it lies there."""
+    down, and a shot once it lies there; a Flipper-Flopper its ring, and itself on its side.
+    With a ``bomb`` for a Maws (the feet and the camera from them) that one alone."""
     held = [a.position for a in attacks or () if a.kind == BOMB and a.state == HELD]
     aims = np.array([s.position for s in found], float).reshape(-1, 3) + (0, BODY, 0)
     shot = np.array([s.kind in SHOT_AT for s in found], bool)
@@ -361,13 +472,19 @@ def aims_of(found: list, attacks) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
             look[i], shot[i] = True, bool(over)
         elif s.kind == STINGER:
             aims[i] = s.position + (0, POTS, 0)
-        elif is_driver(s):
+        elif added(s):
             aims[i], look[i], shot[i] = s.position, True, True
+        elif s.kind == FLIPPER:
+            look[i] = shot[i] = s.behaviour == ASIDE or 0 < s.hp[0] < WEAK
         elif s.kind == LID:
             aims[i] = s.position + (0, PILOT, 0)
             look[i], shot[i] = s.behaviour in (*COMES, LIES), s.behaviour == LIES
         elif is_down(s):
             aims[i] -= SEAT * np.asarray(s.forward, float)
+    if bomb is not None:
+        rise = rise_of(found, bomb[0])[:3]
+        look = np.array([s.kind == MAWS and np.allclose(s.position, rise) for s in found], bool)
+        aims[look] = thrown_at(rise, *bomb)
     return aims, look, shot
 
 
@@ -585,18 +702,21 @@ class Drill:
         foes = np.array([s.position for s in found] or [[np.nan] * 3], float)[None]
         kinds = np.array([s.kind for s in found] or [-1])[None]
         head = feet[0] + (0, 1.2, 0)
-        aims, look, shot = aims_of(found, row.attacks)
+        yaw, pitch, back = camera_of(row)
+        goal, held = errand(row)
+        own = me.under_feet == OWN_INK
+        ink = np.array([me.ink])
+        left = let_go(feet, rise_of(found, feet[0])[None], ink, held, own)[0]
+        aims, look, shot = aims_of(found, row.attacks, (feet[0], back) if left > 0 else None)
         shut = self.terrain.hides(head, aims) | ~look if found else np.ones(1, bool)
         shot = shot if found else np.zeros(1, bool)
         idle = np.array([harmless(s) for s in found] or [False])[None]
         level, falls = np.array([row.water_line]), self.falls.see(row)[None]
-        m = Moment(feet, foes, kinds, idle, ~shut[None], shot[None], level, np.array([me.ink]), falls)
-        yaw, pitch, back = camera_of(row)
+        m = Moment(feet, foes, kinds, idle, ~shut[None], shot[None], level, ink, falls)
         pick, far = m.nearest()
         speed = np.array([SWIM if self.dives else WALK])
         go = way_to_go(m, self.terrain, np.array([self.way]), speed)[0]
         risk = danger(feet, m.harmful(), bodies(kinds), np.zeros((1, WAYS)), speed, falls)[0, 0]
-        goal, held = errand(row)
         down, lid = down_of(found, feet[0]), lid_over(found, feet[0])
         stop, lures = PUTS - 1.0 if held else 0.3, False
         if np.isfinite(down[0]):
@@ -622,6 +742,7 @@ class Drill:
             turn_yaw, turn_pitch = on_round(wrap(to_yaw[0] - yaw), self.spin), to_pitch[0] - pitch
             off = math.degrees(math.hypot(turn_yaw, turn_pitch))
             on = SPRAY * max(AT_LEAST, math.degrees(math.atan2(BODY, far[0])))
+            on = PAINTS if kinds[0, pick[0]] == FLIPPER and idle[0, pick[0]] else on
             reach = weapon_of(int(me.main)).reach + reaches_over(kinds[0, pick])[0]
             near = np.linalg.norm(target - feet) < reach
             fires = off < on and near and shot[pick[0]] and not shut[pick[0]]
@@ -634,8 +755,10 @@ class Drill:
         else:  # nothing it knows of
             turn_yaw, turn_pitch = (self.spin or -1.0) * math.radians(LOOK / TURN), LEVEL - pitch
         self.spin = np.sign(turn_yaw)
-        own = me.under_feet == OWN_INK
-        self.dives = dives(self.dives, me.ink, far[0], own) or bool(own and inside(feet, falls)[0])
+        self.dives = bool(dives(self.dives, me.ink, far[0], own) or own and inside(feet, falls)[0])
+        throws = left <= HOLDS and me.ink >= CHARGE
+        if left > 0:  # a bomb to throw: under till then, and no shots
+            self.dives, fires = own and left > 2 * HOLDS, False
         rate = lambda a, gain: np.clip(math.degrees(a) * TURN, -FASTEST, FASTEST) / gain
         root = lambda r: float(np.sign(r) * np.sqrt(min(abs(r) / GYRO_FULL_DPS, 1.0)))
         side = yaw - _WAY[go]
@@ -643,7 +766,7 @@ class Drill:
         numbers = np.array((lx, ly, root(rate(turn_yaw, YAW_GAIN)), root(-rate(turn_pitch, PITCH_GAIN)), 0.0))
         action = to_action(numbers, np.zeros(0))
         puts = 0 < self.pressed <= PRESS
-        action.buttons = ["a"] if puts else ["zl"] if self.dives else ["zr"] if fires else []
+        action.buttons = ["a"] if puts else ["r"] if throws else ["zl"] if self.dives else ["zr"] if fires else []
         return action
 
 
@@ -663,7 +786,8 @@ def film_of(
     (``foes`` in the world, ``kinds``, ``who`` each is and whether it is ``known``
     (:class:`Sight`; these first), ``aims``: where to look at them, ``open``: worth it and
     the stage does not stand between, ``shot``: worth a shot now, ``idle``: it harms nobody
-    now), the nearest Scrapper they know of that is ``down`` (:func:`down_of`), what comes
+    now), the nearest Scrapper they know of that is ``down`` (:func:`down_of`) and Maws that
+    ``rise``s (:func:`rise_of`), what comes
     down where (``falls``: :class:`Falls`), the
     ``basket``, whether an egg is in hand (``held``), what there is to do with nothing near
     (``errand``: :data:`EGG` and so on, 0: nothing) and where (``goal``; NaN: nowhere): the
@@ -698,6 +822,7 @@ def film_of(
         "shot": np.zeros((n, MOST), bool),
         "idle": np.zeros((n, MOST), bool),
         "down": np.full((n, 4), np.nan, np.float32),
+        "rise": np.full((n, 4), np.nan, np.float32),
         "aims": np.full((n, MOST, 3), np.nan, np.float32),
         "falls": np.full((n, FALLS, 3), np.nan, np.float32),
         "basket": np.full((n, 3), np.nan, np.float32),
@@ -733,7 +858,12 @@ def film_of(
             k, places = len(found), np.array([s.position for s in found], float)
             out["who"][i, :k] = [(s.record + 1 << 32) + s.activation for s in found]
             out["known"][i, :k] = known
-            aims, look, out["shot"][i, :k] = aims_of(found, r.attacks)
+            rise = rise_of([s for s, k in zip(found, known) if k], me.position)
+            now = slice(i, i + 1)
+            out["rise"][i] = rise
+            left = let_go(out["feet"][now], rise[None], out["ink"][now], errand(r)[1], out["own"][now])
+            bomb = (np.asarray(me.position, float), out["back"][i]) if np.isfinite(left[0]) else None
+            aims, look, out["shot"][i, :k] = aims_of(found, r.attacks, bomb)
             worth = known & look
             out["foes"][i, :k], out["kinds"][i, :k] = places, [s.kind for s in found]
             out["aims"][i, :k] = aims
@@ -777,8 +907,8 @@ def ahead(film: dict, at: np.ndarray, frames: int, terrain: Terrain, pressed=Non
     """What the rules would do from each moment ``at`` ``[N]`` of a game's film on, for
     ``frames`` frames (30 a second), the Salmonids moving as they did: ``turn`` (degrees a
     frame, left and up), ``stick`` (the camera's right and ahead; NaN where nothing is near
-    enough to keep away from and no egg or basket in sight), ``fires``, ``dives`` and
-    ``puts`` (A), all ``[N, frames]``, and ``says`` ``[N]``: the film goes on that long. ``pressed`` ``[N]``: the frames A has been held.
+    enough to keep away from and no egg or basket in sight), ``fires``, ``dives``,
+    ``puts`` (A) and ``throws`` (R), all ``[N, frames]``, and ``says`` ``[N]``: the film goes on that long. ``pressed`` ``[N]``: the frames A has been held.
     Of the Salmonids it is those known at the moment (:class:`Sight`) that they go by.
     The camera is theirs from the first frame on and the feet go where they say, so what
     the player did then does not show in them."""
@@ -795,8 +925,10 @@ def ahead(film: dict, at: np.ndarray, frames: int, terrain: Terrain, pressed=Non
         "fires": np.zeros((n, frames), bool),
         "dives": np.zeros((n, frames), bool),
         "puts": np.zeros((n, frames), bool),
+        "throws": np.zeros((n, frames), bool),
     }
-    each = np.arange(n)
+    each, threw = np.arange(n), np.zeros(n, bool)
+    rises = film.get("rise", np.full((last + 1, 4), np.nan))  # none in films from before
     goal, basket = film["goal"][at].astype(float), film["basket"][at].astype(float)
     held, errand = film["held"][at].copy(), film["errand"][at]
     wants, flees, rounds = errand > 0, errand == FLEE, errand == REAR
@@ -850,10 +982,15 @@ def ahead(film: dict, at: np.ndarray, frames: int, terrain: Terrain, pressed=Non
         done = by & (down == PRESS)  # it is in
         held, goal = held & ~done, np.where(done[:, None], np.nan, goal)
         own = film["own"][at] & (np.hypot(*(feet - film["feet"][at])[:, [0, 2]].T) < 1.5)
-        under = (dives(under, ink, far, own) | (own & inside(feet, falls))) & ~puts
+        left = let_go(feet, rises[t].astype(float), ink, held, own)
+        bombs = np.isfinite(left)
+        throws = bombs & (left <= HOLDS) & (ink >= CHARGE)
+        under = np.where(bombs, own & (left > 2 * HOLDS), dives(under, ink, far, own) | (own & inside(feet, falls)))
+        under &= ~puts
         reaches = np.linalg.norm(target - feet, axis=1) < film["reach"][at] + reaches_over(kinds[each, pick])
+        on = np.where((kinds[each, pick] == FLIPPER) & film["idle"][t][each, pick], PAINTS, on)
         fires = there & (off < on) & reaches & m.open[each, pick] & film["shot"][t][each, pick]
-        fires &= ~under & ~puts
+        fires &= ~under & ~puts & ~bombs
         step = np.radians(FASTEST) / 30
         d_yaw = np.clip(off_yaw * TURN / 30, -step, step)
         d_pitch = np.clip(off_pitch * TURN / 30, -step, step)
@@ -862,8 +999,10 @@ def ahead(film: dict, at: np.ndarray, frames: int, terrain: Terrain, pressed=Non
         out["stick"][:, k] = np.where(says[:, None], push, np.nan)
         out["turn"][:, k] = np.degrees(np.stack([d_yaw, d_pitch], 1))
         out["fires"][:, k], out["dives"][:, k], out["puts"][:, k] = fires, under, puts
+        out["throws"][:, k] = throws
         yaw, pitch = yaw + d_yaw, pitch + d_pitch
-        ink = np.clip(ink - film["spends"][at] * fires + FILL * under, 0, 1)
+        ink = np.clip(ink - film["spends"][at] * fires + FILL * under - COSTS * (threw & ~throws), 0, 1)
+        threw = throws
         stride = np.where((go >= 0) & says, speed / 30, 0.0)
         stride = np.minimum(stride, room[each, go])
         room[each, go] -= stride

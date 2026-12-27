@@ -4,6 +4,7 @@ GPU, no dataset."""
 
 import json
 import shutil
+from copy import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -98,28 +99,38 @@ from agentzero.policy.totals import (
     totals_loss,
 )
 from agentzero.rl.drill import (
+    ASIDE,
     BACK,
+    BITES,
     BOMB,
     COMES,
     DOWN,
     EEL,
     EGG,
     FLEE,
+    FLIPPER,
     HOVERS,
     HUNT,
     LID,
     LIES,
     LURE,
+    MAWS,
     MISSILE,
+    PAINTED,
     PRESS,
     PUT,
     PUTS,
     REAR,
+    RISE,
+    RISES,
     ROUND_IT,
     SCRAPPER,
+    SINKS,
     SLAM,
     STEEL_EEL,
     STINGER,
+    STRIKES,
+    TAKES,
     UNDER,
     WALK,
     Drill,
@@ -1568,7 +1579,19 @@ def played(seconds: float, foes=(), held: int = 0, basket=(0.0, 0.0, 30.0), atta
         step = np.array([np.sin(yaw) * y - np.cos(yaw) * x, 0, np.cos(yaw) * y])
         step[2] += np.sin(yaw) * x
         feet = feet + step * WALK / 30
+        for f in foes:
+            if hasattr(f, "states"):
+                go_on(f)
     return out
+
+
+def go_on(foe, frames: float = 2.0) -> None:
+    """Let one pass so many frames of the game: ``states``: its behaviours and how long
+    each lasts."""
+    foe.state_time += frames
+    if foe.states and foe.state_time >= foe.states[0][1]:
+        foe.state_time -= foe.states.pop(0)[1]
+        foe.behaviour = foe.states[0][0] if foe.states else foe.behaviour
 
 
 @pytest.mark.parametrize("foe", [(-6.0, -5.0), (-5.0, 7.0), (4.0, 6.0)])
@@ -1673,6 +1696,81 @@ def test_the_rules_bring_a_lid_down():
     # and its pilot shot on the ground, from where one stands
     x, _, z, _, _, buttons = played(1.0, [lid(6.0, 0.0, LIES)])[-1]
     assert np.hypot(x, z) < 1 and buttons == ["zr"]
+
+
+def maws(z: float):
+    """One that begins to come up."""
+    one = thing(0.0, z, MAWS, hp=(12000,))
+    one.behaviour, one.state_time = RISES, 0.0
+    one.states = [(RISES, RISE), (BITES, 66), (SINKS, 1e9)]
+    return one
+
+
+def test_the_rules_throw_a_bomb_where_a_maws_comes_up():
+    said = played(1.6, [maws(0.8)])
+    held = np.array([p[5] == ["r"] for p in said])
+    first, count = held.argmax(), held.sum()
+    assert held[first : first + count].all() and 3 <= count <= 6
+    let = first + count  # the row that lets go
+    x, _, z, yaw, pitch, _ = said[let]
+    off = np.hypot(x, z - 0.8)
+    assert 56 <= 2 * let <= 68 and off > TAKES
+    assert abs(wrap(np.arctan2(-x, 0.8 - z) - yaw)) < np.radians(6)
+    assert pitch == pytest.approx(-0.1 + 0.045 * (off - 5), abs=0.04)
+    assert not any(p[5] == ["zr"] for p in said[:let])
+    # with an egg in hand R would throw that, and with little ink nothing
+    assert not any(p[5] == ["r"] for p in played(1.6, [maws(0.8)], held=1))
+
+    me = SimpleNamespace(
+        position=np.zeros(3), hp=1000, ink=0.9, main=20040, under_feet=4
+    )
+    foe, rows = maws(0.8), []
+    for f in range(0, 200, 2):
+        rows.append(row(f, players=[me], egg_counts=None, salmonids=[replace(foe)]))
+        go_on(foe)
+    level = np.full(len(rows), -5.0)
+    seen = film_of(rows, np.arange(0, 200, 2), level, level, plain_land())
+    assert seen["rise"][3].tolist() == pytest.approx([0, 0, 0.8, 6])
+    assert seen["open"][3, 0] and not seen["shot"][3, 0]
+    told = ahead(seen, np.array([0]), 60, plain_land())
+    held = told["throws"][0]
+    assert 3 <= held.sum() <= 6 and 27 <= np.flatnonzero(held)[-1] <= 34
+    assert not told["fires"][0, : held.argmax()].any()
+
+
+def flipper(progress: float = 0.1):
+    """One that has thrown its ring at the origin."""
+    one = thing(0.0, 0.0, FLIPPER, hp=(12000,), who=(3, 1))
+    one.position[1], one.aim, one.progress = 14.0, np.zeros(3), progress
+    one.behaviour, one.state_time = 4, 0.0
+    one.states = [(4, 41), (5, 161), (6, 121), (7, 9), (8, 2), (0, 1e9)]
+    return one
+
+
+def test_the_rules_paint_a_flipper_floppers_ring():
+    said = played(5.5, [flipper()])
+    fires = np.array([p[5] == ["zr"] for p in said])
+    assert fires[15:120].mean() > 0.9
+    # all round it, not one side of it
+    yaws = np.array([p[3] for p in said])[fires] % (2 * np.pi)
+    assert (np.histogram(yaws, 12, (0, 2 * np.pi))[0] > 0).all()
+    x, _, z, *_ = said[-1]
+    assert np.hypot(x, z) > STRIKES  # and out of it in time
+    # painted it is left alone, and nobody runs from it
+    done = flipper(PAINTED + 0.01)
+    assert not any(p[5] for p in played(5.5, [done]))
+    for foe, falls in ((done, 0), (flipper(), 1)):
+        foe.behaviour, foe.state_time, foe.states = 7, 1.0, []
+        me = SimpleNamespace(position=np.zeros(3))
+        one = Falls().see(SimpleNamespace(player=me, attacks=[], salmonids=[foe]))
+        assert np.isfinite(one[:, 2]).sum() == falls
+    # on its side it is shot
+    down = thing(0.0, 6.0, FLIPPER, hp=(3000,), who=(3, 1))
+    down.behaviour = ASIDE
+    assert played(1.0, [down])[-1][5] == ["zr"]
+    seen = seen_by_the_rules([flipper()])
+    assert seen["shot"][0, :2].tolist() == [True, False]  # its ring, not itself
+    assert seen["idle"][0, :2].all()
 
 
 def test_the_rules_at_the_controller_put_an_egg_in():

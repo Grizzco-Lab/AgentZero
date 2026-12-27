@@ -811,7 +811,7 @@ def next_inputs(truth: dict, rows: np.ndarray, alive: np.ndarray) -> list:
     return [torch.from_numpy(v) for v in parts]
 
 
-DRILLED = {"zr": "fires", "zl": "dives", "a": "puts"}
+DRILLED = {"zr": "fires", "zl": "dives", "a": "puts", "r": "throws"}
 """The buttons the rules of :mod:`agentzero.rl.drill` speak of, and what they
 call holding them."""
 
