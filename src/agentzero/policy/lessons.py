@@ -1779,6 +1779,8 @@ def _one(job: tuple) -> dict | None:
     from agentzero.rl.terrain import Terrain
 
     shown = np.fromfile(Path(folder) / "video-01.frames.bin", "<u4")
+    if len(shown) < 30:
+        return None  # a game broken off before its film began
     shown = shown.astype(np.int64) + delay
     rows, terrain = read_rows(Path(folder)), Terrain.load(stage)
     truth = truth_of(rows, shown, terrain)
