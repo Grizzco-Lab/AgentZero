@@ -53,9 +53,11 @@ LOOKS = (1.5, 70.0, 0.2)
 NEAR_EYE = 0.05
 """How much of its distance a point that a cell shows may be off for the camera's sake."""
 
-DRIFT = 0.4
+DRIFT = 2.0
 """How many units a second the player's own steps may lead astray where a picture of a
-while ago showed them to stand."""
+while ago showed them to stand. From the true place a second ago they lead 0.9 astray, of
+2.4 gone, and the yaw by 5 degrees; joined with this the place was out by 0.9 to 1.1 in the
+middle, with 0.4 by 1.8 to 2.2, and by the newest picture alone by 1.4 to 1.6."""
 
 NOWHERE = 5.0
 """The log of how many units a place may be out that is not known at all."""
@@ -503,8 +505,9 @@ class Heart(nn.Module):
         way, right, ahead = trail(moved)
         age = torch.arange(rays.shape[1], device=rays.device) * STEP
         look = torch.atan2(sin, cos) + way
-        own = (2 * out).exp() + (DRIFT * age).square()
-        base = weight = 1 / own
+        each = (2 * out).exp() + (DRIFT * age).square()
+        own = each + 1  # none is taken alone for sure to a unit
+        base = weight = own**-2  # the surest first: what is wrong is so for a while
         for k in range(10):
             sin = (weight * look.sin()).sum(1, True)
             yaw = torch.atan2(sin, (weight * look.cos()).sum(1, True))
@@ -522,9 +525,10 @@ class Heart(nn.Module):
         lately = weight * torch.exp(-age / 0.3)
         height = (lately * y).sum(1) / lately.sum(1)
         tide = (weight[..., None] * stood[..., STAND - TIDES :]).sum(1)
-        tells = [own.min(1)[0].log() / 2, agree, (left + 0.1).log(), out[:, 0]]
+        best = each.min(1)[0].log() / 2
+        tells = [best, agree, (left + 0.1).log(), out[:, 0]]
         sure = self.sure(torch.stack(tells, -1))
-        sure = torch.where(own.min(1)[0].log() / 2 > NOWHERE - 1, NOWHERE, sure)
+        sure = torch.where(best > NOWHERE - 1, NOWHERE, sure)
         place = torch.stack([mx[:, 0], height, mz[:, 0]], -1)
         return place, yaw[:, 0], sure, tide / weight.sum(1, True)
 
