@@ -111,6 +111,7 @@ from agentzero.rl.drill import (
     FLIPPER,
     HOVERS,
     HUNT,
+    LAID,
     LID,
     LIES,
     LURE,
@@ -130,6 +131,7 @@ from agentzero.rl.drill import (
     STEEL_EEL,
     STINGER,
     STRIKES,
+    SWIM,
     TAKES,
     UNDER,
     WALK,
@@ -1244,8 +1246,9 @@ def walked(said: dict, i: int):
     """Where the stick leads from the origin, the camera turning as it is told."""
     stick, yaw = said["stick"][i], np.radians(said["turn"][i, :, 0].cumsum())
     yaw = np.concatenate([[0], yaw[:-1]])
-    x = (np.sin(yaw) * stick[:, 1] - np.cos(yaw) * stick[:, 0]) * WALK / 30
-    z = (np.cos(yaw) * stick[:, 1] + np.sin(yaw) * stick[:, 0]) * WALK / 30
+    pace = np.where(said["dives"][i], SWIM, WALK) / 30
+    x = (np.sin(yaw) * stick[:, 1] - np.cos(yaw) * stick[:, 0]) * pace
+    z = (np.cos(yaw) * stick[:, 1] + np.sin(yaw) * stick[:, 0]) * pace
     return x.cumsum(), z.cumsum()
 
 
@@ -1424,13 +1427,20 @@ def test_the_rules_know_where_things_come_down():
 def test_the_rules_run_from_what_comes_down():
     nobody = film(70, (np.nan, np.nan, np.nan)) | {"kinds": np.full((70, 8), -1)}
     falls = np.full((70, 6, 3), np.nan, np.float32)
-    falls[:36, 0] = 1.0, 0.0, 6.0  # a missile a unit beside them, for 1.2 seconds
+    falls[:36, 0] = 0.0, -1.0, 6.0  # a missile a unit behind them, for 1.2 seconds
     said = ahead(nobody | {"falls": falls}, np.array([0]), 60, plain_land())
     x, z = walked(said, 0)
-    assert said["says"].all() and np.hypot(x[35] - 1, z[35]) > 5.9
-    assert not said["dives"].any()
+    assert said["says"].all() and np.hypot(x[35], z[35] + 1) > 5.9
+    # a lane of ink first, then along it
+    first = said["dives"][0].argmax()
+    assert said["fires"][0, :first].sum() == LAID and first < 24
     swum = nobody | {"falls": falls, "own": np.ones(70, bool)}
     assert ahead(swum, np.array([0]), 60, plain_land())["dives"][0, 0]
+    # nobody swims to where the ground ends, five units on
+    falls[:36, 0] = 2.0, 0.0, 6.0
+    said = ahead(swum | {"falls": falls}, np.array([0]), 60, plain_land())
+    x, z = walked(said, 0)
+    assert said["dives"][0, 0] and not said["dives"][0][x < -1.6].any() and x[35] < -3
     far = np.where(np.isfinite(falls), falls + (20.0, 0.0, 0.0), np.nan)
     said = ahead(nobody | {"falls": far}, np.array([0]), 60, plain_land())
     assert np.isnan(said["stick"]).all()
@@ -1468,7 +1478,7 @@ def test_the_rules_fetch_an_egg_and_put_it_in():
     said = ahead(
         nobody | {"goal": egg, "errand": errand}, np.array([0]), 60, plain_land()
     )
-    assert said["says"].all() and not (said["puts"] | said["fires"]).any()
+    assert said["says"].all() and not said["puts"].any()
     x, z = walked(said, 0)
     assert np.hypot(x - 2, z - 3).min() < 0.8 and z[-1] > 5  # and on to the basket
     assert said["turn"][0, :12, 0].sum() > 20
@@ -1481,7 +1491,7 @@ def test_the_rules_fetch_an_egg_and_put_it_in():
     (x, z), puts = walked(said, 0), said["puts"][0]
     first = puts.argmax()
     assert puts.sum() == PRESS and puts[first : first + PRESS].all()
-    assert 7 - PUTS - 0.3 < z[first] < 7 - PUTS + 0.3 and z[-1] < 7 - 2
+    assert 7 - PUTS - 0.3 < z[first] < 7 - PUTS + 0.4 and z[-1] < 7 - 2
     near = np.tile(np.array([0.0, 0.0, 3.0], np.float32), (70, 1))
     said = ahead(
         carries | {"goal": near, "basket": near}, at, 60, plain_land(), pressed
@@ -1685,7 +1695,10 @@ def test_the_rules_bring_a_lid_down():
     # under its rim, and no shot wasted on it up there
     said = played(3.0, [lid(14.0, 7.0, HOVERS[-1])])
     assert np.hypot(said[-1][0], said[-1][2] - 14) == pytest.approx(UNDER, abs=0.5)
-    assert said[-1][4] > 0.3 and not any(p[5] for p in said)  # looking up at it
+    assert said[-1][4] > 0.3  # looking up at it
+    assert all(
+        p[4] <= 0 for p in said if p[5]
+    )  # what it shoots is the ground, for a lane
     seen = seen_by_the_rules([lid(14.0, 7.0, HOVERS[-1])])
     assert (seen["errand"] == LURE).all() and seen["goal"][0].tolist() == [0, 7, 14]
     stick = ahead(seen, np.array([0]), 90, plain_land())["stick"][0]

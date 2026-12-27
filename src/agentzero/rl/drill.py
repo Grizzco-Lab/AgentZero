@@ -55,6 +55,8 @@ AT_LEAST, SPRAY = 4.0, 2.0
 off one is already shot at. Ten games of the rules that waited until they were on it lasted
 43 seconds and took 12.9 Salmonids each, with this 51 and 14.9; and a policy that learnt from
 the ones that waited, its own aim 9 degrees off in the middle case, never shot."""
+AHEAD_IS = math.radians(15)
+"""How far off its way one lays a lane of ink."""
 PAINTS = 60.0
 """How many degrees off a place to paint is near enough: another of the ring gets it."""
 LOW, FULL = 0.12, 0.6
@@ -71,6 +73,13 @@ PUTS = 4.4
 """How near the basket's middle an egg goes in (the bot's, by the games: 3.5 to 4.6)."""
 TALL = 3.0
 """How high above its place the basket still shows over the ground before it."""
+LANE, LAID = 7.0, 8
+"""How far ahead a lane of ink reaches that one lays to swim along, and for how many rows
+one shoots at the ground there for it: 7 units a second so, for 4.6 on foot. In 40 games of
+the rules, which walked, missiles and a Steelhead's bombs took 0.6 of all the health lost."""
+GLIDES = 4.5
+"""How far the ground has to go on for one to swim there: at up to 11 units a second, and on
+for two more when one comes up. Three of the first ten games with lanes ended in the water."""
 HOME, ABOUT = 10.0, 6.0
 """How far from the basket one with nothing to do goes back to it, and how near."""
 NEAR = 7.0
@@ -99,7 +108,11 @@ LOOK = 120.0
 """Degrees a second the camera goes round at where nothing is known of: on the way it already
 turns, else to the right."""
 
+SMALLFRY = 2
 STEELHEAD, SCRAPPER, STEEL_EEL, STINGER, MAWS, FLIPPER, LID = 4, 6, 7, 8, 9, 12, 14
+FRY = 0.35
+"""How high over its place a Smallfry is aimed at: from seven units on a shot passes 0.6 over
+where the reticle lies, and by 12,156 moments it hurts one up to 1.2 over its place."""
 TAKES_AIM, SHOOTS = 6, 7
 """A Stinger's behaviour before and while its jet comes, along the way it faces: by 27 games
 nothing else it does hurts from afar, and that takes 30 to 40 four times in five rows."""
@@ -120,6 +133,12 @@ its landing point is fixed; a bomb takes all there is within 4 units and 300 at 
 after the throw and 1.65 after it landed."""
 HEAD = 6.8
 """How high over its place a Steelhead holds its bomb."""
+UNDER_IT, PRIZE = 0.5, 4.0
+"""How far under its bomb's place one aims: a shot passes 1.5 units over where the reticle
+lies there, 8 units off, and by 7,240 moments of 736 games it hurts from 0.4 to 2 over that
+place, most at 1. And how much nearer than it is the bomb counts among those to shoot at: it is
+there for 1.4 seconds in 7, takes 9 shots, those of one time and of the next together, and in
+50 games of the rules none of 17 was killed."""
 DOWN = 7
 """A Scrapper's behaviour from when its armour is shot off till four seconds after the last
 shot that hit it: it stands where it is, looks where it looked, harms nobody, and dies of a
@@ -468,10 +487,12 @@ def aims_of(found: list, attacks, bomb=None) -> tuple[np.ndarray, np.ndarray, np
     for i, s in enumerate(found):
         if s.kind == STEELHEAD:
             over = [p for p in held if math.hypot(*(p - s.position)[[0, 2]]) < 4.0]
-            aims[i] = over[0] if over else s.position + (0, HEAD, 0)
+            aims[i] = (over[0] if over else s.position + (0, HEAD, 0)) - (0, UNDER_IT, 0)
             look[i], shot[i] = True, bool(over)
         elif s.kind == STINGER:
             aims[i] = s.position + (0, POTS, 0)
+        elif s.kind == SMALLFRY:
+            aims[i] = s.position + (0, FRY, 0)
         elif added(s):
             aims[i], look[i], shot[i] = s.position, True, True
         elif s.kind == FLIPPER:
@@ -571,6 +592,7 @@ class Moment:
         far = np.linalg.norm(self.foes - self.feet[:, None], axis=-1)
         far = np.where(np.isfinite(far) & (far < np.where(self.open, SEES, FELT)), far, np.inf)
         shut = np.where(self.open, np.where(self.shot, 0.0, WATCH), SEES)
+        shut = shut - PRIZE * ((self.kinds == STEELHEAD) & self.open & self.shot)
         pick = (far + shut).argmin(1)
         far = far[np.arange(len(far)), pick]
         return np.where(np.isfinite(far), pick, -1), far
@@ -687,6 +709,7 @@ class Drill:
         self.dives = False
         self.falls, self.sight = Falls(), Sight(self.terrain)
         self.pressed = 0  # rows since A went down
+        self.laying, self.lane = 0, 0.0  # rows it has shot at the ground ahead, units left of the lane
 
     def act(self, row):
         from agentzero.rl.console import Action
@@ -728,15 +751,27 @@ class Drill:
             goal = min(some, key=lambda p: np.linalg.norm(p - feet[0]), default=None)
         waits = goal is None  # by the basket, looking round
         goal = row.basket if waits else goal
+        room, under_one = free(self.terrain, feet, level), inside(feet, falls)[0]
         if risk < CALM and goal is not None:
-            room = free(self.terrain, feet, level)
-            room = np.where(under_it(feet, room, speed, falls), 0.0, room)
-            go = way_there(room, feet, np.asarray(goal, float)[None], np.array([stop]))[0]
+            clear = np.where(under_it(feet, room, speed, falls), 0.0, room)
+            go = way_there(clear, feet, np.asarray(goal, float)[None], np.array([stop]))[0]
+        dry = go < 0 or room[0, go] >= GLIDES
+        lays = dry and not left > 0 and self.lays(go, waits, under_one, pick[0], far[0], shot, shut, me)
         self.way = int(go)
         by = held and row.basket is not None and np.hypot(*(row.basket - feet[0])[[0, 2]]) < PUTS
         self.pressed = self.pressed % PRESS_AGAIN + 1 if by else 0
         fires, turn_yaw, turn_pitch = False, 0.0, 0.0
-        if pick[0] >= 0:
+        if lays and not by:
+            there = feet[0] + LANE * np.array([_UNIT[go, 0], 0.0, _UNIT[go, 1]])
+            ground = self.terrain.ground(there[:1], there[2:], feet[0, 1:2, None])[0]
+            there[1] = ground if np.isfinite(ground) else feet[0, 1]
+            to_yaw, to_pitch = towards(back[None], feet, there[None])
+            turn_yaw, turn_pitch = wrap(to_yaw[0] - yaw), to_pitch[0] - pitch
+            fires = abs(turn_yaw) < AHEAD_IS and self.lane <= 0 and me.ink > LOW
+            self.laying = self.laying + 1 if fires else 0
+            if self.laying >= LAID:
+                self.laying, self.lane = 0, LANE
+        elif pick[0] >= 0:
             target = aims[pick]
             to_yaw, to_pitch = towards(back[None], feet, target)
             turn_yaw, turn_pitch = on_round(wrap(to_yaw[0] - yaw), self.spin), to_pitch[0] - pitch
@@ -755,7 +790,9 @@ class Drill:
         else:  # nothing it knows of
             turn_yaw, turn_pitch = (self.spin or -1.0) * math.radians(LOOK / TURN), LEVEL - pitch
         self.spin = np.sign(turn_yaw)
-        self.dives = bool(dives(self.dives, me.ink, far[0], own) or own and inside(feet, falls)[0])
+        swims = dry and (under_one or lays and self.lane > 0)
+        self.dives = bool(dives(self.dives, me.ink, far[0], own) or own and swims)
+        self.lane = max(self.lane - (SWIM if self.dives else WALK) / 30, 0.0) if lays else 0.0
         throws = left <= HOLDS and me.ink >= CHARGE
         if left > 0:  # a bomb to throw: under till then, and no shots
             self.dives, fires = own and left > 2 * HOLDS, False
@@ -768,6 +805,15 @@ class Drill:
         puts = 0 < self.pressed <= PRESS
         action.buttons = ["a"] if puts else ["r"] if throws else ["zl"] if self.dives else ["zr"] if fires else []
         return action
+
+    def lays(self, go, waits, under_one, pick, far, shot, shut, me) -> bool:
+        """Whether it goes its way by a lane of ink: out from under what comes down, and to
+        an errand with nothing in reach to shoot."""
+        if go < 0 or waits and not under_one:
+            return False
+        reach = weapon_of(int(me.main)).reach
+        fights = pick >= 0 and shot[pick] and not shut[pick] and far < reach
+        return bool(under_one) or not fights
 
 
 MOST = 8
@@ -928,6 +974,7 @@ def ahead(film: dict, at: np.ndarray, frames: int, terrain: Terrain, pressed=Non
         "throws": np.zeros((n, frames), bool),
     }
     each, threw = np.arange(n), np.zeros(n, bool)
+    laying, lane = np.zeros(n, int), np.zeros(n)  # as Drill's
     rises = film.get("rise", np.full((last + 1, 4), np.nan))  # none in films from before
     goal, basket = film["goal"][at].astype(float), film["basket"][at].astype(float)
     held, errand = film["held"][at].copy(), film["errand"][at]
@@ -972,8 +1019,22 @@ def ahead(film: dict, at: np.ndarray, frames: int, terrain: Terrain, pressed=Non
         to_yaw, to_pitch = towards(back, feet, target)
         round_ = np.where(spin == 0, -1.0, spin) * math.radians(LOOK / TURN)  # none it knows of
         off_yaw = np.where(faces, on_round(wrap(to_yaw - yaw), spin), round_)
-        spin = np.sign(off_yaw)
         off_pitch = np.where(faces, to_pitch - pitch, LEVEL - pitch)
+        own = film["own"][at] & (np.hypot(*(feet - film["feet"][at])[:, [0, 2]].T) < 1.5)
+        left = let_go(feet, rises[t].astype(float), ink, held, own)
+        bombs, under_one = np.isfinite(left), inside(feet, falls)
+        reaches = np.linalg.norm(target - feet, axis=1) < film["reach"][at] + reaches_over(kinds[each, pick])
+        fights = there & (far < film["reach"][at]) & m.open[each, pick] & film["shot"][t][each, pick]
+        does = wants & (errand != BACK) & np.isfinite(goal[:, 0])
+        dry = (go < 0) | (room[each, go] >= GLIDES)
+        lays = says & (go >= 0) & dry & ~bombs & (under_one | does & ~fights)
+        there_ = feet + LANE * np.stack([_UNIT[go, 0], np.zeros(n), _UNIT[go, 1]], 1)
+        ground = terrain.ground(there_[:, 0], there_[:, 2], feet[:, 1, None])
+        there_[:, 1] = np.where(np.isfinite(ground), ground, feet[:, 1])
+        to_yaw, to_pitch = towards(back, feet, there_)
+        off_yaw = np.where(lays, wrap(to_yaw - yaw), off_yaw)
+        off_pitch = np.where(lays, to_pitch - pitch, off_pitch)
+        spin = np.sign(off_yaw)
         off = np.degrees(np.hypot(off_yaw, off_pitch))
         on = SPRAY * np.maximum(AT_LEAST, np.degrees(np.arctan2(BODY, far)))
         by = held & (np.hypot(*(basket - feet)[:, [0, 2]].T) < PUTS)
@@ -981,16 +1042,16 @@ def ahead(film: dict, at: np.ndarray, frames: int, terrain: Terrain, pressed=Non
         puts = by & (down <= PRESS)
         done = by & (down == PRESS)  # it is in
         held, goal = held & ~done, np.where(done[:, None], np.nan, goal)
-        own = film["own"][at] & (np.hypot(*(feet - film["feet"][at])[:, [0, 2]].T) < 1.5)
-        left = let_go(feet, rises[t].astype(float), ink, held, own)
-        bombs = np.isfinite(left)
         throws = bombs & (left <= HOLDS) & (ink >= CHARGE)
-        under = np.where(bombs, own & (left > 2 * HOLDS), dives(under, ink, far, own) | (own & inside(feet, falls)))
-        under &= ~puts
-        reaches = np.linalg.norm(target - feet, axis=1) < film["reach"][at] + reaches_over(kinds[each, pick])
+        under = dives(under, ink, far, own) | (own & under_one & dry) | (lays & (lane > 0))
+        under = np.where(bombs, own & (left > 2 * HOLDS), under) & ~puts
         on = np.where((kinds[each, pick] == FLIPPER) & film["idle"][t][each, pick], PAINTS, on)
         fires = there & (off < on) & reaches & m.open[each, pick] & film["shot"][t][each, pick]
+        fires = np.where(lays, (np.abs(off_yaw) < AHEAD_IS) & (lane <= 0) & (ink > LOW), fires)
         fires &= ~under & ~puts & ~bombs
+        laying = np.where(lays & fires, laying + 1, 0)
+        lane = np.where(lays, np.maximum(lane - np.where(under, SWIM, WALK) / 30, 0.0), 0.0)
+        lane, laying = np.where(laying >= LAID, LANE, lane), np.where(laying >= LAID, 0, laying)
         step = np.radians(FASTEST) / 30
         d_yaw = np.clip(off_yaw * TURN / 30, -step, step)
         d_pitch = np.clip(off_pitch * TURN / 30, -step, step)
