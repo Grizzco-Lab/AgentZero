@@ -1228,6 +1228,8 @@ LESSON_LOSSES = (
     "moved",
     "danger",
     "held",
+    "stage",
+    "heart",
 )
 """What a lesson teaches the eye (:meth:`~agentzero.policy.lessons.Lesson.next`)."""
 

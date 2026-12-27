@@ -24,6 +24,7 @@ from agentzero.policy.around import (
     MARKS,
     RAYS,
     SHUT,
+    STAND,
     TAN_HALF_FOV,
     THINGS,
     TURN_REACH,
@@ -63,6 +64,7 @@ from agentzero.policy.lessons import (
     _between,
     agreement,
     asides,
+    camera_at,
     danger_loss,
     delays_of,
     faced,
@@ -80,6 +82,7 @@ from agentzero.policy.lessons import (
     spots_loss,
     swung,
     targets_of,
+    tides_of,
     to_come,
     truth_of,
     waters,
@@ -87,6 +90,7 @@ from agentzero.policy.lessons import (
 )
 from agentzero.policy.pixel_train import LESSON_LOSSES, LESSON_PARTS
 from agentzero.policy.pixels import SHORTEST, PixelLive, cut_context
+from agentzero.policy.stage import Blocks
 from agentzero.policy.totals import (
     TOTAL_INDEX,
     held_runs,
@@ -363,6 +367,7 @@ def test_a_mirrored_picture_has_its_truth_mirrored():
     t = targets_of(truth, np.zeros(1, int))
     seen = t.take(slice(None))
     seen.mirror_()
+    assert seen.mirrored.all() and not t.mirrored.any()
     assert seen.shore[0, 6] == t.shore[0, 18] < t.shore[0, 6]
     assert seen.said[0, :, len(WATER_AT)].argmax() == WAYS - 3
     assert torch.equal(seen.xy[..., 0], -t.xy[..., 0])
@@ -392,7 +397,7 @@ def maps_of(truth: Truth, seen: torch.Tensor) -> torch.Tensor:
     seen = seen[..., None].float().expand(-1, -1, len(WATER_AT))
     said = (truth.said.nan_to_num() - 0.5) * 12
     looked = torch.cat([said, seen], -1).flatten(1)
-    rest = torch.zeros(n, 3 + MARK)
+    rest = torch.zeros(n, 3 + MARK + STAND)
     return torch.cat([looked, truth.moved.nan_to_num(), rest], -1)[None]
 
 
@@ -553,6 +558,7 @@ def truth_with(shore: torch.Tensor) -> Truth:
     mark = torch.tensor([0.0, 0.0, 1.0, -1.0]).repeat(n, 1)
     danger = torch.full((n, WAYS + 1), torch.nan)
     seen = (unknown, unknown.clone(), nothing, mark, danger, mark.clone())
+    seen += (torch.full((n, 9), torch.nan), torch.zeros(n, dtype=torch.bool))
     return Truth(alive, said, shore, xy, kind, *hands, *seen)
 
 
@@ -952,7 +958,7 @@ def test_the_mark_is_learnt_from_the_cells():
 
 def test_the_marks_of_the_newest_pictures():
     rays = torch.zeros(2, 5, RAYS)
-    rays[:, :, -MARK] = torch.arange(5.0)
+    rays[:, :, -STAND - MARK] = torch.arange(5.0)
     got = marks_of(rays).view(2, MARKS, MARK)
     assert got[0, :, 0].tolist() == [2, 3, 4] and not got[:, :, 1:].any()
     assert marks_of(rays[:, -1:]).view(2, MARKS, MARK)[0, :, 0].tolist() == [4, 4, 4]
@@ -977,8 +983,9 @@ def held_windows(count: int, seed: int = 0) -> tuple[torch.Tensor, torch.Tensor]
     way_said = torch.where(there[:, None], way, torch.randn_like(way))
     rays = torch.zeros(count, HELD, RAYS)
     mark = [chance, chance * way_said * 2, 0 * chance, chance / (1 + far / 6), far / 10]
-    rays[..., -MARK:] = torch.stack(mark, -1)
-    rays[..., -MARK - 6 : -MARK - 3] = step
+    at = RAYS - STAND - MARK
+    rays[..., at : at + MARK] = torch.stack(mark, -1)
+    rays[..., at - 6 : at - 3] = step
     true = [way[:, -1], 0 * far[:, -1], far[:, -1], there.float()]
     return rays, torch.stack(true, -1)
 
@@ -1082,7 +1089,7 @@ def test_a_policy_from_before_the_mark_reads_none():
     windows, newest = torch.randn(2, EV13.context, 32), torch.randn(2, 4, 32)
     rays = torch.randn(2, EV13.context, RAYS)
     other = rays.clone()
-    other[:, -1, -MARK:] += 1
+    other[:, -1, -STAND - MARK : -STAND] += 1
     want = model.window_read(windows, newest, rays=rays)
     assert torch.equal(model.window_read(windows, newest, rays=other), want)
     model.round_in.net[0].weight.data[:, -(MARKS + 1) * MARK :] = 1
@@ -1778,6 +1785,46 @@ def lessons_in(folder, frames: int = 240):
 
 
 @needs_ffmpeg
+def test_a_lesson_teaches_where_a_picture_was_taken(tmp_path):
+    folder, frames = lessons_in(tmp_path), 240
+    with np.load(folder / "one.npz") as z:
+        truth = dict(z)
+    level = np.full(frames, -5.0, np.float32)
+    level[:30] = 2.0  # the water goes down
+    truth |= {
+        "drill_feet": np.zeros((frames, 3), np.float32),
+        "drill_view": np.float32([[0.1 * k, -0.2] for k in range(frames)]),
+        "drill_back": np.tile(np.float32([0, 2, 5]), (frames, 1)),
+        "drill_level": level,
+        "drill_basket": np.tile(np.float32([3, 0, 4]), (frames, 1)),
+        "drill_fit": np.arange(frames) > 9,
+    }
+    np.savez(folder / "one.npz", **truth)
+    levels, baskets = tides_of([truth])
+    assert levels.tolist() == [-5, 2, 2] and baskets.tolist() == [[3, 0, 4]] * 3
+    camera = camera_at(truth, np.array([0, 2, 30, 200]), np.ones(4, bool))
+    assert np.isnan(camera[[0, 1, 3]]).any(1).tolist() == [True, True, True]
+    assert camera[2] == pytest.approx([0, 0, 0, 9.2, -0.2, 0, 2, 5, -5])
+    ground = np.zeros((80, 80, 1), np.float32)
+    walls = np.zeros((80, 80), np.uint64)
+    more = {"origin": (-20.0, -20.0), "cell": 0.5, "slice": 0.6, "y_min": -1.5}
+    np.savez(folder / "terrain.npz", heights=ground, walls=walls, **more)
+    (folder / "none.tris").write_bytes(b"GBTS" + bytes(4))
+    terrain = Terrain.load(folder / "terrain.npz")
+    blocks = Blocks.make(terrain, folder / "none.tris", levels, baskets)
+    blocks.save(folder / "stage.npz")
+    model = ev13_model(truth=True, pixel_reader_normed=True, direct=30).train()
+    lesson = Lesson(Lessons(folder, 12, 3, SIZE, 0), 6, 0)
+    seen = []
+    for _ in range(6):  # mirrored ones show no stage there is
+        out = lesson.next(model, torch.device("cpu"))
+        seen.append((float(out["stage"]) > 0, float(out["heart"]) != 0))
+    assert model.round_head.heart.plan.known
+    assert any(a for a, _ in seen) and {b for _, b in seen} == {True, False}
+    (out["stage"] + out["heart"]).backward()
+
+
+@needs_ffmpeg
 def test_a_lesson_reads_the_films_and_teaches_the_trunk(tmp_path):
     lessons = Lessons(lessons_in(tmp_path), 12, 3, SIZE, 0)
     model = ev13_model(truth=True, pixel_reader_normed=True, direct=30).train()
@@ -1787,7 +1834,7 @@ def test_a_lesson_reads_the_films_and_teaches_the_trunk(tmp_path):
     lesson = Lesson(lessons, 6, 0)
     for _ in range(2):
         out = lesson.next(model, torch.device("cpu"))
-    assert set(out) == {*LESSON_LOSSES, "sea", "shunned"}
+    assert set(out) == {*LESSON_LOSSES, "sea", "shunned", "stage_off", "heart_off"}
     assert all(torch.isfinite(v) for v in out.values())
     assert not out["sea"].requires_grad and not out["shunned"].requires_grad
     sum(out[k] for k in LESSON_LOSSES).backward()

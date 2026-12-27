@@ -51,6 +51,7 @@ import json
 import math
 import shutil
 from collections import deque
+from collections.abc import Iterable
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, replace
 from itertools import pairwise
@@ -80,7 +81,9 @@ from agentzero.policy.around import (
     POSE_SCALE,
     SAID,
     SHUT,
+    SPREAD,
     TAN_HALF_FOV,
+    TIDES,
     WAS,
     WATER_AT,
     WAYS,
@@ -91,6 +94,7 @@ from agentzero.policy.around import (
     places_round,
     split,
     standing,
+    unplaced,
     wider,
 )
 from agentzero.policy.pixels import (
@@ -103,6 +107,7 @@ from agentzero.policy.pixels import (
     rgb_frames,
     tint_,
 )
+from agentzero.policy.stage import heart_loss, stage_loss
 from agentzero.policy.totals import (
     RUN_CAP,
     TOTAL_BUTTONS,
@@ -114,9 +119,6 @@ from agentzero.policy.totals import (
 
 SHORE_STEP, SHORE_FAR = 0.5, 12.0
 """How finely, and how far, each way is walked to find where its water begins."""
-
-SPREAD = 9.0
-"""Degrees a thing's place is spread over its neighbouring ways."""
 
 LESSERS = 3
 """The first kinds of Salmonid are the lesser ones, the next the Snatcher, which
@@ -611,6 +613,11 @@ class Truth:
     (:func:`agentzero.rl.drill.dangers`), NaN where it is not known."""
     faced: torch.Tensor
     """float ``[N, 4]``: the Salmonid the rules face (:func:`faced`)."""
+    camera: torch.Tensor
+    """float ``[N, 9]``: where in the stage the picture was taken (:func:`camera_at`), NaN
+    where it is not known."""
+    mirrored: torch.Tensor
+    """bool ``[N]``: seen in a mirror, which shows no stage there is."""
 
     def take(self, rows) -> Truth:
         return Truth(*(getattr(self, k)[rows] for k in self.__dataclass_fields__))
@@ -630,6 +637,8 @@ class Truth:
         self.mark = self.mark * self.mark.new_tensor([-1.0, 1.0, 1.0, 1.0])
         self.faced = self.faced * self.faced.new_tensor([-1.0, 1.0, 1.0, 1.0])
         self.danger = torch.cat([self.danger[:, back], self.danger[:, WAYS:]], 1)
+        self.camera = torch.full_like(self.camera, torch.nan)
+        self.mirrored = ~self.mirrored
         middle = on_device("rest", self.sticks.device)[0]
         self.sticks = self.sticks.clone()
         self.sticks[..., 0] = 2 * middle - self.sticks[..., 0]
@@ -774,11 +783,14 @@ def targets_of(truth: dict[str, np.ndarray], rows: np.ndarray, terrain=None) -> 
         torch.from_numpy(marked(truth, rows, alive)),
         torch.from_numpy(endangered(truth, rows, alive, terrain)),
         torch.from_numpy(faced(truth, rows, alive)),
+        torch.from_numpy(camera_at(truth, rows, alive)),
+        torch.zeros(count, dtype=torch.bool),
     )
 
 
-TERRAIN = "terrain.npz"
-"""The stage's height map in a folder of lessons."""
+TERRAIN, STAGE = "terrain.npz", "stage.npz"
+"""The stage's height map in a folder of lessons, and what a camera sees of it with its
+tides (:class:`~agentzero.policy.stage.Blocks`)."""
 
 
 def next_inputs(truth: dict, rows: np.ndarray, alive: np.ndarray) -> list:
@@ -864,6 +876,21 @@ def marked(truth: dict, rows: np.ndarray, alive: np.ndarray) -> np.ndarray:
     some = np.stack([x[each, pick], y[each, pick], far, np.ones(len(rows))], 1)
     out[known, 3] = 0
     out[here] = some[here]
+    return out
+
+
+def camera_at(truth: dict, rows: np.ndarray, alive: np.ndarray) -> np.ndarray:
+    """float ``[N, 9]``: the player's feet, x, y and z, the camera's yaw and how far it looks
+    up (radians), where it is from the feet, to its right, above and behind, and the water's
+    level, at the rows; NaN where they are not known."""
+    out = np.full((len(rows), 9), np.nan, np.float32)
+    if DRILL + "back" in truth:
+        fit, at = truth[DRILL + "fit"], 2 + EVERY * rows
+        ok = alive & (rows >= 0) & (at < len(fit))
+        at = at[ok]
+        parts = [truth[DRILL + k][at] for k in ("feet", "view", "back")]
+        parts.append(truth[DRILL + "level"][at, None])
+        out[ok] = np.where(fit[at, None], np.concatenate(parts, 1), np.nan)
     return out
 
 
@@ -1432,8 +1459,12 @@ class Lessons:
     ):
         from agentzero.rl.terrain import Terrain
 
-        self.folder = Path(folder)
+        self.folder, self.stage = Path(folder), None
         self.terrain = Terrain.load(self.folder / TERRAIN) if drill else None
+        if (self.folder / STAGE).exists():
+            from agentzero.policy.stage import Blocks
+
+            self.stage = Blocks.load(self.folder / STAGE)
         self.games = json.loads((self.folder / "games.json").read_text())
         self.names = [g["name"] for g in self.games]
         self.length, self.frames, self.size = length, frames, size
@@ -1466,6 +1497,15 @@ class Lessons:
             rows = (clip.first - 2) // EVERY + np.arange(self.length)
             rows[got:] = -1
             yield frames, targets_of(self.of(clip.track), rows, self.terrain)
+
+    def tell(self, model) -> None:
+        """Gives the policy the stage's plan, if it has none."""
+        heart = model.round_head.heart
+        if self.stage is not None and not heart.plan.known:
+            from agentzero.rl.terrain import Terrain
+
+            terrain = Terrain.load(self.folder / TERRAIN)
+            heart.plan.learn(terrain, self.stage.levels, self.stage.baskets)
 
     def of(self, game: int) -> dict:
         """A game's truth, the last few kept."""
@@ -1504,7 +1544,7 @@ class Lesson:
         hands: tuple | None = None,
         short: float = 0.0,
     ):
-        self.moments = moments
+        self.moments, self.lessons, self.stage = moments, lessons, lessons.stage
         self.short = short  # the share of short windows (pixels.cut_context)
         self.tint = tint
         self.hands = hands  # totals_loss's settings; None: only the eye's
@@ -1524,13 +1564,19 @@ class Lesson:
         ``hands`` that of what the teacher did next (``hands``, and its parts
         without gradient), and how far into the water its plans would go
         (:func:`into_water`) by their scores alone (``sea``) and weighed by what
-        it says of them (``shunned``); and how dangerous each way is (``danger``)."""
+        it says of them (``shunned``); how dangerous each way is (``danger``); whom to
+        hold on to (``held``); and where in the stage a picture was taken (``stage``) and
+        the player stands (``heart``), with how many units each is out (``_off``)."""
         c = model.config
+        self.lessons.tell(model)
+        if self.stage is not None:
+            self.stage.to(device)
         planes, truth = next(self.pieces)
         self.kept.append((torch.from_numpy(planes), truth))
         rgb, mine = self.shown([(planes, truth, None)], c, device)
         with torch.no_grad(), torch.autocast(device.type, torch.bfloat16):
             seen, newest, rays = model.eye(rgb)
+            rays = unplaced(rays, mine.mirrored)
             route = weapon_route(model, seen)
             tokens = model.fuse(seen[None], {})
         context = cut_context(c.context, self.short, self.gen)
@@ -1550,7 +1596,7 @@ class Lesson:
                 some.append((frames.numpy(), t, alive[pick]))
         none = torch.zeros((), device=device)
         eyes = ("places", "spots", "mark", "now", "pose", "moved", "danger", "held")
-        out = {k: none for k in eyes}
+        out = {k: none for k in (*eyes, "stage", "heart", "stage_off", "heart_off")}
         with torch.autocast(device.type, torch.bfloat16):
             views, looks = windows, None if newest is None else newest[ends]
             truths = [mine.take(ends)]
@@ -1559,7 +1605,14 @@ class Lesson:
                 rgb, theirs = self.shown(some, c, device)
                 asked = nowhere(theirs, NOWHERE)
                 got = self.seen(model, rgb, asked.xy)
-                token, look, rays, places, every, *mark = got
+                token, look, rays, places, every, cells, *mark = got
+                rays = unplaced(rays, theirs.mirrored)
+                if self.stage is not None:
+                    placed, levels = model.frame_encoder.rays.placed, self.stage.levels
+                    camera = theirs.camera
+                    loss, off = stage_loss(placed, cells, camera, self.stage, levels)
+                    out["stage"] = STAGE_SHARE * loss
+                    out["stage_off"] = off.median() if len(off) else none
                 out["places"] = places_loss(places, asked, NOWHERE)
                 grid = model.frame_encoder.grid
                 out["spots"] = spots_loss(every, theirs, grid)
@@ -1596,6 +1649,10 @@ class Lesson:
             out["round"] = round_loss(said, truth)
             own = len(windows)  # the others are single pictures: what they show is all
             out["held"] = held_loss(model.held.said(maps[:own]), truth.faced[:own])
+            if self.stage is not None:
+                heart, camera = model.round_head.heart, truth.camera[:own]
+                out["heart"], off = heart_loss(heart, maps[:own], camera)
+                out["heart_off"] = off.median() if len(off) else none
             if by is not None:
                 said, truth = aside(said, by), swung(truth, by)
             outputs = model.direct_outputs(states[:, None], said)
@@ -1643,8 +1700,8 @@ class Lesson:
 
     def seen(self, model, rgb: torch.Tensor, xy: torch.Tensor):
         """The policy's tokens of single pictures and their own maps, with
-        gradients, what is at the places ``xy`` of each and at every cell and whom to
-        aim at, a few pictures at a time
+        gradients, what is at the places ``xy`` of each and at every cell, the cells asked
+        where in the stage it was taken and whom to aim at, a few pictures at a time
         (:data:`~agentzero.policy.pixels.CHECKPOINT_FRAMES`), each recomputed in the
         backward pass."""
         eye = model.frame_encoder
@@ -1655,7 +1712,8 @@ class Lesson:
             seen = eye.read(cells, frames)
             pose = split(model.rays_of(seen))[2]
             mark = eye.rays.mark(cells, pose)
-            return seen, places(cells, xy), places(cells), *mark
+            some = cells.flatten(2)[:, :, eye.rays.placed.cells].transpose(1, 2)
+            return seen, places(cells, xy), places(cells), some, *mark
 
         parts = [
             checkpoint(look, *part, use_reentrant=False)
@@ -1669,6 +1727,9 @@ class Lesson:
 
 NOWHERE = 24
 """Random places a picture is asked about beside those that hold something."""
+
+STAGE_SHARE = 0.3
+"""How much where a picture was taken counts in what it teaches the trunk."""
 
 
 def weapon_route(model, tokens: torch.Tensor, alone: bool = False):
@@ -1742,12 +1803,39 @@ def _one(job: tuple) -> dict | None:
     return found | {"taught": int(truth["played"].sum()), "delay": delay}
 
 
-def make(runs: list[Path], out: Path, terrain: Path, workers: int, hold: int) -> dict:
+def tides_of(truths: Iterable[dict]) -> tuple[np.ndarray, np.ndarray]:
+    """The levels at which a stage's water stands, those seen the longest
+    (``[TIDES]``, the lowest first; fewer: the last again), and where the basket is at each
+    (``[TIDES, 3]``), by its games' truths."""
+    seen: dict[float, list] = {}
+    for truth in truths:
+        if DRILL + "basket" not in truth:
+            continue
+        level, basket = truth[DRILL + "level"], truth[DRILL + "basket"]
+        ok = truth[DRILL + "fit"] & np.isfinite(basket).all(1) & np.isfinite(level)
+        for at in np.unique(level[ok].round(1)):
+            here = ok & (level.round(1) == at)
+            seen.setdefault(float(at), []).append(basket[here][:: EVERY * 10])
+    most = sorted(seen, key=lambda at: -sum(map(len, seen[at])))[:TIDES]
+    most = sorted(most) + [max(most)] * (TIDES - len(most))
+    baskets = [np.median(np.concatenate(seen[at]), 0) for at in most]
+    return np.float32(most), np.float32(baskets)
+
+
+def make(
+    runs: list[Path],
+    out: Path,
+    terrain: Path,
+    workers: int,
+    hold: int,
+    triangles: Path | None = None,
+) -> dict:
     """The truth of every filmed game of the harness's runs (their ``jobs``
     folders, which may be anywhere under ``runs``) into ``out``, and
     ``games.json`` beside it; one game in ``hold``, by its name, so that the same ones
     stay out when there are more, is left out of that and named in ``held.json``
-    instead, to be asked about."""
+    instead, to be asked about. With the stage's ``triangles`` (``GBTS``) also what a camera
+    sees of it (:class:`~agentzero.policy.stage.Blocks`)."""
     out.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(terrain, out / TERRAIN)
     jobs, seen = [], set()
@@ -1779,6 +1867,12 @@ def make(runs: list[Path], out: Path, terrain: Path, workers: int, hold: int) ->
     kept = [g for g in games if g not in held]
     (out / "games.json").write_text(json.dumps(kept, indent=1))
     (out / "held.json").write_text(json.dumps(held, indent=1))
+    if triangles is not None and games:
+        from agentzero.policy.stage import Blocks
+        from agentzero.rl.terrain import Terrain
+
+        tides = tides_of(np.load(out / f"{g['name']}.npz") for g in games)
+        Blocks.make(Terrain.load(terrain), triangles, *tides).save(out / STAGE)
     hours = [sum(g["rows"] for g in part) / 36000 for part in (kept, held)]
     return {
         "games": len(kept),
@@ -1796,11 +1890,13 @@ def main() -> None:
     making = commands.add_parser("make", help="the truth of the harness's films")
     making.add_argument("--runs", type=Path, nargs="+", required=True)
     making.add_argument("--terrain", type=Path, required=True, help="the stage's .npz")
+    making.add_argument("--triangles", type=Path, help="those that stop shots (GBTS)")
     making.add_argument("--out", type=Path, required=True)
     making.add_argument("--workers", type=int, default=8)
     making.add_argument("--hold", type=int, default=30, help="1 of so many kept back")
     args = parser.parse_args()
-    print(make(args.runs, args.out, args.terrain, args.workers, args.hold))
+    who = (args.runs, args.out, args.terrain, args.workers, args.hold)
+    print(make(*who, args.triangles))
 
 
 if __name__ == "__main__":

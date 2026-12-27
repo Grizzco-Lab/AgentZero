@@ -106,7 +106,13 @@ how many), and which rows are laid over one another together."""
 
 LOOKED = WAYS * (SAID + len(WATER_AT))
 MARK = 5
-RAYS = LOOKED + len(MOVE_SCALE) + len(POSE) + MARK
+TIDES = 3
+STAND = 6 + TIDES
+"""Where a picture shows the player to stand (:class:`~agentzero.policy.stage.Placed`): the
+feet's x, y and z in the stage, the sine and the cosine of the camera's yaw, the log of how
+many units that may be out, and which of the stage's tides it is (logits). All zero: none."""
+
+RAYS = LOOKED + len(MOVE_SCALE) + len(POSE) + MARK + STAND
 """The numbers of a picture's map: what it says of each way and whether the ground
 at each of the water's distances is in the picture, the step since the picture
 before, the pose, and the :class:`Mark` in it."""
@@ -125,6 +131,9 @@ STEP = 0.1
 
 EVERY = 3
 """Frames from one of a window's pictures to the next."""
+
+SPREAD = 9.0
+"""Degrees to either side of a thing at which the ways beside its own are told of it still."""
 
 CLOSER = 6.0
 """From how far off a place seen counts half."""
@@ -463,6 +472,8 @@ class Rays(nn.Module):
         frames: int = 1,
     ):
         super().__init__()
+        from agentzero.policy.stage import Placed
+
         self.register_load_state_dict_pre_hook(says_more)
         rows, columns = grid
         self.places = PlacesHead(channels)
@@ -487,6 +498,7 @@ class Rays(nn.Module):
             nn.Linear(128, len(MOVE_SCALE)),
         )
         self.turned = Turned(frames - 1) if frames > 1 else None
+        self.placed = Placed(channels, grid)
         self.cell = nn.Sequential(nn.LayerNorm(channels), nn.Linear(channels, seen))
         each = 2 * (seen + len(KINDS)) + 3
         self.ray = nn.Sequential(
@@ -565,7 +577,9 @@ class Rays(nn.Module):
         now = self.out(self.body(ways, every)).float()
         looked = torch.cat([now, seen], -1).flatten(1)
         moved = self.moved_of(cells, pose, frames)
-        return torch.cat([looked, moved, pose, torch.stack(mark, -1)], -1)
+        with torch.autocast(cells.device.type, enabled=False):
+            stood = self.placed(cells, pose.detach())
+        return torch.cat([looked, moved, pose, torch.stack(mark, -1), stood], -1)
 
 
 def grey_of(frames: torch.Tensor) -> torch.Tensor:
@@ -584,14 +598,23 @@ def parts_of(rays: torch.Tensor) -> tuple[torch.Tensor, ...]:
 
 
 def split(rays: torch.Tensor) -> tuple[torch.Tensor, ...]:
-    """Maps ``[..., RAYS]`` in their four pieces, the last the :class:`Mark`'s."""
-    return rays.split([LOOKED, len(MOVE_SCALE), len(POSE), MARK], -1)
+    """Maps ``[..., RAYS]`` in their pieces, the last two the :class:`Mark`'s and the place
+    on the stage (:data:`STAND`)."""
+    return rays.split([LOOKED, len(MOVE_SCALE), len(POSE), MARK, STAND], -1)
+
+
+def unplaced(rays: torch.Tensor, where: torch.Tensor) -> torch.Tensor:
+    """The maps ``[N, ..., RAYS]``, those of ``where`` (bool ``[N]``) without a place on the
+    stage: a picture seen in a mirror shows another."""
+    where = where.view(-1, *[1] * (rays.dim() - 1))
+    stood = rays[..., -STAND:].masked_fill(where, 0.0)
+    return torch.cat([rays[..., :-STAND], stood], -1)
 
 
 def marks_of(rays: torch.Tensor) -> torch.Tensor:
     """``[N, MARKS * MARK]``: the marks of the newest pictures of windows of maps ``[N,
     T, RAYS]``, the oldest of them first (fewer pictures: the first again)."""
-    marks = split(rays[:, -MARKS:])[-1]
+    marks = split(rays[:, -MARKS:])[3]
     if marks.shape[1] < MARKS:
         first = marks[:, :1].expand(-1, MARKS - marks.shape[1], -1)
         marks = torch.cat([first, marks], 1)
@@ -620,8 +643,8 @@ def marks_aside(marks: torch.Tensor, by: torch.Tensor) -> torch.Tensor:
 def standing(rays: torch.Tensor, count: int) -> torch.Tensor:
     """Pictures' maps ``[N, RAYS]`` as windows of ``count`` of each, the player and
     the camera at rest."""
-    looked, moved, pose, mark = split(rays)
-    rays = torch.cat([looked, torch.zeros_like(moved), pose, mark], -1)
+    looked, moved, *rest = split(rays)
+    rays = torch.cat([looked, torch.zeros_like(moved), *rest], -1)
     return rays[:, None].expand(-1, count, -1)
 
 
@@ -733,7 +756,7 @@ class Held(nn.Module):
         """``[N, T, 9]`` of the maps ``[N, T, RAYS]`` of windows, the newest first: the
         logit of each mark's chance; where it is now, to the right and ahead of one unit,
         its rise and the log of how far off; how old it is, and what the player did since."""
-        _, moved, pose, mark = split(rays.float().flip(1))
+        _, moved, pose, mark, _ = split(rays.float().flip(1))
         chance = mark[..., 0].clamp(1e-3, 0.999)
         way, rise = mark[..., 1] / chance / 2, mark[..., 2] / chance / 4
         far = (mark[..., 4] * 10).clamp(0.3, 30)
@@ -776,11 +799,14 @@ def hears_more(_, state: dict, prefix: str, *__) -> None:
 
 class RoundHead(nn.Module):
     """What is round the player now (logits ``[N, WAYS, SAID]``) from the maps of a
-    window's pictures ``[N, T, RAYS]``: what they say together (:func:`remembered`),
-    and what a small network over the ways makes of it, nothing at first."""
+    window's pictures ``[N, T, RAYS]``: what they say together (:func:`remembered`), what
+    one who knows the stage knows (:class:`~agentzero.policy.stage.Heart`), and what a small
+    network over the ways makes of both, nothing at first."""
 
     def __init__(self, hidden: int = 128, layers: int = 2):
         super().__init__()
+        from agentzero.policy.stage import Heart
+
         self.register_load_state_dict_pre_hook(hears_more)
         self.register_load_state_dict_pre_hook(says_more)
         each = 2 * len(FADES) * SAID + SAID + len(WATER_AT)
@@ -794,6 +820,7 @@ class RoundHead(nn.Module):
         self.out = nn.Sequential(nn.LayerNorm(hidden), nn.Linear(hidden, SAID))
         nn.init.zeros_(self.out[-1].weight)
         nn.init.zeros_(self.out[-1].bias)
+        self.heart = Heart(hidden)
         scale = (*MOVE_SCALE, *POSE_SCALE)
         self.register_buffer("scale", torch.tensor(scale), persistent=False)
 
@@ -812,6 +839,9 @@ class RoundHead(nn.Module):
             x = self.project(torch.cat([*parts, now / 4, seen], -1).clamp(-4, 4))
             about = torch.cat([moved, pose], -1) / self.scale
             x = x + self.ways + self.about(about.clamp(-4, 4))[:, None]
+            if self.heart.plan.known:
+                heard, more = self.heart(rays)
+                x, known = x + heard, known + more
             return known + self.out(self.body(x))
 
 
