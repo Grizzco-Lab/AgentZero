@@ -500,6 +500,34 @@ def test_ev13_live_play_reads_the_window_training_reads_and_commits():
     assert set(then) >= {"direct", "plans", "scores"}
 
 
+def test_live_play_that_misses_frames_reads_the_same_seconds():
+    from agentzero.policy.pixel_train import forward_clips
+    from agentzero.policy.pixels import PixelLive
+
+    model = ev13_model()
+    with torch.no_grad():
+        model.extra_gates.fill_(0.3)
+    frames = torch.randint(0, 255, (30, 3, *SIZE), dtype=torch.uint8)
+    clip = position_frames(frames[6:], 3, 3)[None]  # positions at 8, 11, ..., 29
+    slow, counted = PixelLive(model), PixelLive(model)
+    slow.weapon = counted.weapon = 2
+    with torch.no_grad():
+        trained, _ = forward_clips(model, clip, None, route=torch.tensor([2]))
+        for n in range(2, 30, 3):  # a look at every third frame, with the two before it
+            live = slow.step(frames[n], index=n, before=[frames[n - 2], frames[n - 1]])
+            other = counted.step(frames[n])  # as if none were missing
+    assert torch.allclose(live["direct"], trained["direct"], atol=1e-4)
+    assert not torch.allclose(other["direct"], trained["direct"], atol=1e-3)
+    # at every other frame and with a pause: the nearest there is to each position
+    live = PixelLive(model)
+    live.keep = 40
+    live.at.clear()
+    live.at.extend([10, 12, 14, 15, 17, 30, 32, 34, 35])
+    at = [live.at[k - (live.keep - len(live.at))] for k in live.window()]
+    context = model.config.context
+    assert at == [12, 14, 17, 17, 17, 30, 30, 32, 35][-context:]
+
+
 def test_overlapping_positions_encode_as_their_copies_and_learn_alike():
     torch.manual_seed(0)
     encoder = FrameEncoder(16, SIZE, "resnet18-s16", True, False, 3, 2, True).train()

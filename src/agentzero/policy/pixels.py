@@ -1248,8 +1248,11 @@ class PixelLive:
     :data:`~agentzero.policy.model.HISTORY` frames before it kept; with
     ``pixel_frames`` above 1, with the frames before it), the fused tokens of
     the newest ``pixel_every * (context - 1) + 1`` frames kept, each step's
-    window the newest and every ``pixel_every``-th before it, as training's
-    windows end on their newest frame (fewer at the start: those seen).
+    window the newest and those nearest to every ``pixel_every``-th frame of the
+    source before it (:meth:`window`), as training's windows end on their newest
+    frame (fewer at the start: those seen). A step takes longer than a frame: by
+    count and not by number, in games where it saw every other frame, its 8
+    seconds were 15 and all it saw moved twice as fast.
 
     ev13's parts: the newest frame's reader tokens; the experts routed by the
     weapon head's surest class over the window's last
@@ -1296,7 +1299,7 @@ class PixelLive:
         self.tokens: torch.Tensor | None = None
         self.rays: torch.Tensor | None = None  # each frame's own map
         self.probs: torch.Tensor | None = None  # the weapon head's, a frame
-        self.seen = 0
+        self.at = deque(maxlen=self.keep)  # the numbers of the frames kept
         self.frames = deque(maxlen=HISTORY)
         self.idm = deque(maxlen=c.pixel_every)
         self.before = deque(maxlen=max(getattr(c, "pixel_frames", 1) - 1, 1))
@@ -1317,13 +1320,28 @@ class PixelLive:
         """The plan the last step chose."""
         return self.committer.chosen
 
+    def window(self) -> torch.Tensor:
+        """The places among the frames kept (of :attr:`keep`, the newest last) of those the
+        window's positions read, the oldest first."""
+        at, every = np.array(self.at), self.model.config.pixel_every
+        want = np.arange(at[-1], at[0] - 1, -every)[: self.model.config.context]
+        after = np.searchsorted(at, want)
+        before = np.maximum(after - 1, 0)
+        near = np.where(want - at[before] < at[after] - want, before, after)
+        return torch.from_numpy(self.keep - len(at) + near[::-1].copy())
+
     @torch.no_grad()
     def step(
-        self, frame: torch.Tensor, actions=None, index: int | None = None
+        self,
+        frame: torch.Tensor,
+        actions=None,
+        index: int | None = None,
+        before: list[torch.Tensor] | None = None,
     ) -> dict[str, torch.Tensor]:
         """uint8 RGB ``[3, H, W]`` on the model's device (``index``: its
-        number in the source) -> the outputs shaped ``[1, 1, ...]``, as
-        :meth:`EventLive.step`'s."""
+        number in the source; None: the next) -> the outputs shaped ``[1, 1, ...]``, as
+        :meth:`EventLive.step`'s. ``before``: the ``pixel_frames - 1`` frames of the source
+        just before it, the oldest first (None: those of the steps before)."""
         from agentzero.policy.events import WEAPON_SMOOTH, expert_route
 
         model, c = self.model, self.model.config
@@ -1341,10 +1359,11 @@ class PixelLive:
         count = getattr(c, "pixel_frames", 1)
         frames = frame[None]
         if count > 1:  # with the frames before it (a start: its first again)
-            before = list(self.before)
-            before = [before[0] if before else frame] * (
-                count - 1 - len(before)
-            ) + before
+            if before is None:
+                before = list(self.before)
+                before = [before[0] if before else frame] * (
+                    count - 1 - len(before)
+                ) + before
             frames = torch.stack([*before, frame])[None]
             self.before.append(frame)
         if self.view != "window":
@@ -1355,15 +1374,17 @@ class PixelLive:
         if self.tokens is None:
             self.tokens = fused.new_zeros(self.keep, fused.shape[-1])
         self.tokens = torch.cat([self.tokens[1:], fused.to(self.tokens.dtype)])
-        self.seen = min(self.seen + 1, self.keep)
-        positions = -(-self.seen // c.pixel_every)
-        window = self.tokens.flip(0)[:: c.pixel_every][:positions].flip(0)
+        self.at.append(
+            index if index is not None else self.at[-1] + 1 if self.at else 0
+        )
+        read = self.window().to(frame.device)
+        window = self.tokens[read]
         maps = None
         if rays is not None:
             if self.rays is None:
                 self.rays = rays.new_zeros(self.keep, rays.shape[-1])
             self.rays = torch.cat([self.rays[1:], rays])
-            maps = self.rays.flip(0)[:: c.pixel_every][:positions].flip(0)[None]
+            maps = self.rays[read][None]
         if self.view != "window":
             window = fused.to(self.tokens.dtype).expand(c.context, -1)
             maps = None if rays is None else standing(rays, c.context)
@@ -1376,8 +1397,8 @@ class PixelLive:
                 if self.probs is None:
                     self.probs = probs.new_zeros(self.keep, probs.shape[-1])
                 self.probs = torch.cat([self.probs[1:], probs])
-                taken = self.probs.flip(0)[:: c.pixel_every][:positions].flip(0)
-                route = expert_route(tuple(c.experts), taken[None, -WEAPON_SMOOTH:])
+                taken = self.probs[read][None, -WEAPON_SMOOTH:]
+                route = expert_route(tuple(c.experts), taken)
         given = self.committer.given(index, c, frame.device)
         states, said = model.window_states(
             window[None], newest, weapon=route, rays=maps, **given

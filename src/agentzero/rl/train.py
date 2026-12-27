@@ -798,8 +798,10 @@ class Loop:
             newest = None
             if self.driver is not None and not done:
                 t_prior = time.monotonic()
-                newest = V.to_small(frames.pixels(n), self.device)
-                self.driver.step(newest, n // 2)
+                picture = lambda present: V.to_small(frames.pixels(present), self.device)
+                newest = picture(n)
+                before = [picture(n - 2 * k) for k in range(self.driver.before, 0, -1)]
+                self.driver.step(newest, n // 2, before)
                 prior_ms.append((time.monotonic() - t_prior) * 1000)
 
             if n < next_decision and not done:

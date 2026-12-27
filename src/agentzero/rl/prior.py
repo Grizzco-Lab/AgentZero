@@ -62,6 +62,7 @@ class Driver:
         self.bias = c.gyro_bias.cpu().numpy()
         self.coef = c.turn_coef.cpu().numpy()
         self.totals = bool(c.config.totals)
+        self.before = getattr(c.config, "pixel_frames", 1) - 1  # frames a look reads before its own
         self.indices = [BUTTON_NAMES.index(name) for name in BUTTONS]
         self.raw: torch.Tensor | None = None
         c.frame_encoder.register_forward_hook(self._keep_tokens)
@@ -94,11 +95,11 @@ class Driver:
         self.last_index = None
 
     @torch.no_grad()
-    def step(self, frame: torch.Tensor, index: int) -> None:
+    def step(self, frame: torch.Tensor, index: int, before: list[torch.Tensor] | None = None) -> None:
         """A frame (uint8 ``[3, 360, 640]``, its number at 30 a second) through all
-        of it; the draws go on as the frames go."""
+        of it, with the :attr:`before` just ``before`` it; the draws go on as the frames go."""
         with torch.autocast("cuda", torch.bfloat16):
-            outputs = self.stream.step(frame, index=index)
+            outputs = self.stream.step(frame, index=index, **({"before": before} if before else {}))
         self.probs = direct_probs(outputs, self.lead, self.totals)
         self.gap = 1 if self.last_index is None else max(1, index - self.last_index)
         self.last_index = index
