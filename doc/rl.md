@@ -144,8 +144,20 @@ every 12 frames or longer from the state's rows. `agentzero.rl.waves` learns fro
 ```bash
 python -m agentzero.rl.waves.learn <run> --bot "<the command that starts grizzco-bot, its caps included>" \
     --starts <moments to learn from> --exam <moments to examine at> levels=h40-100 lr=2e-4 \
-    world="GB_WORLD_STEP=1 GB_WORLD_DRAWS=1 GB_HOME_TIME=<map>"
+    world="GB_WORLD_DRAWS=1 GB_HOME_TIME=<map>"
 ```
+
+The bot reads three files for this world from its data folder (`$GRIZZCO_DATA`; the formats are in its
+`CLAUDE.md`): the stage's mesh, `navtable/<stage>.nav`; where Salmonids come out, `spawn-points.json`; how many
+at which hazard, `spawn-table.json`. It says at its start which of them it plays without, and an exam then
+means little: with no points nobody comes, with no mesh lessers walk into the ledges and stay there, and with
+no table `h100` is only roughly the game's.
+
+The defaults bring a net from nothing to where it stops getting better: 47 s and 1.2 eggs a wave at hazard 100
+(256 waves, +-1.4 s, +-0.1 eggs). `lam=0.8 lr=3e-5 epochs=1 ent=0.001` went on from there, 55 s and 1.7 eggs
+after 140 rounds. Two things kept it from that before. A penalty on scores far under the best used up the
+whole of a round's step. And moves chosen for the net and weighed by its own tiny chance of them drove its
+scores away without end, so `GB_LOB_TRY` has no place in what a net learns from.
 
 The world is a model: what a net does in it is only a promise until real games say so. `reset.waves_of` says
 which water and night event a job's seed draws at a hazard, so real games are played on waves that were chosen.
