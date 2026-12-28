@@ -558,11 +558,29 @@ TIDE_SALT = 0xF7D5FEBD
 TIDE_WEIGHTS = (1, 3, 1)
 TIDE_HIGH = 2
 WAVES = 3
+EVENTS = (
+    "none",
+    "glowflies",
+    "goldie_seeking",
+    "griller",
+    "mothership",
+    "fog",
+    "cohock_charge",
+    "giant_tornado",
+    "mudmouth",
+)
+"""The night events in the order the game draws them."""
+EVENTS_FROM_HAZARD = 40.0
+"""Percent: below it every wave is by day; from it on each event has a weight of 1, a day 24."""
+NEVER_LOW = frozenset({1, 2, 3, 8})
+"""The events that no low tide is drawn for."""
 
 
-def tides_of(seed: list[int]) -> list[int]:
-    """Each wave's water as the game's selector draws it from a seed (71037f58b0), at the lowest
-    hazard: low 0, normal 1, high 2 (``tools/emulator/new_job.py``'s, in procon-rs)."""
+def waves_of(seed: list[int], hazard: float = 0.0) -> list[tuple[int, int]]:
+    """Each wave's water (low 0, normal 1, high 2) and night event (:data:`EVENTS`) as the game's selector
+    draws them from a seed at a hazard, percent: one draw for each event that has a weight, never the last
+    wave's again, then the tide's. At the lowest hazard it agreed with 197 of 197 jobs' first waves, at 100
+    with 10 of 10; the later waves' events rest on the same draw and are not checked."""
     mask = 0xFFFFFFFF
     first = seed[0] ^ ((seed[0] << 11) & mask)
     value = (((seed[3] >> 19) ^ (first >> 8) ^ seed[3] ^ first) + TIDE_SALT) & mask
@@ -578,21 +596,32 @@ def tides_of(seed: list[int]) -> list[int]:
         state[:] = [b, c, d, r]
         return r
 
-    tides = []
+    def pick(weights) -> int:
+        picked = total = 0
+        for index, weight in enumerate(weights):
+            if weight:
+                total += weight
+                if (total * draw()) >> 32 < weight:
+                    picked = index
+        return picked
+
+    events = (24,) + (1,) * 8 if hazard >= EVENTS_FROM_HAZARD else (1,) + (0,) * 8
+    waves, event = [], 0
     for _wave in range(WAVES):
-        draw()  # its event
-        tide = total = 0
-        for index, weight in enumerate(TIDE_WEIGHTS):
-            total += weight
-            if (total * draw()) >> 32 < weight:
-                tide = index
-        tides.append(tide)
-    return tides
+        event = pick([0 if index and index == event else w for index, w in enumerate(events)])
+        tides = (0, *TIDE_WEIGHTS[1:]) if event in NEVER_LOW else TIDE_WEIGHTS
+        waves.append((pick(tides), event))
+    return waves
 
 
-def high_tide_seed(rng) -> list[int]:
-    """A fresh seed with all its waves at high tide: about 1 in 125."""
+def tides_of(seed: list[int]) -> list[int]:
+    """Each wave's water at the lowest hazard (:func:`waves_of`)."""
+    return [tide for tide, _event in waves_of(seed)]
+
+
+def high_tide_seed(rng, hazard: float = 0.0) -> list[int]:
+    """A fresh seed with all its waves at high tide by day: about 1 in 125 at the lowest hazard."""
     while True:
         seed = [int(v) for v in rng.integers(1, 2**32, 4)]
-        if all(t == TIDE_HIGH for t in tides_of(seed)):
+        if all(wave == (TIDE_HIGH, 0) for wave in waves_of(seed, hazard)):
             return seed

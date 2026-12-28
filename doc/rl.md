@@ -126,6 +126,30 @@ for what only they have: the seconds before an egg or a boss, a bomb (`person.py
 clones the rule's camera, ZR, ZL and Y on its kept positions with a target near and ink, by a weight that decays to `--clone-floor`. Its jobs are
 in the same folders, and `person.controls_of_actions` reads them as a person's session for `teach`.
 
+## Whole waves in the bot's offline world (`agentzero.rl.waves`)
+
+`grizzco-bot gym` (procon-rs) plays jobs in the bot's own model of the game, thousands a minute on the CPUs
+with no console: a wave drawn anew from a seed by the game's table of hazards, a small net making a move
+every 12 frames or longer from the state's rows. `agentzero.rl.waves` learns from it:
+
+- `gym`: the client, a line on the bot's standard input for a round, the moves back through shared memory.
+- `sets`: the net, which reads the things of a kind each by the same small net whatever their order, and the
+  file the bot runs it from (`SETS`).
+- `learn`: PPO on whole waves. The rewards are eggs home, the worth of the state as a potential (HP, an egg
+  in hand, the eggs that lie by how soon they can be home, damage done), bosses killed, what the ones alive
+  cost, death. With `looks` the net also learns from looks ahead: moves tried side by side in the same few
+  worlds. `ctl.json` in the run's folder changes a setting while it runs, `STOP` ends it.
+- `exams`: nets on the same waves, told by pairs. `games`: the sums of a round of real games.
+
+```bash
+python -m agentzero.rl.waves.learn <run> --bot "<the command that starts grizzco-bot, its caps included>" \
+    --starts <moments to learn from> --exam <moments to examine at> levels=h40-100 lr=2e-4 \
+    world="GB_WORLD_STEP=1 GB_WORLD_DRAWS=1 GB_HOME_TIME=<map>"
+```
+
+The world is a model: what a net does in it is only a promise until real games say so. `reset.waves_of` says
+which water and night event a job's seed draws at a hazard, so real games are played on waves that were chosen.
+
 ## The golden egg distance (`agentzero.rl.eggtime`)
 
 It is the fewest seconds one free player needs to bring eggs
