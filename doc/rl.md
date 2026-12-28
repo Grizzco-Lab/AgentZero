@@ -125,3 +125,11 @@ it alive, and inside a Flipper-Flopper's ring (`LIFE_TASKS`). `--person-start` c
 for what only they have: the seconds before an egg or a boss, a bomb (`person.py` has how a person's camera maps). `--clone-start`
 clones the rule's camera, ZR, ZL and Y on its kept positions with a target near and ink, by a weight that decays to `--clone-floor`. Its jobs are
 in the same folders, and `person.controls_of_actions` reads them as a person's session for `teach`.
+
+## The golden egg distance (`agentzero.rl.eggtime`)
+
+It is the fewest seconds one free player needs to bring eggs
+home from any place, by carrying, throwing or relaying, with the tank. Its constants are measured on recorded
+games and each says on how many; it assumes our ink everywhere, no danger and nobody else, so it is a lower
+bound. `python -m agentzero.rl.eggtime <rooms> <out>` writes it over the stage as the map the world reads
+(`GB_HOME_TIME`), `<rooms>` being what `grizzco-bot rooms <file> [tide]` wrote.
