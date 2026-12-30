@@ -1,4 +1,5 @@
-"""The page (index.html in the work folder, one file) from catalog.sqlite, wanted.json and page.html."""
+"""The page (index.html in the work folder, one file) from catalog.sqlite, wanted.json and page.html; and the pages of the
+movement tricks take the lab's look as it is now, however long ago they were made."""
 import json
 import re
 import sqlite3
@@ -102,3 +103,9 @@ text = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("</",
 (WORK / "index.html").write_text((HERE / "page.html").read_text().replace("/*THEME*/", THEME).replace("/*DATA*/", text))
 print(len(waves), "waves on the page,", round((WORK / "index.html").stat().st_size / 1e6, 2), "MB; to find:", [(g["name"], len(g["items"])) for g in data["want"]["groups"]])
 print("dam", tell(dam), "| 13", tell(event13), "| rest", tell(rest), "| clips", tell(clips))
+for path in sorted((WORK / "moves").glob("moves*.html")):
+    old = path.read_text()
+    new = re.sub(r"^(?:// Grizzco Lab shows|setTheme\(recall\().*?(?=^\$\(\"theme\"\)\.onclick)", lambda _: THEME + "\n", old, count=1, flags=re.MULTILINE | re.DOTALL)
+    if new != old:
+        path.write_text(new)
+    print(path.name, "" if THEME in new else "will not follow the lab's look: it picks its theme in a way of its own")

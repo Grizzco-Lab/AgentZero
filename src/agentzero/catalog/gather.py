@@ -12,13 +12,12 @@ nothing of that runs.
 """
 
 import json
-import re
 import shutil
 import sqlite3
 import sys
 from pathlib import Path
 
-from agentzero.catalog import THEME, WORK, extra, extrawave, more, rows, teams
+from agentzero.catalog import WORK, extra, extrawave, more, rows, teams
 from agentzero.catalog.build import copy_tables
 from agentzero.state import intros, waves
 
@@ -43,10 +42,8 @@ def take(folder: Path) -> None:
         shutil.copy2(path, moves / path.name)
         print(folder.name, path.name, "taken")
     for path in folder.glob("moves*.html"):
-        # a page made before the lab showed it does not know the lab's theme yet
-        text = re.sub(r"^setTheme\(recall\(.*$", lambda _: THEME, path.read_text(), flags=re.MULTILINE)
-        (moves / path.name).write_text(text)
-        print(folder.name, path.name, "taken" if THEME in text else "taken; it will not follow the lab's theme")
+        shutil.copy2(path, moves / path.name)
+        print(folder.name, path.name, "taken")
     if (folder / "catalog.sqlite").is_file():
         db = sqlite3.connect(f"file:{moves / 'moves.sqlite'}", uri=True)
         db.execute("ATTACH ? AS theirs", (f"file:{folder / 'catalog.sqlite'}?mode=ro",))

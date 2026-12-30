@@ -17,10 +17,22 @@ LOCAL = Path.home() / ".cache/nosnap/train-corpus/TopPlayers"
 """The corpus's videos that are on this machine too, under the corpus's own names."""
 PLACES = WORK / "moves/experts"
 """The waves whose places on the map were read, a folder each with its table.json."""
-THEME = """// Grizzco Lab shows this page in a frame and hands it its own theme: one switch, the lab's
-setTheme(new URLSearchParams(location.search).get("theme") || recall("catalog-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
+THEME = """// Grizzco Lab shows this page in a frame and hands it its own look: light or dark, and the colors of its theme
+function look(told) {
+  if (!["light", "dark"].includes(told?.theme)) return;
+  setTheme(told.theme);
+  const style = document.documentElement.style, own = { bg: "--bg", card: "--panel", text: "--ink", muted: "--soft", line: "--rule", accent: "--accent" };
+  for (const [name, mine] of Object.entries(own)) if (CSS.supports("color", told[name] ?? "")) style.setProperty(mine, told[name]);
+  if (!told.accent) return;
+  // what the lab does not name is mixed of what it does, so that it reads on any theme
+  for (const [mine, some] of [["--hover", "var(--ink) 7%"], ["--on", "var(--accent) 36%"]]) style.setProperty(mine, `color-mix(in oklab, ${some}, var(--panel))`);
+  style.setProperty("--on-ink", "var(--ink)");
+}
+setTheme(recall("catalog-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
 if (self !== top) {
   $("theme").hidden = true;
-  addEventListener("message", (e) => { if (e.source === parent && ["light", "dark"].includes(e.data?.theme)) setTheme(e.data.theme); });
+  look(Object.fromEntries(new URLSearchParams(location.search)));
+  addEventListener("message", (e) => { if (e.source === parent) look(e.data); });
 }"""
-"""How a page of ours picks its theme, in place of its /*THEME*/; it needs a setTheme(), a recall() and a button #theme."""
+"""How a page of ours takes the lab's look, or alone its reader's own light or dark, in place of its /*THEME*/; it needs a
+setTheme(), a recall(), a button #theme and the colors named here on the right."""

@@ -90,6 +90,6 @@ def test_pages_follow_the_lab(page):
     """What THEME needs of a page: its place, and the names it uses."""
     text = (HERE / page).read_text()
     assert text.count("/*THEME*/") == 1 and text.count("/*DATA*/") == 1
-    for name in ("function setTheme(", "recall = (", 'id="theme"'):
+    for name in ("function setTheme(", "recall = (", 'id="theme"', "--bg:", "--panel:", "--ink:", "--soft:", "--rule:", "--accent:"):
         assert name in text
     assert "setTheme(" in THEME and "recall(" in THEME and '$("theme")' in THEME

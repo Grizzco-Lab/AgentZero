@@ -297,7 +297,9 @@ for (const b of document.querySelectorAll("[data-tab]")) b.onclick = () => {
   for (const o of document.querySelectorAll("[data-tab]")) { o.setAttribute("aria-selected", o === b); $(o.dataset.tab).hidden = o !== b; }
 };
 $("lead").textContent = D.lead;
-if (matchMedia("(max-width: 820px)").matches) $("gridbox").open = false;
+const narrow = matchMedia("(max-width: 820px)"), fold = () => { $("gridbox").open = !narrow.matches; };
+narrow.onchange = fold;  // a frame may be told its size only after this has run
+fold();
 want();
 draw();
 </script>
