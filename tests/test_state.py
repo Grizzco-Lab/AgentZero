@@ -1009,3 +1009,39 @@ def test_a_wave_read_with_nothing_to_read_keeps_every_array(tmp_path):
     path = tmp_path / "job.npz"
     np.savez(path, meta=np.asarray("{}"), **arrays)
     assert waves.wave_weapons(np.load(path), [], [], {}) == {}
+
+
+def test_an_unmarked_king_salmonids_wave_is_told_by_its_missing_counter():
+    from agentzero.state import waves
+
+    def job(quotas, extra=False):
+        starts = [100.0, 230.0, 360.0, 490.0, 620.0][: len(quotas)]
+        rows = [
+            {"wave": k + 1, "start_s": s, "end_s": s + 100, "extra": False}
+            for k, s in enumerate(starts)
+        ]
+        rows[-1]["extra"] = extra
+        readings = [
+            {"t": s + t, "eggs": None if q is None else [t // 5, q]}
+            for s, q in zip(starts, quotas)
+            for t in range(100)
+        ]
+        return {
+            "id": "v",
+            "job": 0,
+            "start_s": 0,
+            "end_s": 900,
+            "waves": rows,
+        }, readings
+
+    assert waves.unmarked_extra(*job([30, 32, 35, None]))
+    # Eggstra Work asks 10 first and shows its counter in every wave
+    assert not waves.unmarked_extra(*job([10, 18, 26, 30]))
+    assert not waves.unmarked_extra(*job([10, 18, 26, None]))
+    # a counter hidden all job long tells nothing; marked or five waves: no
+    assert not waves.unmarked_extra(*job([None, None, None, None]))
+    assert not waves.unmarked_extra(*job([30, 32, 35, None], extra=True))
+    assert not waves.unmarked_extra(*job([30, 32, 35, None, None]))
+    # no reading of the fourth wave at all is no evidence either
+    a, readings = job([30, 32, 35, None])
+    assert not waves.unmarked_extra(a, [r for r in readings if r["t"] < 480])

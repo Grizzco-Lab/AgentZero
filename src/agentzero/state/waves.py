@@ -71,6 +71,7 @@ from PIL import Image
 from torch.nn import functional as F
 from torchcodec.decoders import VideoDecoder
 
+from agentzero.corpus import eggs, hud
 from agentzero.corpus.store import MARK_FIELDS, read_segments
 from agentzero.data.session import read_sessions
 from agentzero.policy.corpus import CORPUS, OWN_ARCHIVE
@@ -204,9 +205,34 @@ def session_jobs(entries: dict | None = None) -> list[dict]:
     return out
 
 
+def unmarked_extra(job: dict, readings: list[dict]) -> bool:
+    """Whether a job's fourth wave is the King Salmonid's though the index
+    does not mark it: waves 1 to 4, a first wave that asks for more than
+    Eggstra Work's 10 eggs, and no egg counter in any of the fourth's HUD
+    ``readings`` (the extra wave shows none). Of the 30 such jobs of the
+    top players 9 are: 0 of 20 to 26 readings, against 78% and more."""
+    if [w["wave"] for w in job["waves"]] != [1, 2, 3, 4]:
+        return False
+    if any(w.get("extra") for w in job["waves"]):
+        return False
+    seen = [
+        [r["eggs"] for r in readings if start <= r["t"] < end]
+        for start, end in eggs.wave_windows(job)
+    ]
+    asked = [e[1] for e in seen[0] if e]
+    return bool(
+        asked
+        and np.median(asked) > 10
+        and any(seen[2])
+        and seen[3]
+        and not any(seen[3])
+    )
+
+
 def corpus_jobs(corpus: Path = CORPUS) -> list[dict]:
     """Every job of the corpus's index, the dives too, with its video's
-    title (``manifest.jsonl``)."""
+    title (``manifest.jsonl``) and a King Salmonid's wave the index left
+    unmarked marked (:func:`unmarked_extra`, from the video's HUD track)."""
     titles = {}
     for line in (corpus / "manifest.jsonl").read_text().splitlines():
         entry = json.loads(line)
@@ -221,6 +247,17 @@ def corpus_jobs(corpus: Path = CORPUS) -> list[dict]:
                 "title": titles.get(job["id"]),
             }
         )
+    tracks: dict[Path, list[dict]] = {}
+    for job in out:
+        if [w["wave"] for w in job["waves"]] != [1, 2, 3, 4]:
+            continue
+        track = Path(job["video"]).with_suffix(".track.jsonl.gz")
+        if not track.is_file():
+            continue
+        if track not in tracks:
+            tracks[track] = hud.track_readings(track)
+        if unmarked_extra(job, tracks[track]):
+            job["waves"][3]["extra"] = True
     return out
 
 
