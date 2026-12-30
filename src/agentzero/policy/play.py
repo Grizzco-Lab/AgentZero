@@ -16,6 +16,10 @@ send; send them to the Switch only when told twice.
   the frame to take, which goes onto the model's device as it is (through
   pinned memory on a GPU) and is scaled there to 640 x 360 RGB
   (:func:`yuyv_to_rgb`, as training's frames were).
+  Where a ``player.json`` lies beside the checkpoint, ``{"command": [...]}``,
+  this becomes that program (:func:`other_player`): the same arguments after
+  its own, the shared memory and the notices as they are, so whatever speaks
+  this command's ``--json`` can play from the studio like a policy.
 - ``--capture "FFMPEG INPUT"``: anything ffmpeg can open, e.g. ``"-f v4l2
   -i /dev/video0"`` for the capture card (only while the studio does not
   hold it: choose no input there) or ``"-re -i game.mkv"`` to replay a file
@@ -1085,6 +1089,15 @@ def run(
     return {"model_ms": model_ms, "age_ms": age_ms, "actions": actions}
 
 
+def other_player(checkpoint: Path) -> list[str] | None:
+    """The command of the program that plays in the policy's place, as the
+    ``player.json`` beside the checkpoint names it; None without one."""
+    named = checkpoint.with_name("player.json")
+    if not named.is_file():
+        return None
+    return [str(part) for part in json.loads(named.read_text())["command"]]
+
+
 def main() -> None:
     """Command line entry point."""
     parser = argparse.ArgumentParser(description="Run the policy on video.")
@@ -1243,6 +1256,8 @@ def main() -> None:
         parser.error("--button-temperature must be above 0")
     if args.stick_temperature <= 0:
         parser.error("--stick-temperature must be above 0")
+    if args.shared_frames and (command := other_player(args.checkpoint)):
+        os.execvp(command[0], [*command, *sys.argv[1:]])
     # With --json, stdout is for a program; people read stderr
     log = sys.stderr if args.json else sys.stdout
 
