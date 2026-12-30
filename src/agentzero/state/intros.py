@@ -1469,13 +1469,12 @@ def weapon_check(weapon: dict, slot: dict | None, items: dict) -> list[str]:
 def add_reads(rows: list[dict]) -> None:
     """Each row's tide, event and HUD slot read (from ``tides``, ``events``
     and ``slots``), in place; rows whose readers disagree carry
-    ``flags``. An extra wave takes wave 3's weapon again where the HUD
-    gave wave 3's."""
+    ``flags``. An extra wave's weapon is its own banner's
+    (:func:`agentzero.state.waves.read_extra`), left as it is."""
     tides, events, slots = load("tides.json"), load("events.json"), load("slots.json")
     if not (tides or events or slots):
         return
     items = {i["key"]: i for i in json.loads(weapons.ITEMS.read_text())["value"]}
-    by_wave = {(r["job"], r["wave"]): r for r in rows}
     numbers: dict[str, list[int]] = {}
     for row in rows:
         numbers.setdefault(row["job"], []).append(row["wave"])
@@ -1497,21 +1496,6 @@ def add_reads(rows: list[dict]) -> None:
             flags += weapon_check(row["weapon"], slot, items)
         if flags:
             row["flags"] = flags
-    for row in rows:
-        third = by_wave.get((row["job"], 3))
-        if (
-            row["extra"]
-            and row["weapon"]["key"] is None
-            and third
-            and third["weapon"].get("source", "").startswith("HUD")
-        ):
-            row["weapon"].update(
-                key=third["weapon"]["key"],
-                **{"class": third["weapon"]["class"]},
-                name=third["weapon"]["name"],
-                confidence=round(0.95 * third["weapon"]["confidence"], 3),
-                source="inherited: the extra wave keeps wave 3's weapon (from the HUD)",
-            )
 
 
 CHECK = waves.CHECK.with_name("waves-check-2.html")

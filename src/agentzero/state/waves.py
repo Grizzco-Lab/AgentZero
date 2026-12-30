@@ -24,6 +24,9 @@ work kept under :data:`CACHE`:
 - ``weapons``: :mod:`agentzero.state.weapons`'s reader on the box frames
   after the last "?" (:func:`read_boxes`), else Grizzco's weapon from its
   notice (:func:`read_rares`).
+- ``extras``: the weapon handed out for the King Salmonid's (the extra)
+  wave, whose banner shows after its start (:data:`EXTRA_S`), read from
+  the source video (:func:`read_extra`, ``extras.json``).
 - ``strips``: the title frames' names grouped by likeness on a contact
   sheet, to name by eye (:data:`NAMED`).
 - ``stages``: each title frame's name against :data:`NAMED`'s
@@ -37,7 +40,8 @@ work kept under :data:`CACHE`:
   the stage of its rotation window (:func:`rotations`, :func:`copied_stages`),
   an Eggstra Work job its event's, a Big Run job its Big Run's; the mode
   from the waves, the lead-in, the stage and the event dates
-  (:func:`job_mode`); the extra wave keeps wave 3's weapon.
+  (:func:`job_mode`); the extra wave takes its own banner's weapon, none
+  when that is unread (never wave 3's).
 - ``check``: a page of sampled waves (:data:`CHECK`: each wave's title and
   banner frames beside its labels) for the user to mark wrong fields.
 
@@ -45,6 +49,7 @@ Usage::
 
     uv run python -m agentzero.state.waves read [--workers 4] [--only NAME ...]
     uv run python -m agentzero.state.waves weapons [--workers 3]
+    uv run python -m agentzero.state.waves extras [--workers 3]
     uv run python -m agentzero.state.waves strips      # the groups to name by eye
     uv run python -m agentzero.state.waves stages
     uv run python -m agentzero.state.waves screens
@@ -577,6 +582,109 @@ def read_weapons(workers: int) -> dict:
     print(
         f"{len(done)} jobs, {sum(r['key'] is not None for r in reads)} of {len(reads)} waves read"
     )
+    return done
+
+
+EXTRA_S = (2.5, 3.25, 4.0, 4.75, 5.5)
+"""Seconds after the extra wave's start read for its weapon: the game hands
+one out again there (in a regular shift the one of the four the player has
+not held yet), its banner up from about 2 to 6 s."""
+EXTRA_BOX = (440, 640, 750, 950)
+"""Where that banner's icon stands at 720p, with room about it (it hangs a
+little lower than a countdown's, under the Egg Cannon's notice)."""
+EXTRA_WIDTHS = (110, 116, 122)
+
+
+def read_extra(
+    crops: list[np.ndarray], icon_set: list, rare_set: list, cache: dict
+) -> dict:
+    """The weapon handed out for the extra wave, from RGB crops of
+    :data:`EXTRA_BOX`: the banner's (at the banner reader's floors), else a
+    Grizzco weapon's from its notice. On 433 jobs of the top players it is
+    the crew tile's weapon on 343 of the 344 both readers tell."""
+    keys = [item["key"] for item, _ in icon_set]
+    best = np.full(len(keys), -1.0)
+    for crop in crops:
+        image = torch.from_numpy(crop.astype(np.float32).mean(2))
+        for width in EXTRA_WIDTHS:
+            scores = weapons.ncc_best(image, box_templates(icon_set, cache, width))
+            best = np.maximum(best, scores.numpy())
+    read = ranked(dict(zip(keys, best.tolist())), weapons.MATCH, weapons.MARGIN)
+    if read["key"] is None:
+        rare = read_rares(crops, rare_set, cache)
+        rare.pop("frame")
+        if rare["key"] is not None:
+            return rare | {"source": "notice at the extra wave's start"}
+    return read | {"source": "banner at the extra wave's start"}
+
+
+def extra_label(read: dict | None) -> dict:
+    """An extra wave's weapon for its row, from :func:`read_extra`'s read:
+    none where it is unread, since wave 3's weapon is not kept."""
+    read = read or {"key": None}
+    out = {
+        "key": read["key"],
+        "class": weapons.weapon_class(read["key"]),
+        "confidence": 0.0,
+        "source": "unread: the extra wave hands out a new weapon",
+    }
+    if read["key"]:
+        notice = read["source"].startswith("notice")
+        out |= {"confidence": 0.95 if notice else 0.97, "source": read["source"]}
+    return out | {k: read[k] for k in ("score", "second", "second_score") if k in read}
+
+
+def _extras_worker(todo: list[dict]) -> dict:
+    """The reads of ``todo``'s extra waves by job, from their videos."""
+    os.nice(19)
+    torch.set_num_threads(1)
+    icon_set, rare_set, cache = weapons.icons(), rare_icons(), {}
+    out, video, decoder = {}, None, None
+    for job in todo:
+        name = job_name(job)
+        start = next(w["start_s"] for w in job["waves"] if w.get("extra"))
+        try:
+            if job["video"] != video:
+                decoder = VideoDecoder(
+                    job["video"],
+                    dimension_order="NHWC",
+                    seek_mode="approximate",
+                    num_ffmpeg_threads=1,
+                )
+                video = job["video"]
+            end = decoder.metadata.end_stream_seconds or float("inf")
+            times = [t for t in (round(start + s, 3) for s in EXTRA_S) if t < end]
+            if not times:
+                continue
+            frames = decoder.get_frames_played_at(times).data.numpy()
+        except (RuntimeError, ValueError, OSError) as error:
+            print(f"{name}: {error}", flush=True)
+            continue
+        y0, y1, x0, x1 = EXTRA_BOX
+        crops = [signals.picture(f)[y0:y1, x0:x1] for f in frames]
+        out[name] = read_extra(crops, icon_set, rare_set, cache) | {"t": times}
+    return out
+
+
+def read_extras(workers: int) -> dict:
+    """``extras``: every extra wave's weapon (``extras.json`` in the cache:
+    name -> the read), the jobs read before kept."""
+    path = CACHE / "extras.json"
+    done = json.loads(path.read_text()) if path.is_file() else {}
+    todo = [
+        j
+        for j in all_jobs()
+        if job_name(j) not in done and any(w.get("extra") for w in j["waves"])
+    ]
+    print(f"{len(todo)} extra waves to read", flush=True)
+    todo.sort(key=lambda j: (j["video"], min(w["start_s"] for w in j["waves"])))
+    share = {v: i % workers for i, v in enumerate(sorted({j["video"] for j in todo}))}
+    parts = [[j for j in todo if share[j["video"]] == w] for w in range(workers)]
+    with mp.get_context("spawn").Pool(workers) as pool:
+        for part in pool.imap_unordered(_extras_worker, parts):
+            done.update(part)
+    path.write_text(json.dumps(done, indent=0) + "\n")
+    print(f"{sum(r['key'] is not None for r in done.values())} of {len(done)} read")
     return done
 
 
@@ -1246,12 +1354,14 @@ def table() -> dict:
         for e in eggstra_events()
     ]
     stage_reads = json.loads((CACHE / "stages.json").read_text())
+    extras = CACHE / "extras.json"
     info = {
         "stages": stage_info,
         "big_runs": big_runs(),
         "eggstra": eggstra,
         "weapons": json.loads((CACHE / "weapons.json").read_text()),
         "screens": json.loads((CACHE / "screens.json").read_text()),
+        "extras": json.loads(extras.read_text()) if extras.is_file() else {},
         "stage_read": {n: r["key"] for n, r in stage_reads.items() if r["key"]},
     }
     # the stages of public regular jobs by day, for the player's sessions
@@ -1339,14 +1449,7 @@ def table() -> dict:
         for wave in sorted(job["waves"], key=lambda w: w["start_s"]):
             read = reads.get(str(wave["wave"]))
             if wave.get("extra"):
-                third = reads.get("3") or {}
-                weapon = {
-                    "key": third.get("key"),
-                    "class": weapons.weapon_class(third.get("key")),
-                    "confidence": round(0.95 * weapon_confidence(third), 3),
-                    "source": "inherited: the extra wave keeps wave 3's weapon",
-                    "inherited": True,
-                }
+                weapon = extra_label(info["extras"].get(name))
             elif read is None:
                 weapon = {
                     "key": None,
@@ -1631,6 +1734,8 @@ def check_page(n: int, seed: int) -> Path:
     picked = sample_rows(rows, n, seed)
     stage_reads = json.loads((CACHE / "stages.json").read_text())
     reads = json.loads((CACHE / "weapons.json").read_text())
+    extras = CACHE / "extras.json"
+    extras = json.loads(extras.read_text()) if extras.is_file() else {}
     screens = json.loads((CACHE / "screens.json").read_text())
     items = {i["key"]: i for i in json.loads(weapons.ITEMS.read_text())["value"]}
     cards, data = [], []
@@ -1656,16 +1761,17 @@ def check_page(n: int, seed: int) -> Path:
                     None,
                 )
             )
-        wave = "3" if row["extra"] else str(row["wave"])
-        read = reads.get(row["job"], {}).get(wave, {})
+        if row["extra"]:
+            read = extras.get(row["job"], {})
+        else:
+            read = reads.get(row["job"], {}).get(str(row["wave"]), {})
         times = read.get("t") or []
         if times:
             t = times[len(times) // 2]
             frame = frame_at(video, t)
-            y0, y1, x0, x1 = SHOW_NOTICE if read.get("source") == "notice" else SHOW_BOX
-            label = "banner" + (
-                " of wave 3 (the extra wave keeps it)" if row["extra"] else ""
-            )
+            notice = row["extra"] or read.get("source") == "notice"
+            y0, y1, x0, x1 = SHOW_NOTICE if notice else SHOW_BOX
+            label = "banner" + (" after the extra wave's start" if row["extra"] else "")
             pics.append(
                 (
                     f"{label}, {t:.1f} s",
@@ -1909,6 +2015,8 @@ def main() -> None:
     sub.add_parser("strips")
     weapons_step = sub.add_parser("weapons")
     weapons_step.add_argument("--workers", type=int, default=3)
+    extras_step = sub.add_parser("extras")
+    extras_step.add_argument("--workers", type=int, default=3)
     sub.add_parser("stages")
     sub.add_parser("screens")
     sub.add_parser("table")
@@ -1923,6 +2031,8 @@ def main() -> None:
         strips_sheet()
     elif args.step == "weapons":
         read_weapons(args.workers)
+    elif args.step == "extras":
+        read_extras(args.workers)
     elif args.step == "stages":
         read_stages()
     elif args.step == "screens":

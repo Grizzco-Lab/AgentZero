@@ -6,6 +6,7 @@ import subprocess
 import numpy as np
 import pytest
 import torch
+from PIL import Image
 
 from agentzero.state import probe, signals, targets
 from agentzero.state.model import StateConfig, StateEncoder, state_loss
@@ -718,6 +719,96 @@ def test_waves_names_rotations_and_modes():
         waves.job_mode(seq[0], "Cop_Shakeup", {"seen": "public"}, info)["mode"]
         == "normal"
     )
+
+
+def test_the_extra_wave_takes_its_own_weapon():
+    from agentzero.state import waves
+
+    rng = np.random.default_rng(1)
+
+    def icon(back: float) -> np.ndarray:
+        blocks = np.kron(rng.integers(0, 2, (8, 8)), np.ones((32, 32)))
+        return (back + (240 - back) * blocks).astype(np.float32)
+
+    icon_set = [
+        ({"key": k}, icon(20))
+        for k in ("Shooter_Normal_Coop", "Roller_Normal_Coop", "Charger_Normal_Coop")
+    ]
+    rare_set = [
+        ({"key": k}, icon(110)) for k in ("Shooter_Bear_Coop", "Blaster_Bear_Coop")
+    ]
+    y0, y1, x0, x1 = waves.EXTRA_BOX
+
+    def crop(picture: np.ndarray | None, width: int = 116) -> np.ndarray:
+        out = rng.integers(90, 130, (y1 - y0, x1 - x0)).astype(np.uint8)
+        if picture is not None:
+            small = Image.fromarray(picture.astype(np.uint8)).resize(
+                (width, width), Image.BILINEAR
+            )
+            out[40 : 40 + width, 45 : 45 + width] = np.asarray(small)
+        return np.repeat(out[..., None], 3, axis=2)
+
+    # the banner shows in one of the frames only
+    read = waves.read_extra(
+        [crop(None), crop(icon_set[1][1]), crop(None)], icon_set, rare_set, {}
+    )
+    assert read["key"] == "Roller_Normal_Coop" and read["source"].startswith("banner")
+    label = waves.extra_label(read)
+    assert label["key"] == "Roller_Normal_Coop" and label["class"] == "Roller"
+    assert label["confidence"] == 0.97 and "inherited" not in label
+    # a Grizzco weapon's notice
+    read = waves.read_extra([crop(rare_set[0][1], 120)], icon_set, rare_set, {})
+    assert (
+        read["key"] == "Shooter_Bear_Coop"
+        and waves.extra_label(read)["confidence"] == 0.95
+    )
+    # neither on the frames, or no frames read: unknown
+    for read in (waves.read_extra([crop(None)], icon_set, rare_set, {}), None):
+        label = waves.extra_label(read)
+        assert label["key"] is None and label["confidence"] == 0.0
+        assert label["source"].startswith("unread")
+
+
+def test_the_intros_leave_an_extra_waves_weapon_alone(monkeypatch, tmp_path):
+    from agentzero.state import intros, weapons
+
+    items = tmp_path / "items.json"
+    items.write_text(
+        json.dumps(
+            {"value": [{"key": "Shooter_Normal_Coop", "names": {"en": "Splattershot"}}]}
+        )
+    )
+    monkeypatch.setattr(weapons, "ITEMS", items)
+    slot = {
+        "slot": 2,
+        "key": "Shooter_Normal_Coop",
+        "score": 0.9,
+        "second": "x",
+        "second_score": 0.5,
+        "agree": None,
+        "t": [1.0],
+    }
+    kept = {
+        "tides.json": {},
+        "events.json": {},
+        "slots.json": {"v/job-00": {"waves": {"3": slot}}},
+    }
+    monkeypatch.setattr(intros, "load", kept.get)
+    blank = {"key": None, "class": None, "confidence": 0.0, "source": "unread"}
+    rows = [
+        {
+            "job": "v/job-00",
+            "wave": w,
+            "extra": w == 4,
+            "start_s": 100.0 * w,
+            "mode": {"mode": "normal"},
+            "weapon": dict(blank),
+        }
+        for w in (3, 4)
+    ]
+    intros.add_reads(rows)
+    assert rows[0]["weapon"]["key"] == "Shooter_Normal_Coop"  # wave 3's, from the HUD
+    assert rows[1]["weapon"] == blank
 
 
 def test_intros_tide_slots_and_messages():

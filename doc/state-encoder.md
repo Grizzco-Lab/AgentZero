@@ -187,10 +187,14 @@ in `~/.cache/nosnap/waves`.
   fixed place; the three frames most like it read again at 110 to 122 px),
   at the reader's 0.745 with a lead of 0.03, or 0.70 with a lead of 0.15
   (the Bloblobber scores 0.74; 3,741 waves); a Grizzco weapon from its
-  orange notice (its icon tilted: 0.5 with a lead of 0.15; 313); the extra
-  wave keeps wave 3's (`inherited`, 250). The five videos without a
-  readable banner hand out Grizzco's weapons ("?" then the notice): 226 of
-  their 234 waves.
+  orange notice (its icon tilted: 0.5 with a lead of 0.15; 313); the
+  King Salmonid's (extra) wave a weapon of its own: the game hands one out
+  again, its banner up 2 to 6 s after the start (`waves extras`; until 29
+  December the rows kept wave 3's, wrong on nearly every regular shift: of
+  272 read jobs it was never wave 3's, and in 229 of the 230 whose four
+  weapons are known it was the one the player had not held). An unread one
+  stays unread. The five videos without a readable banner hand out
+  Grizzco's weapons ("?" then the notice): 226 of their 234 waves.
 - **Mode** (every job): Eggstra Work from five waves, or its event's stage
   and weapons on its date (110 jobs); Big Run from a Big Run stage (on a
   Big Run's date in Inkipedia's list, or not listed: Wahoo World on
@@ -290,6 +294,7 @@ uv run python -m agentzero.state.probe --features runs/state/v2/best.pt --name v
 uv run python -m agentzero.state.weapons                              # the weapon per wave (banner)
 uv run python -m agentzero.state.waves read --workers 4               # every job's frames (CPU, the mount)
 uv run python -m agentzero.state.waves weapons                        # the weapon per wave
+uv run python -m agentzero.state.waves extras                         # the extra waves' weapons (the videos again)
 uv run python -m agentzero.state.waves strips                         # the names to read by eye (NAMED)
 uv run python -m agentzero.state.waves stages                         # the stage per title frame
 uv run python -m agentzero.state.waves screens                        # private room, Retry?, matchmaking, pay
