@@ -4,8 +4,9 @@
   catalog.py find weapon=Splattershot tide=high event=none stage="Spawning Grounds"
   catalog.py find crew=Splattershot stage=鲑坝 mode=normal,private result=cleared --lines 20
   catalog.py find weapon=斯普拉射击枪 --by stage --by tide
+  catalog.py find team=random stage=鲑坝                      (freelance jobs; 野工 will do too)
   catalog.py find weapon=Splattershot --out list.jsonl      (one wave a line for other scripts; .csv too)
-  catalog.py names weapon                                   (every name a field takes; also stage, tide, event, mode, player)
+  catalog.py names weapon                                   (every name a field takes; also stage, tide, event, mode, team, player)
   catalog.py sql "SELECT count(*) FROM everything WHERE eggs >= 100"
 
 Conditions are FIELD=VALUE, several values with commas, a leading - for "not" (event=-none). Names in English, Chinese or
@@ -14,10 +15,15 @@ the game's keys, in any case. Fields:
   stage  mode  player  video                  tide     high, normal, low
   event    none, any, or a night wave's name  hazard   max, "below max"
   result   cleared, wiped, quota, failed      wave     1 to 5; extra=yes for the King Salmonid's wave
+  team     random (freelance, teammates the game matched), fixed (a team), mixed (the video has both, this job's is not known)
   eggs  quota  date                           also with >= and <= (eggs>=80, date>=2026-01-01)
   dive  buttons  local  places  extra  random     yes or no
   FIELD=unknown finds what was not read; sure=0.9 leaves out reads of the named fields under that confidence.
 Dives (jobs thrown on purpose) are left out unless dive= is named.
+
+Who the team is told by, for sql: team_by is 'job' where the job's own name plates tell, 'video' where the title or the
+video's other jobs do; team_source says which words. Random means that no same four stay together for three jobs of the
+video, so two friends who enter together pass for it.
 
 Movement tricks, for sql: `moves`, one row a move in the waves read into tables (126 on Spawning Grounds, nearly all high
 tide), joined by moves.wave = everything.id. kind: roll, leap (a swim jump across a gap or onto a ledge), wall, bank (an egg
@@ -37,7 +43,7 @@ import sys
 from pathlib import Path
 
 DB = Path(__file__).resolve().parent / "catalog.sqlite"
-NAMED = ("weapon", "stage", "tide", "event", "mode")
+NAMED = ("weapon", "stage", "tide", "event", "mode", "team")
 FLAGS = {"dive": "dive = 1", "buttons": "buttons = 1", "extra": "extra = 1", "random": "random = 1", "local": "local IS NOT NULL", "places": "places IS NOT NULL"}
 CREW = ("crew1", "crew2", "crew3", "crew4")
 
@@ -150,7 +156,7 @@ def find(db, args) -> None:
     for r in rows[: args.lines]:
         say = lambda f: names.get((f, r[f]), r[f]) if r[f] is not None else "?"
         eggs = f"{r['eggs'] if r['eggs'] is not None else '?'}/{r['quota'] if r['quota'] is not None else '?'}"
-        print(f"{r['url']}?t={int(r['start_s'])}  {clock(r['start_s'])}  {r['date']} {r['player']}  W{r['wave']}  {say('stage')}, {say('weapon')}, {say('tide')}, {say('event')}, {say('mode')}, {eggs}, {r['result'] or '?'}  {r['id']}")
+        print(f"{r['url']}?t={int(r['start_s'])}  {clock(r['start_s'])}  {r['date']} {r['player']}  W{r['wave']}  {say('stage')}, {say('weapon')}, {say('tide')}, {say('event')}, {say('mode')}, {say('team')}, {eggs}, {r['result'] or '?'}  {r['id']}")
     if len(rows) > args.lines > 0:
         print(f"... {len(rows) - args.lines} more (--lines, --out)")
     if args.out:
@@ -171,7 +177,7 @@ def main() -> None:
     sub = p.add_subparsers(dest="do", required=True)
     f = sub.add_parser("find")
     f.add_argument("conditions", nargs="*")
-    f.add_argument("--by", action="append", help="count by a field (weapon, crew, stage, tide, event, mode, player, result, wave, video)")
+    f.add_argument("--by", action="append", help="count by a field (weapon, crew, stage, tide, event, mode, team, player, result, wave, video)")
     f.add_argument("--lines", type=int, default=10, help="how many waves to print (default 10)")
     f.add_argument("--out", help="write every wave found, .jsonl or .csv")
     n = sub.add_parser("names")

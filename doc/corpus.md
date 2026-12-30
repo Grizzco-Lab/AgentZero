@@ -195,11 +195,12 @@ it.
 ## The catalog (`agentzero.catalog`)
 
 Every wave of the top players' corpus in one SQLite file, by stage, weapon
-(the player's and the crew's), tide, event, mode, eggs and result, each read
-with its confidence and source, with the movement tricks found on Spawning
-Grounds, and the pages to look through it. Grizzco Lab's app Catalog shows
-them from `~/.local/share/grizzco-lab/catalog/`; the `README.md` there (kept
-in `src/agentzero/catalog/`) tells the player what it is, how far to trust it
+(the player's and the crew's), tide, event, mode, team (freelance or a fixed
+team), eggs and result, each read with its confidence and source, with the
+movement tricks found on Spawning Grounds, and the pages to look through it.
+Grizzco Lab's app Catalog shows them from
+`~/.local/share/grizzco-lab/catalog/`; the `README.md` there (kept in
+`src/agentzero/catalog/`) tells the player what it is, how far to trust it
 and how to ask it from the shell. One command makes all of it again:
 
 ```bash
@@ -215,7 +216,9 @@ catalog's own is in `runs/catalog/`: `labels/` (the labels of the 66 videos
 read on 2026-12-29, whose frames are not in the cache), `extra.json` and
 `extrawave.json` (the crew's tiles, the hazard, the King Salmonid's wave),
 `more.json` (names read by our own examples), `eggs.json`, `api/` (the public
-schedule's answers) and `moves/` with its inputs. It is made of hours of
-reading: keep it. A page follows the lab's light or dark by the lines of
-`THEME` (`src/agentzero/catalog/__init__.py`), put in place of its template's
+schedule's answers), `teams/` (who each job is played with, by its name plates:
+`agentzero.corpus.teams`; the title decides where they do not show, `teams.py`)
+and `moves/` with its inputs. It is made of hours of reading: keep it. A page
+takes the lab's light or dark and its theme's colors by the lines of `THEME`
+(`src/agentzero/catalog/__init__.py`), put in place of its template's
 `/*THEME*/`.

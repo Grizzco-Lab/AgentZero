@@ -31,7 +31,7 @@ h1 { font-size: 24px; line-height: 1.3; margin: 0; font-weight: 700; flex: 1; }
 .tabs { display: flex; gap: 24px; border-bottom: 1px solid var(--rule); margin-bottom: 18px; }
 .tabs button { background: none; border: 0; border-bottom: 3px solid transparent; padding: 8px 0; height: 44px; color: var(--soft); }
 .tabs button[aria-selected="true"] { color: var(--ink); border-color: var(--accent); font-weight: 700; }
-.filters { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; }
+.filters { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 8px; }
 .filters .btn { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 0 12px; overflow: hidden; }
 .filters .btn span { overflow: hidden; text-overflow: ellipsis; }
 .filters .btn i { flex: none; width: 7px; height: 7px; border: solid var(--soft); border-width: 0 1.5px 1.5px 0; transform: translateY(-2px) rotate(45deg); }
@@ -39,6 +39,7 @@ h1 { font-size: 24px; line-height: 1.3; margin: 0; font-weight: 700; flex: 1; }
 .filters .btn.set { border-color: var(--accent); color: var(--accent); font-weight: 700; }
 .panel { border: 1px solid var(--rule); background: var(--panel); border-radius: 8px; padding: 14px; margin-top: 8px; }
 .panel .top { display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; align-items: center; }
+.panel .top p { margin: 0; color: var(--soft); flex: 1 1 340px; }
 .panel input { height: 40px; padding: 0 12px; border: 1px solid var(--rule); border-radius: 8px; background: var(--bg); min-width: 0; flex: 1 1 180px; max-width: 320px; }
 .opts { display: grid; grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: 4px 12px; max-height: 384px; overflow: auto; }
 .opt { display: flex; justify-content: space-between; gap: 8px; align-items: center; min-height: 40px; padding: 0 10px; border: 0; border-radius: 6px; background: none; text-align: left; }
@@ -72,6 +73,7 @@ td.r, th.r { text-align: right; font-variant-numeric: tabular-nums; }
 .waves tbody tr:hover { background: var(--hover); }
 .waves a { font-variant-numeric: tabular-nums; }
 .high { color: var(--high); } .low { color: var(--low); } .night { color: var(--night); } .bad { color: var(--bad); } .none { color: var(--soft); }
+.team small { color: var(--soft); font-size: 14px; }
 .more { display: block; margin: 16px auto; min-width: 200px; }
 h2 { font-size: 18px; margin: 28px 0 10px; }
 .note { color: var(--soft); max-width: 62em; }
@@ -87,7 +89,6 @@ details[open] summary::after { transform: translateY(2px) rotate(225deg); }
 @media (max-width: 820px) {
   .wrap { padding: 0 14px 48px; }
   .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .filters .btn:last-child { grid-column: 1 / -1; }
   .opts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 6px; max-height: 336px; }
   .opts.wide { grid-template-columns: minmax(0, 1fr); }
   .waves thead, .want thead { display: none; }
@@ -104,6 +105,7 @@ details[open] summary::after { transform: translateY(2px) rotate(225deg); }
   .waves td.who { grid-area: 4 / 2 / 5 / 3; color: var(--soft); font-size: 14px; overflow: hidden; text-overflow: ellipsis; }
   .waves td.date { grid-area: 4 / 1 / 5 / 2; color: var(--soft); font-size: 14px; }
   .waves td.wn { grid-area: 4 / 3 / 5 / 4; text-align: right; color: var(--soft); font-size: 14px; }
+  .waves td.team { grid-area: 5 / 1 / 6 / 4; color: var(--soft); font-size: 14px; }
   .want tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; padding: 10px 12px; border-bottom: 1px solid var(--rule); }
   .want tbody tr:last-child { border-bottom: 0; }
   .want td { padding: 0; border: 0; }
@@ -136,7 +138,7 @@ details[open] summary::after { transform: translateY(2px) rotate(225deg); }
   <div class="count" id="count" aria-live="polite"></div>
   <details id="gridbox" open><summary>按地图和潮位看</summary><div class="box grid" id="grid"></div></details>
   <h2>每一波</h2>
-  <div class="box"><table class="waves"><thead><tr><th>日期</th><th>玩家</th><th>波次</th><th>地图</th><th>武器</th><th>潮位</th><th>特殊夜</th><th class="r">金鲑鱼卵</th><th>结果</th><th class="r">录像</th></tr></thead><tbody id="rows"></tbody></table></div>
+  <div class="box"><table class="waves"><thead><tr><th>日期</th><th>玩家</th><th>波次</th><th>地图</th><th>武器</th><th>队伍</th><th>潮位</th><th>特殊夜</th><th class="r">金鲑鱼卵</th><th>结果</th><th class="r">录像</th></tr></thead><tbody id="rows"></tbody></table></div>
   <button class="btn more" id="more" type="button">再看 60 波</button>
 </main>
 <main id="want" hidden></main>
@@ -147,10 +149,11 @@ details[open] summary::after { transform: translateY(2px) rotate(225deg); }
 const D = JSON.parse(document.getElementById("data").textContent);
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
-const [V, START, WAVE, STAGE, WEAPON, TIDE, EVENT, EGGS, QUOTA, RESULT, FLAGS, CREW, LEN] = D.cols.map((_, i) => i);
+const [V, START, WAVE, STAGE, WEAPON, TIDE, EVENT, EGGS, QUOTA, RESULT, FLAGS, CREW, LEN, TEAM, BYJOB] = D.cols.map((_, i) => i);
 const FIELDS = [
   { id: "stage", name: "地图", of: (w) => [w[STAGE]], names: D.stages },
   { id: "weapon", name: "武器", names: D.weapons, search: true },
+  { id: "team", name: "队伍", of: (w) => [w[TEAM]], names: D.teams },
   { id: "tide", name: "潮位", of: (w) => [w[TIDE]], names: D.tides },
   { id: "event", name: "特殊夜", of: (w) => [w[EVENT]], names: D.events },
   { id: "mode", name: "模式", of: (w) => [w[FLAGS] & 7], names: D.modes },
@@ -158,7 +161,7 @@ const FIELDS = [
   { id: "more", name: "更多", of: (w) => [w[RESULT]], names: D.results },
 ];
 const field = Object.fromEntries(FIELDS.map((f) => [f.id, f]));
-const state = { stage: new Set(), weapon: new Set(), tide: new Set(), event: new Set(), mode: new Set(), player: new Set(), more: new Set(), crew: false, dives: false, buttons: false };
+const state = { ...Object.fromEntries(FIELDS.map((f) => [f.id, new Set()])), crew: false, dives: false, buttons: false, byjob: false };
 field.weapon.of = (w) => (state.crew ? w[CREW] : [w[WEAPON]]);
 let open = null, shown = 60, found = [];
 
@@ -168,14 +171,14 @@ function setTheme(t) { document.documentElement.dataset.theme = t; $("theme").te
 /*THEME*/
 $("theme").onclick = () => { const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark"; setTheme(t); remember("catalog-theme", t); };
 
-const passes = (w, skip) => (state.dives || !(w[FLAGS] & 8)) && (!state.buttons || w[FLAGS] & 16) &&
+const passes = (w, skip) => (state.dives || !(w[FLAGS] & 8)) && (!state.buttons || w[FLAGS] & 16) && (!state.byjob || w[BYJOB]) &&
   FIELDS.every((f) => f.id === skip || !state[f.id].size || f.of(w).some((v) => state[f.id].has(v)));
 const clock = (s) => { const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return `${h}:${String(m).padStart(2, "0")}:${String(Math.floor(s % 60)).padStart(2, "0")}`; };
 const nameOf = (f, v) => (v < 0 ? "没读出" : f.names[v]);
 
 function filters() {
   $("filters").replaceChildren(...FIELDS.map((f) => {
-    const on = [...state[f.id]], extra = f.id === "more" && (state.dives || state.buttons);
+    const on = [...state[f.id]], extra = f.id === "more" ? state.dives || state.buttons : f.id === "team" && state.byjob;
     const text = on.length === 0 ? f.name : on.length === 1 ? nameOf(f, on[0]) : `${f.name} ${on.length} 项`;
     const b = el("button", { type: "button", className: "btn" + (on.length || extra ? " set" : "") }, el("span", { textContent: text }), el("i"));
     b.setAttribute("aria-expanded", open === f.id);
@@ -210,6 +213,11 @@ function panel() {
     return b;
   }));
   if (f.id === "weapon") top.append(seg([["自己拿着", !state.crew, () => { state.crew = false; draw(); }], ["四人里有人拿着", state.crew, () => { state.crew = true; draw(); }]]));
+  if (f.id === "team") {
+    const known = D.waves.filter((w) => passes(w, "team") && w[TEAM] >= 0), told = known.filter((w) => w[BYJOB]).length;
+    top.append(seg([["全部", !state.byjob, () => { state.byjob = false; draw(); }], ["只看逐局认出来的", state.byjob, () => { state.byjob = true; draw(); }]]),
+      el("p", { textContent: `${told.toLocaleString()} 波是逐局认的，看开场四个人的名牌；${(known.length - told).toLocaleString()} 波跟着整个录像算，看标题、简介和别的局，列表里写着“按录像”。混合是两种都有的录像里认不出的局。` }));
+  }
   if (f.id === "more") top.append(
     seg([["不算故意跳水的局", !state.dives, () => { state.dives = false; draw(); }], ["都算", state.dives, () => { state.dives = true; draw(); }]]),
     seg([["全部", !state.buttons, () => { state.buttons = false; draw(); }], ["只看有按键标注的", state.buttons, () => { state.buttons = true; draw(); }]]));
@@ -225,11 +233,12 @@ function panel() {
 }
 
 const QUICK = [
+  ["只看野工", () => { state.team.add(D.teams.indexOf("野工")); }],
   ["自己拿斯普拉射击枪", () => { state.weapon.add(D.weapons.indexOf("斯普拉射击枪")); }],
   ["鲑坝，满潮，白天", () => { state.stage.add(D.stages.indexOf("鲑坝")); state.tide.add(D.tides.indexOf("满潮")); state.event.add(D.events.indexOf("白天")); }],
   ["清掉所有条件", () => {}],
 ];
-function clear() { for (const f of FIELDS) state[f.id].clear(); state.crew = state.dives = state.buttons = false; open = null; }
+function clear() { for (const f of FIELDS) state[f.id].clear(); state.crew = state.dives = state.buttons = state.byjob = false; open = null; }
 $("quick").replaceChildren(...QUICK.map(([text, act]) => { const b = el("button", { type: "button", textContent: text }); b.onclick = () => { clear(); act(); draw(); }; return b; }));
 
 function count() {
@@ -263,6 +272,7 @@ function rows() {
     a.setAttribute("aria-label", `在 YouTube 上从 ${clock(w[START])} 看`);
     return el("tr", {}, td("date", v[2]), td("who", D.players[v[1]]), td("wn", king ? "头目" : `第 ${w[WAVE]} 波`), td("map", nameOf(field.stage, w[STAGE]), w[STAGE] < 0 ? "none" : ""),
       td("w", nameOf(field.weapon, w[WEAPON]), w[WEAPON] < 0 ? "none" : ""),
+      el("td", { className: ("team " + (w[TEAM] < 0 ? "none" : "")).trim() }, nameOf(field.team, w[TEAM]), ...(w[TEAM] < 0 || w[BYJOB] ? [] : [el("small", { textContent: " 按录像" })])),
       td("tide", king ? "没有潮位" : tide, king || w[TIDE] < 0 ? "none" : { 满潮: "high", 干潮: "low" }[tide] || ""),
       td("ev", ev, w[EVENT] < 0 || ev === "白天" ? "none" : "night"),
       td("egg r", king ? "" : `${w[EGGS] < 0 ? "?" : w[EGGS]} / ${w[QUOTA] < 0 ? "?" : w[QUOTA]}`),

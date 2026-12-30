@@ -9,7 +9,7 @@ import sqlite3
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from agentzero.catalog import LOCAL, PLACES, WORK
+from agentzero.catalog import LOCAL, PLACES, WORK, teams
 from agentzero.corpus import eggs as eggs_reader
 from agentzero.corpus import hud
 from agentzero.state import intros, waves
@@ -17,6 +17,7 @@ from agentzero.state import intros, waves
 D = waves.CORPUS
 LANG = waves.KNOWLEDGE / "raw/leanny/splat3/data/language/CNzh.json"
 TIDES = {"high": "满潮", "normal": "普通", "low": "干潮"}  # the game's words (its manual), stat.ink's for the middle
+TEAMS = {"random": ("freelance", "野工", "野良"), "fixed": ("fixed team", "车队", "固定"), "mixed": ("mixed", "混合", None)}
 MODES = {"normal": "普通打工", "big_run": "大型跑", "eggstra": "团队打工竞赛", "private": "私人打工"}
 UNREAD = "HUD counter not read"
 EGGS = {"HUD counter, twice a second": 0.99, "HUD counter, once a second": 0.95, UNREAD: 0.0}
@@ -209,17 +210,21 @@ def main() -> None:
     names_out += [("stage", k, v["en"], v["zh"], v["ja"]) for k, v in stage.items()]
     names_out += [("event", k, intros.EVENTS[k], z, None) for k, z in events.items()] + [("event", "none", "none", "白天", None)]
     names_out += [("tide", k, k, z, None) for k, z in TIDES.items()] + [("mode", k, k, z, None) for k, z in MODES.items()]
+    names_out += [("team", k, *n) for k, n in TEAMS.items()]
     V, J, W = [], [], []
     for video in dict.fromkeys(j["id"] for j in segs.values()):
         m, mine = man[video], [(n, j) for n, j in segs.items() if j["id"] == video]
         path = D / mine[0][1]["video"]
         here = LOCAL / mine[0][1]["video"]
         labels = D / "labels/v4" / video
+        plates = teams.plates(video)
+        whole = teams.video(m["title"], m["description"] or "", plates)
         V.append({
             "id": video, "player": mine[0][1]["channel"], "folder": m["folder"], "title": m["title"], "date": m["date"],
             "date_exact": int(not m["date_approx"]), "duration_s": m["duration_s"], "gb": round(path.stat().st_size / 1e9, 2),
             "url": f"https://youtu.be/{video}", "file": str(path), "local": str(here) if here.exists() else None,
             "buttons": int(labels.is_dir()), "jobs": len(mine), "waves": sum(len(j["waves"]) for _, j in mine),
+            "team": whole[0], "team_source": whole[1],
             "read": int(any((n, j["waves"][0]["start_s"]) in rows for n, j in mine)),
         })
         labelled = {p.name for p in labels.iterdir()} if labels.is_dir() else set()
@@ -232,6 +237,9 @@ def main() -> None:
             s, mode = (first["stage"], first["mode"]) if first else ({"key": None, "confidence": 0, "source": unread}, {"mode": None, "confidence": 0, "evidence": unread})
             add(j, "stage", s["key"], s["confidence"], s["source"])
             add(j, "mode", mode["mode"], mode["confidence"], mode["evidence"])
+            *team, by = teams.job(whole, plates.get(job["job"]))
+            add(j, "team", *team)
+            j["team_by"] = by if team[0] else None
             hz = more.get("hazard") or {}
             told = (hz.get("score") or 0) >= HAZARD_MATCH
             add(j, "hazard", "max" if told else None, 0.99, "title card: hazard level MAX" if told else (unread if not first else "the quotas say neither" if hz.get("cards") else "no title card seen"))
@@ -285,7 +293,7 @@ def main() -> None:
     db.execute("CREATE TABLE names (kind TEXT, key TEXT, en TEXT, zh TEXT, ja TEXT)")
     db.executemany("INSERT INTO names VALUES (?,?,?,?,?)", names_out)
     db.execute("""CREATE VIEW everything AS SELECT w.*, j.job AS job_number, j.stage, j.stage_conf, j.stage_source, j.mode, j.mode_conf,
-        j.mode_source, j.hazard, j.hazard_conf, j.dive, j.ending, j.buttons, v.player, v.title, v.date, v.url, v.file, v.local, v.read
+        j.mode_source, j.team, j.team_conf, j.team_source, j.team_by, j.hazard, j.hazard_conf, j.dive, j.ending, j.buttons, v.player, v.title, v.date, v.url, v.file, v.local, v.read
         FROM waves w JOIN jobs j ON w.job = j.id JOIN videos v ON w.video = v.id""")
     for c in ("job", "video", "weapon", "tide", "event"):
         db.execute(f"CREATE INDEX waves_{c} ON waves({c})")

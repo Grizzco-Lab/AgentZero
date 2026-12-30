@@ -3,6 +3,7 @@
 First what other hands left in their folders (nothing there is changed):
   FOLDER/cache/{jobs,intros,extrawave}/*.npz   frames of new videos, read as agentzero.state.waves and intros read them:
                                                into AgentZero's cache (extrawave: the work folder), what is there kept
+  FOLDER/cache/teams, plates-old/*.json         who each job is played with, by its name plates (teams.py)
   FOLDER/moves*.html, spots*.json              pages and places of movement tricks
   FOLDER/catalog.sqlite                        its tables `moves` and `spots`
 Then every job of the corpus without labels: its frames are read from the video where they are not there yet (slow: some 20 s
@@ -17,7 +18,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
-from agentzero.catalog import THEME, WORK, extra, extrawave, more, rows
+from agentzero.catalog import THEME, WORK, extra, extrawave, more, rows, teams
 from agentzero.catalog.build import copy_tables
 from agentzero.state import intros, waves
 
@@ -30,6 +31,12 @@ def take(folder: Path) -> None:
             shutil.copy2(path, target / path.name)
         if new:
             print(folder.name, kind, len(new), "taken")
+    marks = [*folder.glob("plates-old/*.json"), *folder.glob("cache/teams/*.json")]
+    for path in marks:
+        found = json.loads(path.read_text())
+        teams.keep(path.stem, found.get("jobs", found))
+    if marks:
+        print(folder.name, "name plates of", len(marks), "videos taken")
     moves = WORK / "moves"
     moves.mkdir(parents=True, exist_ok=True)
     for path in folder.glob("spots*.json"):
@@ -79,9 +86,11 @@ def label(names: set[str]) -> None:
 def main() -> None:
     for folder in sys.argv[1:]:
         take(Path(folder).resolve())
+    every = waves.corpus_jobs()
     done = rows.labels("weapons.json").keys() & rows.labels("intros/events.json").keys()
-    jobs = [j for j in waves.corpus_jobs() if waves.job_name(j) not in done]
+    jobs = [j for j in every if waves.job_name(j) not in done]
     print(len(jobs), "jobs without labels")
+    teams.gather(every, {j["id"] for j in jobs})
     if not jobs:
         return
     names = [waves.job_name(j) for j in jobs]

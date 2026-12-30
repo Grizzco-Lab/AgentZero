@@ -4,7 +4,7 @@ import sqlite3
 
 import pytest
 
-from agentzero.catalog import HERE, THEME, catalog
+from agentzero.catalog import HERE, THEME, catalog, teams
 from agentzero.catalog.build import copy_tables
 
 
@@ -17,6 +17,7 @@ def db():
         [
             ("stage", "Cop_Shakeup", "Spawning Grounds", "鲑坝", "シェケナダム"),
             ("tide", "high", "high", "满潮", None),
+            ("team", "random", "freelance", "野工", "野良"),
         ],
     )
     return db
@@ -29,6 +30,7 @@ def test_a_name_is_known_in_every_language(db, name):
 
 def test_conditions(db):
     assert catalog.condition(db, "eggs>=80") == ("eggs >= ?", [80.0], ["eggs"])
+    assert catalog.condition(db, "team=野工") == ("team IN (?)", ["random"], ["team"])
     assert catalog.condition(db, "event=any")[0] == "event != 'none'"
     assert catalog.condition(db, "tide=unknown")[0] == "(tide IS NULL)"
     assert catalog.condition(db, "result=failed") == ("result IN (?,?)", ["wiped", "quota"], ["result"])
@@ -47,6 +49,40 @@ def test_the_movement_tables_are_replaced_whole(tmp_path):
     copy_tables(db, "theirs", "main")
     assert db.execute("SELECT * FROM main.moves").fetchall() == [(0, "theirs"), (1, "theirs")]
     assert db.execute("SELECT stage FROM main.spots").fetchall() == [("theirs",)]
+
+
+def plates(random=0, fixed=0, unknown=0):
+    kinds = ["random"] * random + ["fixed"] * fixed + ["unknown"] * unknown
+    return {n: {"team": kind, "jobs": 3} for n, kind in enumerate(kinds)}
+
+
+@pytest.mark.parametrize(
+    ("title", "jobs", "team"),
+    [
+        ("トキシラズで野良修行", {}, "random"),
+        ("アラマキ乱獲", {}, "fixed"),
+        ("開幕野良→乱獲", {}, "mixed"),
+        ("野良バチコン", {}, "random"),
+        ("スジコ", {}, None),
+        ("スジコ", plates(random=2), None),
+        ("スジコ", plates(random=9, fixed=8), "mixed"),
+        ("アラマキ乱獲", plates(random=3, fixed=30), "fixed"),
+        ("アラマキ乱獲", plates(random=20, fixed=20), "mixed"),
+        ("乱獲 好記録集", plates(random=7), "fixed"),
+    ],
+)
+def test_a_video_is_told_by_its_title_unless_its_plates_say_another(title, jobs, team):
+    assert teams.video(title, "", jobs)[0] == team
+
+
+def test_a_job_is_told_by_its_plates_first():
+    random, fixed, unread = {"team": "random"}, {"team": "fixed", "jobs": 9}, {"team": "unknown"}
+    assert teams.job(("mixed", ""), random)[::3] == ("random", "job")
+    assert teams.job(("random", ""), fixed)[::3] == ("fixed", "job")
+    # a substitute in an overfishing team is no matchmaking
+    assert teams.job(("fixed", ""), random)[::3] == ("fixed", "video")
+    assert teams.job(("random", ""), unread)[::3] == ("random", "video")
+    assert teams.job((None, ""), None)[0] is None
 
 
 @pytest.mark.parametrize("page", ["page.html", "moves/page.html"])

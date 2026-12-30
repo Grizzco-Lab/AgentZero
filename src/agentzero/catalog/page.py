@@ -33,11 +33,14 @@ weapon, weapons = coder("weapon")
 tide, tides = coder("tide")
 event, events = coder("event")
 mode, modes = coder("mode")
+team, teams = coder("team")
 for key in ("high", "normal", "low"):
     tide(key)
 event("none")
 for key in ("normal", "big_run", "eggstra", "private"):
     mode(key)
+for key in ("random", "fixed", "mixed"):
+    team(key)
 weapon("Shooter_Normal_Coop")
 results = list(RESULTS.values())
 players, videos, at, waves = [], [], {}, []
@@ -53,7 +56,8 @@ for r in db.execute("SELECT * FROM everything WHERE read AND stage_source != 'no
     crew = sorted({weapon(r[f"crew{i}"]) for i in range(1, 5)} | {weapon(r["weapon"])} - {-1})
     waves.append([at[r["video"]], round(r["start_s"]), r["wave"], stage(r["stage"]), weapon(r["weapon"]), tide(r["tide"]), event(r["event"]),
                   -1 if r["eggs"] is None else r["eggs"], -1 if r["quota"] is None else r["quota"],
-                  list(RESULTS).index(r["result"]) if r["result"] else -1, flags, crew, round(r["end_s"] - r["start_s"])])
+                  list(RESULTS).index(r["result"]) if r["result"] else -1, flags, crew, round(r["end_s"] - r["start_s"]),
+                  team(r["team"]), int(r["team_by"] == "job")])
 
 WHY = [(r"the title names it among", "标题写了这一班的四把武器，里面有它"), (r"the title: seen from", "标题写明是拿斯普拉射击枪的视角，整局都是"),
        (r"the title names it$", "标题里提到了它"), (r"its day and stage", "日期和地图都对得上一班有它的打工"), (r"this player holds it", "拿枪的就是这位玩家，一局五波都是它")]
@@ -81,8 +85,8 @@ unread = total[0] - total[1]
 lead = f"十四位高手的 {total[0]} 个录像都切成了一局一局、一波一波" + (
     f"。其中 {total[1]} 个已经认出地图、武器、潮位和特殊夜，剩下 {unread} 个还在读，读完会补进来。" if unread else "，每一波认出了地图、武器、潮位和特殊夜。") + "点时间会跳到 YouTube 上那一波开始的地方。"
 data = {
-    "cols": ["video", "start", "wave", "stage", "weapon", "tide", "event", "eggs", "quota", "result", "flags", "crew", "length"],
-    "stages": stages, "weapons": weapons, "tides": tides, "events": events, "modes": modes, "players": players, "results": results,
+    "cols": ["video", "start", "wave", "stage", "weapon", "tide", "event", "eggs", "quota", "result", "flags", "crew", "length", "team", "by_job"],
+    "stages": stages, "weapons": weapons, "tides": tides, "events": events, "modes": modes, "teams": teams, "players": players, "results": results,
     "videos": videos, "waves": waves, "lead": lead,
     "want": {
         "lead": "这些录像我们还没有，一个都没下载。它们是从各频道的录像标题和日期里找出来的，肯定或者几乎肯定用到斯普拉射击枪。拿枪的时间是估计：平常打工时一人一波换一把，大约四分之一的波轮到它。",
