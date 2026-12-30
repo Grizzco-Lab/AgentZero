@@ -30,7 +30,9 @@ tide), joined by moves.wave = everything.id. kind: roll, leap (a swim jump acros
 into the basket out of a leap), throw (an egg thrown out of a leap), jump (a plain swim jump); cancel, bomb and thunder are
 guesses (see `sure`, how likely the find is right). start_s is the video's second, places are the game's units, sure ones
 have placed = 1; purpose: egg (in hand), scoop (picked up in the move), fetch, boss, crowd, way (none of these). `spots` has
-the twelve places they gather at, with the words and one clip each (moves.html).
+the places they gather at, with the words and one clip each: twelve on Spawning Grounds (moves.html) and, seen by eye and
+without rows in `moves`, the climbs and jumps of Gone Fission Hydroplant and Bonerattle Arena (stage = 'Cop_Shakedent',
+'Cop_Shakerail'; every clip is in spots-<stage>.json).
   catalog.py sql "SELECT url, m.start_s, player FROM moves m JOIN everything e ON m.wave = e.id WHERE spot = 'face'"
 """
 

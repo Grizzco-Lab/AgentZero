@@ -2,8 +2,8 @@
 tricks found in them, and the pages to look at them, which Grizzco Lab shows in its app Catalog.
 
 ``make.sh`` runs all of it and puts the result where the lab shows it (its head says how). In order: gather (labels of videos
-that are new), rows, build (catalog.sqlite), shifts (where more of a weapon would be) and page (index.html); moves/ holds
-the finders of the movement tricks. catalog.py asks the database; it is put beside it, with README.md, which tells the
+that are new), rows, build (catalog.sqlite), shifts (where more of a weapon would be), moves.climbs (the climbs and jumps of two
+stages) and page (index.html); moves/ holds the finders of the movement tricks too. catalog.py asks the database; it is put beside it, with README.md, which tells the
 owner what all of this is.
 """
 

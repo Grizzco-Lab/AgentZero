@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>@ZH@的爬墙和跳跃</title>
+<style>
+:root {
+  --bg: #fbf4e4; --panel: #fffaf0; --ink: #3a2c1e; --soft: #7d6a54; --rule: #e6d8bd; --hover: #f5e9d0;
+  --accent: #b8501f; --on: #b8501f; --on-ink: #fffaf0; --water: #a1bdce; --quiet: #5f4b38; --map: none;
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  --bg: #221b15; --panel: #2a221b; --ink: #f0e4d2; --soft: #b39f86; --rule: #44382c; --hover: #352b22;
+  --accent: #f09a63; --on: #d9773f; --on-ink: #1d1611; --water: #a1bdce; --quiet: #5f4b38; --map: brightness(.74) saturate(.85);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.65 "Noto Sans SC", "PingFang SC", "Noto Sans CJK SC", "Hiragino Sans GB", sans-serif; }
+button { font: inherit; color: inherit; cursor: pointer; }
+a { color: var(--accent); }
+.wrap { max-width: 1180px; margin: 0 auto; padding: 0 16px 56px; }
+header { display: flex; align-items: center; gap: 12px; padding: 18px 0 2px; }
+h1 { font-size: 23px; line-height: 1.3; margin: 0; flex: 1; }
+.btn { height: 40px; padding: 0 14px; border: 1px solid var(--rule); background: var(--panel); border-radius: 8px; }
+.btn:hover { background: var(--hover); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.lead { margin: 4px 0 14px; color: var(--soft); max-width: 44em; }
+.map { position: sticky; top: 0; z-index: 2; margin: 0 -16px; padding: 6px 16px 8px; background: var(--bg); }
+.map svg { display: block; width: 100%; border-radius: 10px; background: var(--water); filter: var(--map); }
+.map p { margin: 6px 0 0; font-size: 14px; line-height: 1.5; color: var(--soft); }
+ol { list-style: none; margin: 8px 0 0; padding: 0; }
+li { border-top: 1px solid var(--rule); }
+li:last-child { border-bottom: 1px solid var(--rule); }
+.head { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 60px; padding: 8px 0; border: 0; background: none; text-align: left; }
+.head:hover b { color: var(--accent); }
+.no { flex: none; width: 30px; height: 30px; border-radius: 50%; border: 1.5px solid var(--soft); display: grid; place-items: center; font-weight: 700; font-size: 15px; line-height: 1; }
+.head b { display: block; font-size: 17px; line-height: 1.4; }
+.head small { display: block; font-size: 14px; line-height: 1.5; color: var(--soft); }
+.open .no { background: var(--on); border-color: var(--on); color: var(--on-ink); }
+.body { padding: 0 0 18px 42px; }
+.body p { margin: 0 0 10px; max-width: 40em; }
+.facts { color: var(--soft); font-size: 15px; font-variant-numeric: tabular-nums; }
+.clip { display: grid; grid-template-columns: 74px 1fr; gap: 4px 12px; align-items: baseline; min-height: 44px; padding: 8px 12px; margin: 0 0 8px; border: 1px solid var(--rule); border-radius: 8px; background: var(--panel); color: var(--ink); text-decoration: none; line-height: 1.5; }
+.clip:hover { background: var(--hover); }
+.clip b { color: var(--accent); font-variant-numeric: tabular-nums; }
+.clip small { display: block; color: var(--soft); font-size: 14px; }
+h2 { font-size: 18px; margin: 32px 0 6px; }
+.notes p { margin: 0 0 10px; max-width: 44em; }
+svg .hit { cursor: pointer; }
+@media (max-width: 480px) { h1 { font-size: 20px; } }
+@media (min-width: 900px) {
+  .two { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 32px; align-items: start; }
+  .map { margin: 0; padding: 12px 0; }
+  ol { margin-top: 12px; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header><h1>@ZH@的爬墙和跳跃</h1><button class="btn" id="theme"></button></header>
+<p class="lead" id="lead"></p>
+<div class="two">
+<div class="map">
+<svg id="map" viewBox="@VIEW@" role="img" aria-label="@ZH@满潮时的俯视图，标着每一处爬墙和跳跃"><image href="GROUND" x="@X@" y="@Z@" width="@W@" height="@H@"/><rect x="@BX@" y="@BZ@" width="2" height="2" rx=".3" fill="#f2752b" stroke="#fffaf0" stroke-width=".2"/>
+<g font-size="1.7" font-weight="700" fill="#5d4833" stroke="#fbf4e4" stroke-width=".45" stroke-linejoin="round" paint-order="stroke" text-anchor="middle">@LABELS@</g>
+<g id="draw"></g></svg>
+<p>满潮时的俯视图，颜色越深越高，橙色方块是蛋筐，网格是铁网。箭头是走法，粗边是要涂的墙。</p>
+</div>
+<ol id="list"></ol>
+</div>
+<div class="notes" id="notes"></div>
+</div>
+<script>
+const D = /*DATA*/;
+const $ = (id) => document.getElementById(id);
+const recall = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+const remember = (k, v) => { try { localStorage.setItem(k, v); } catch { /* a private window */ } };
+let open = 0;
+function setTheme(t) { document.documentElement.dataset.theme = t; $("theme").textContent = t === "dark" ? "浅色" : "深色"; }
+/*THEME*/
+$("theme").onclick = () => { const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark"; setTheme(t); remember("catalog-theme", t); };
+$("lead").textContent = D.lead;
+$("notes").innerHTML = `<h2>这些是怎么来的</h2>
+<p>录像来自 ${D.players}，这张图上一共 ${D.waves} 个满潮波，游着起跳 ${D.jumps} 次。其中 ${D.seen_waves} 波里的 ${D.seen_jumps} 次对着画面逐个看过，镜头突然抬高的地方也看了，再从里面挑出爬墙和跳台子的。次数只是看到的，没有全数，不能当成他们多久用一次。</p>
+<p>位置是拿画面和地图从同一个角度比出来的，会差一两步。时间是从离开地面或贴上墙算起，到站稳为止，误差在 0.15 秒左右。</p>${D.scenario ? "<p>Azu 有一个录像是在反复练同一局私人打工，所以有几段看起来很像。</p>" : ""}${D.extra ? `<p>${D.extra}</p>` : ""}`;
+function arrow([a, b], on) {
+  const dx = b[0] - a[0], dz = b[1] - a[1], n = Math.hypot(dx, dz) || 1, ux = dx / n, uz = dz / n, long = Math.max(n, 3);
+  const sx = b[0] - ux * long, sz = b[1] - uz * long, w = on ? 0.6 : 0.3, h = on ? 1.6 : 1;
+  const line = `M${sx} ${sz}L${b[0] - ux * h * 0.8} ${b[1] - uz * h * 0.8}`;
+  const head = `M${b[0]} ${b[1]}L${b[0] - ux * h - uz * h * 0.55} ${b[1] - uz * h + ux * h * 0.55}L${b[0] - ux * h + uz * h * 0.55} ${b[1] - uz * h - ux * h * 0.55}Z`;
+  return `${on ? `<path d="${line}" stroke="#fffaf0" stroke-width="${w + 0.36}" stroke-linecap="round"/><path d="${head}" stroke="#fffaf0" stroke-width=".36" stroke-linejoin="round"/>` : ""}
+    <path d="${line}" stroke="${on ? "#b8501f" : "#5f4b38"}" stroke-width="${w}" stroke-linecap="round" opacity="${on ? 1 : 0.75}"/><path d="${head}" fill="${on ? "#b8501f" : "#5f4b38"}" opacity="${on ? 1 : 0.75}"/>`;
+}
+function took(s) {
+  const t = s.clips.map((c) => c.took).filter(Boolean), a = Math.min(...t).toFixed(1), b = Math.max(...t).toFixed(1);
+  return `看清楚的有 ${s.seen} 次。${s.climb ? "从贴上墙到站上去" : "从起跳到落地"}${a === b ? `大约 ${a} 秒` : ` ${a} 到 ${b} 秒`}。${s.sure === "weak" ? "只有这一段，具体是哪面墙是推断出来的。" : s.sure === "fair" ? "在边上的具体位置可能差一两步。" : ""}`;
+}
+function draw() {
+  let out = "";
+  if (open < 0) D.spots.forEach((s) => { out += s.ways.map((w) => arrow(w, false)).join(""); });
+  if (open >= 0) {
+    const s = D.spots[open];
+    if (s.wall) { const f = (v) => (Array.isArray(v) ? v : [v, v]), [x0, x1] = f(s.wall.x), [z0, z1] = f(s.wall.z); out += `<path d="M${x0} ${z0}L${x1} ${z1}" stroke="#b8501f" stroke-width=".9" opacity=".5"/>`; }
+    out += s.ways.map((w) => arrow(w, true)).join("");
+  }
+  D.spots.forEach((s, i) => {
+    const on = i === open, [x, z] = s.badge;
+    out += `<g class="hit" data-i="${i}"><circle cx="${x}" cy="${z}" r="2.9" fill="transparent"/><circle cx="${x}" cy="${z}" r="1.5" fill="${on ? "#b8501f" : "#fffaf0"}" stroke="${on ? "#fffaf0" : "#5f4b38"}" stroke-width=".16"/>
+      <text x="${x}" y="${z + 0.64}" text-anchor="middle" font-size="1.8" font-weight="700" fill="${on ? "#fffaf0" : "#3a2c1e"}">${i + 1}</text></g>`;
+  });
+  $("draw").innerHTML = out;
+  $("list").innerHTML = D.spots.map((s, i) => `<li class="${i === open ? "open" : ""}"><button class="head" data-i="${i}" aria-expanded="${i === open}"><span class="no">${i + 1}</span><span><b>${s.title}</b><small>${s.trick}</small></span></button>${i === open ? `
+    <div class="body"><p>${s.why}</p><p class="facts">${took(s)}</p>${s.clips.map((c) => `
+    <a class="clip" href="${c.url}" target="_blank" rel="noopener"><b>${c.at}</b><span>${c.what}<small>${c.who}${c.gun ? `，${c.gun}` : ""}，还剩${c.read ? "" : "约"} ${c.left} 秒${c.took ? `，用了 ${c.took.toFixed(1)} 秒` : ""}</small></span></a>`).join("")}</div>` : ""}</li>`).join("");
+}
+function choose(i, fromMap) {
+  open = i === open && !fromMap ? -1 : i;
+  draw();
+  const head = document.querySelectorAll(".head")[i], top = matchMedia("(min-width: 900px)").matches ? 12 : document.querySelector(".map").offsetHeight + 4;
+  if (fromMap) scrollTo({ top: head.getBoundingClientRect().top + scrollY - top });
+  else head.focus({ preventScroll: true });
+}
+$("map").onclick = (e) => { const g = e.target.closest(".hit"); if (g) choose(+g.dataset.i, true); };
+$("list").onclick = (e) => { const b = e.target.closest(".head"); if (b) choose(+b.dataset.i, false); };
+draw();
+</script>
+</body>
+</html>

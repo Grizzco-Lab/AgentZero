@@ -6,6 +6,8 @@ import pytest
 
 from agentzero.catalog import HERE, THEME, catalog, teams
 from agentzero.catalog.build import copy_tables
+from agentzero.catalog.moves import climbs
+from agentzero.catalog.moves.stages import STAGES, V
 
 
 @pytest.fixture
@@ -85,7 +87,7 @@ def test_a_job_is_told_by_its_plates_first():
     assert teams.job((None, ""), None)[0] is None
 
 
-@pytest.mark.parametrize("page", ["page.html", "moves/page.html"])
+@pytest.mark.parametrize("page", ["page.html", "moves/page.html", "moves/climbs.html"])
 def test_pages_follow_the_lab(page):
     """What THEME needs of a page: its place, and the names it uses."""
     text = (HERE / page).read_text()
@@ -93,3 +95,25 @@ def test_pages_follow_the_lab(page):
     for name in ("function setTheme(", "recall = (", 'id="theme"', "--bg:", "--panel:", "--ink:", "--soft:", "--rule:", "--accent:"):
         assert name in text
     assert "setTheme(" in THEME and "recall(" in THEME and '$("theme")' in THEME
+
+
+@pytest.mark.parametrize("stage", STAGES)
+def test_the_climbs_of_a_stage_hold_together(stage):
+    spots = STAGES[stage]["spots"]
+    assert len({s["key"] for s in spots}) == len(spots)
+    assert (HERE / f"moves/ground-{stage}.png").is_file()
+    x, z, w, h = STAGES[stage]["view"]
+    for s in spots:
+        assert len(s["camera"]) == len(s["ways"])
+        assert ("wall" in s) == (s["move"] == "climb")
+        assert all(x < at[0] < x + w and z < at[2] < z + h for way in s["ways"] for at in way)
+        for video, start, end, _, *way in s["clips"]:
+            assert video in V and (end is None or 0.35 <= end - start <= 1.0)
+            assert (way or [0])[0] < len(s["ways"])
+
+
+def test_a_way_there_and_back_is_drawn_side_by_side():
+    there, back = ((0, 7, 0), (0, 7, 8)), ((0, 7, 8), (0, 7, 0))
+    s = {"ways": [there, back], "gap": {}}
+    assert climbs.apart(*there, s) == [[-0.8, 0.0], [-0.8, 8.0]]
+    assert climbs.apart(*back, s) == [[0.8, 8.0], [0.8, 0.0]]

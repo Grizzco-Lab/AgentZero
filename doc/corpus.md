@@ -197,7 +197,8 @@ it.
 Every wave of the top players' corpus in one SQLite file, by stage, weapon
 (the player's and the crew's), tide, event, mode, team (freelance or a fixed
 team), eggs and result, each read with its confidence and source, with the
-movement tricks found on Spawning Grounds, and the pages to look through it.
+movement tricks found on Spawning Grounds, the climbs and jumps seen on Gone
+Fission Hydroplant and Bonerattle Arena, and the pages to look through it.
 Grizzco Lab's app Catalog shows them from
 `~/.local/share/grizzco-lab/catalog/`; the `README.md` there (kept in
 `src/agentzero/catalog/`) tells the player what it is, how far to trust it
@@ -206,7 +207,7 @@ and how to ask it from the shell. One command makes all of it again:
 ```bash
 bash src/agentzero/catalog/make.sh             # new videos of the corpus are read first
 bash src/agentzero/catalog/make.sh FOLDER ...  # and what another agent left in its folder (gather.py says which files)
-python -m agentzero.catalog.moves              # the movement tricks again (then make.sh)
+python -m agentzero.catalog.moves              # the movement tricks of Spawning Grounds again (then make.sh)
 ```
 
 A new video's frames go into the cache of `agentzero.state.waves` and

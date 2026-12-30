@@ -19,6 +19,7 @@ run gather "$@"
 run rows > "$CATALOG_WORK/rows.log"
 run build
 run shifts > "$CATALOG_WORK/shifts.log"
+run moves.climbs
 run page
 
 shown=${GRIZZCO_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/grizzco-lab}/catalog
