@@ -65,12 +65,19 @@ TARGET_UNKNOWN = -128
 SPAWNING_GROUNDS = 11
 """``Cop_Shakeup`` in the format's list of stages."""
 
-BASKETS = {SPAWNING_GROUNDS: ((-25.5, 18.1, 2.5), (27.0, 8.5, 19.5))}
+SOCKEYE_STATION = 10
+"""``Cop_Shakespiral``."""
+
+BASKETS = {
+    SPAWNING_GROUNDS: ((-25.5, 18.1, 2.5), (27.0, 8.5, 19.5)),
+    SOCKEYE_STATION: ((41.0, 15.5, 41.5), (-5.368, 5.5, 1.812)),
+}
 """A stage's baskets, at normal tide and on its low tide's layer, from its placement
 file; the format has them all (``gameplay_data::state::baskets``)."""
 
-WATER_LINES = {SPAWNING_GROUNDS: (6.5, 9.0, 15.0)}
-"""A stage's water at low, normal and high tide (``stage-fixed.json``)."""
+WATER_LINES = {SPAWNING_GROUNDS: (6.5, 9.0, 15.0), SOCKEYE_STATION: (None, None, 11.95)}
+"""A stage's water at low, normal and high tide (``stage-fixed.json``), None where nobody
+has looked yet."""
 
 TIDE_LOW = 0
 
@@ -225,10 +232,9 @@ class Row:
 
     @property
     def water_line(self) -> float | None:
-        """This wave's water, None with the tide unknown."""
-        if self.tide > 2:
-            return None
-        return WATER_LINES.get(self.stage, WATER_LINES[SPAWNING_GROUNDS])[self.tide]
+        """This wave's water, None with the tide or the stage's own water unknown."""
+        lines = WATER_LINES.get(self.stage)
+        return None if self.tide > 2 or lines is None else lines[self.tide]
 
     @property
     def in_job(self) -> bool:
