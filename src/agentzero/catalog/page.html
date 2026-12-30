@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>鲑鱼跑录像目录</title>
+<style>
+:root {
+  --bg: #fbf4e4; --panel: #fffaf0; --ink: #3a2c1e; --soft: #7d6a54; --rule: #e6d8bd; --hover: #f5e9d0;
+  --accent: #b8501f; --on: #b8501f; --on-ink: #fffaf0; --high: #2f6f86; --low: #93621a; --night: #6b4a86; --bad: #a33a2a;
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  --bg: #221b15; --panel: #2a221b; --ink: #f0e4d2; --soft: #b39f86; --rule: #44382c; --hover: #352b22;
+  --accent: #f09a63; --on: #d9773f; --on-ink: #1d1611; --high: #86c3d8; --low: #dcae5f; --night: #c5a3e0; --bad: #ee8d7a;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.6 "Noto Sans SC", "PingFang SC", "Noto Sans CJK SC", "Hiragino Sans GB", sans-serif; }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+a { color: var(--accent); }
+.wrap { max-width: 1240px; margin: 0 auto; padding: 0 20px 64px; }
+header { display: flex; align-items: center; gap: 12px; padding: 22px 0 4px; }
+h1 { font-size: 24px; line-height: 1.3; margin: 0; font-weight: 700; flex: 1; }
+.lead { margin: 4px 0 18px; color: var(--soft); max-width: 62em; }
+.btn { height: 40px; padding: 0 14px; border: 1px solid var(--rule); background: var(--panel); border-radius: 8px; white-space: nowrap; }
+.btn:hover { background: var(--hover); }
+.btn:focus-visible, .opt:focus-visible, input:focus-visible, .cell:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.tabs { display: flex; gap: 24px; border-bottom: 1px solid var(--rule); margin-bottom: 18px; }
+.tabs button { background: none; border: 0; border-bottom: 3px solid transparent; padding: 8px 0; height: 44px; color: var(--soft); }
+.tabs button[aria-selected="true"] { color: var(--ink); border-color: var(--accent); font-weight: 700; }
+.filters { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; }
+.filters .btn { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 0 12px; overflow: hidden; }
+.filters .btn span { overflow: hidden; text-overflow: ellipsis; }
+.filters .btn i { flex: none; width: 7px; height: 7px; border: solid var(--soft); border-width: 0 1.5px 1.5px 0; transform: translateY(-2px) rotate(45deg); }
+.filters .btn[aria-expanded="true"] { background: var(--hover); border-color: var(--accent); }
+.filters .btn.set { border-color: var(--accent); color: var(--accent); font-weight: 700; }
+.panel { border: 1px solid var(--rule); background: var(--panel); border-radius: 8px; padding: 14px; margin-top: 8px; }
+.panel .top { display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; align-items: center; }
+.panel input { height: 40px; padding: 0 12px; border: 1px solid var(--rule); border-radius: 8px; background: var(--bg); min-width: 0; flex: 1 1 180px; max-width: 320px; }
+.opts { display: grid; grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: 4px 12px; max-height: 384px; overflow: auto; }
+.opt { display: flex; justify-content: space-between; gap: 8px; align-items: center; min-height: 40px; padding: 0 10px; border: 0; border-radius: 6px; background: none; text-align: left; }
+.opt:hover { background: var(--hover); }
+.opt b { font-weight: 400; }
+.opt small, .num { font-variant-numeric: tabular-nums; }
+.opt small { color: var(--soft); font-size: 14px; }
+.opt[aria-pressed="true"] { background: var(--on); color: var(--on-ink); }
+.opt[aria-pressed="true"] small { color: inherit; }
+.seg { display: inline-flex; border: 1px solid var(--rule); border-radius: 8px; overflow: hidden; }
+.seg button { height: 38px; padding: 0 14px; border: 0; background: none; }
+.seg button + button { border-left: 1px solid var(--rule); }
+.seg button[aria-pressed="true"] { background: var(--on); color: var(--on-ink); }
+.quick { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 12px 0 0; color: var(--soft); }
+.quick button { background: none; border: 0; padding: 4px 0; min-height: 32px; color: var(--accent); text-decoration: underline; text-underline-offset: 4px; text-decoration-thickness: 1px; }
+.count { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 22px; margin: 22px 0 10px; }
+.count strong { font-size: 30px; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.count span { color: var(--soft); }
+table { border-collapse: collapse; width: 100%; background: var(--panel); }
+.box { border: 1px solid var(--rule); border-radius: 8px; overflow: hidden; background: var(--panel); }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--rule); vertical-align: baseline; }
+th { font-size: 14px; color: var(--soft); font-weight: 400; white-space: nowrap; }
+tbody tr:last-child td { border-bottom: 0; }
+td.r, th.r { text-align: right; font-variant-numeric: tabular-nums; }
+.grid td.r { padding: 0; }
+.cell { width: 100%; min-height: 38px; padding: 0 10px; background: none; border: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.cell:hover:not(:disabled) { background: var(--hover); color: var(--accent); }
+.cell:disabled { color: var(--soft); opacity: .55; cursor: default; }
+.waves td { white-space: nowrap; }
+.waves td.w { white-space: normal; }
+.waves tbody tr:hover { background: var(--hover); }
+.waves a { font-variant-numeric: tabular-nums; }
+.high { color: var(--high); } .low { color: var(--low); } .night { color: var(--night); } .bad { color: var(--bad); } .none { color: var(--soft); }
+.more { display: block; margin: 16px auto; min-width: 200px; }
+h2 { font-size: 18px; margin: 28px 0 10px; }
+.note { color: var(--soft); max-width: 62em; }
+.split { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+details summary { cursor: pointer; min-height: 40px; display: flex; align-items: center; gap: 10px; color: var(--accent); list-style: none; }
+details summary::-webkit-details-marker { display: none; }
+details summary::after { content: ""; width: 7px; height: 7px; border: solid; border-width: 0 1.5px 1.5px 0; transform: translateY(-2px) rotate(45deg); }
+details[open] summary::after { transform: translateY(2px) rotate(225deg); }
+.want td.t { white-space: normal; }
+.want td.t small { display: block; color: var(--soft); font-size: 14px; }
+.want td { white-space: nowrap; }
+[hidden] { display: none !important; }
+@media (max-width: 820px) {
+  .wrap { padding: 0 14px 48px; }
+  .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .filters .btn:last-child { grid-column: 1 / -1; }
+  .opts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 6px; max-height: 336px; }
+  .opts.wide { grid-template-columns: minmax(0, 1fr); }
+  .waves thead, .want thead { display: none; }
+  .waves tr { display: grid; grid-template-columns: 5.6em minmax(0, 1fr) auto; gap: 0 10px; padding: 10px 12px; border-bottom: 1px solid var(--rule); }
+  .waves tbody tr:last-child { border-bottom: 0; }
+  .waves td { padding: 0; border: 0; }
+  .waves td.map { grid-area: 1 / 1 / 2 / 3; font-weight: 700; }
+  .waves td.go { grid-area: 1 / 3 / 2 / 4; text-align: right; }
+  .waves td.w { grid-area: 2 / 1 / 3 / 3; }
+  .waves td.egg { grid-area: 2 / 3 / 3 / 4; }
+  .waves td.tide { grid-area: 3 / 1 / 4 / 2; }
+  .waves td.ev { grid-area: 3 / 2 / 4 / 3; }
+  .waves td.res { grid-area: 3 / 3 / 4 / 4; text-align: right; }
+  .waves td.who { grid-area: 4 / 2 / 5 / 3; color: var(--soft); font-size: 14px; overflow: hidden; text-overflow: ellipsis; }
+  .waves td.date { grid-area: 4 / 1 / 5 / 2; color: var(--soft); font-size: 14px; }
+  .waves td.wn { grid-area: 4 / 3 / 5 / 4; text-align: right; color: var(--soft); font-size: 14px; }
+  .want tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; padding: 10px 12px; border-bottom: 1px solid var(--rule); }
+  .want tbody tr:last-child { border-bottom: 0; }
+  .want td { padding: 0; border: 0; }
+  .want td.t { grid-area: 1 / 1 / 2 / 3; margin-bottom: 4px; }
+  .want td.long, .want td.gun { text-align: left; }
+  .want td.gun, .want td.date { text-align: right; }
+  .want td.long::before { content: "全长 "; color: var(--soft); }
+  .want td.gun::before { content: "拿枪"; color: var(--soft); }
+  .grid th, .grid td.m { padding: 8px 8px; }
+  .cell { padding: 0 8px; }
+}
+@media (prefers-reduced-motion: no-preference) { .btn, .opt, .cell { transition: background-color .12s; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <h1>鲑鱼跑录像目录</h1>
+  <button class="btn" id="theme" type="button">深色</button>
+</header>
+<p class="lead" id="lead"></p>
+<div class="tabs" role="tablist">
+  <button role="tab" type="button" data-tab="find" aria-selected="true">找录像</button>
+  <button role="tab" type="button" data-tab="want" aria-selected="false">还能去哪找</button>
+</div>
+<main id="find">
+  <div class="filters" id="filters"></div>
+  <div class="panel" id="panel" hidden></div>
+  <div class="quick" id="quick"></div>
+  <div class="count" id="count" aria-live="polite"></div>
+  <details id="gridbox" open><summary>按地图和潮位看</summary><div class="box grid" id="grid"></div></details>
+  <h2>每一波</h2>
+  <div class="box"><table class="waves"><thead><tr><th>日期</th><th>玩家</th><th>波次</th><th>地图</th><th>武器</th><th>潮位</th><th>特殊夜</th><th class="r">金鲑鱼卵</th><th>结果</th><th class="r">录像</th></tr></thead><tbody id="rows"></tbody></table></div>
+  <button class="btn more" id="more" type="button">再看 60 波</button>
+</main>
+<main id="want" hidden></main>
+</div>
+<script id="data" type="application/json">/*DATA*/</script>
+<script>
+"use strict";
+const D = JSON.parse(document.getElementById("data").textContent);
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
+const [V, START, WAVE, STAGE, WEAPON, TIDE, EVENT, EGGS, QUOTA, RESULT, FLAGS, CREW, LEN] = D.cols.map((_, i) => i);
+const FIELDS = [
+  { id: "stage", name: "地图", of: (w) => [w[STAGE]], names: D.stages },
+  { id: "weapon", name: "武器", names: D.weapons, search: true },
+  { id: "tide", name: "潮位", of: (w) => [w[TIDE]], names: D.tides },
+  { id: "event", name: "特殊夜", of: (w) => [w[EVENT]], names: D.events },
+  { id: "mode", name: "模式", of: (w) => [w[FLAGS] & 7], names: D.modes },
+  { id: "player", name: "玩家", of: (w) => [D.videos[w[V]][1]], names: D.players },
+  { id: "more", name: "更多", of: (w) => [w[RESULT]], names: D.results },
+];
+const field = Object.fromEntries(FIELDS.map((f) => [f.id, f]));
+const state = { stage: new Set(), weapon: new Set(), tide: new Set(), event: new Set(), mode: new Set(), player: new Set(), more: new Set(), crew: false, dives: false, buttons: false };
+field.weapon.of = (w) => (state.crew ? w[CREW] : [w[WEAPON]]);
+let open = null, shown = 60, found = [];
+
+const remember = (k, v) => { try { localStorage.setItem(k, v); } catch { /* a file opened from disk may have no storage */ } };
+const recall = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+function setTheme(t) { document.documentElement.dataset.theme = t; $("theme").textContent = t === "dark" ? "浅色" : "深色"; }
+/*THEME*/
+$("theme").onclick = () => { const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark"; setTheme(t); remember("catalog-theme", t); };
+
+const passes = (w, skip) => (state.dives || !(w[FLAGS] & 8)) && (!state.buttons || w[FLAGS] & 16) &&
+  FIELDS.every((f) => f.id === skip || !state[f.id].size || f.of(w).some((v) => state[f.id].has(v)));
+const clock = (s) => { const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return `${h}:${String(m).padStart(2, "0")}:${String(Math.floor(s % 60)).padStart(2, "0")}`; };
+const nameOf = (f, v) => (v < 0 ? "没读出" : f.names[v]);
+
+function filters() {
+  $("filters").replaceChildren(...FIELDS.map((f) => {
+    const on = [...state[f.id]], extra = f.id === "more" && (state.dives || state.buttons);
+    const text = on.length === 0 ? f.name : on.length === 1 ? nameOf(f, on[0]) : `${f.name} ${on.length} 项`;
+    const b = el("button", { type: "button", className: "btn" + (on.length || extra ? " set" : "") }, el("span", { textContent: text }), el("i"));
+    b.setAttribute("aria-expanded", open === f.id);
+    b.onclick = () => { open = open === f.id ? null : f.id; draw(); };
+    return b;
+  }));
+}
+
+function seg(items) {
+  return el("div", { className: "seg" }, ...items.map(([text, on, act]) => {
+    const b = el("button", { type: "button", textContent: text });
+    b.setAttribute("aria-pressed", on);
+    b.onclick = act;
+    return b;
+  }));
+}
+
+function panel() {
+  const p = $("panel");
+  p.hidden = !open;
+  if (!open) return;
+  const f = field[open], n = new Map();
+  for (const w of D.waves) if (passes(w, f.id)) for (const v of new Set(f.of(w))) n.set(v, (n.get(v) || 0) + 1);
+  const all = [...new Set([...n.keys(), ...state[f.id]])];
+  all.sort((a, b) => (a < 0) - (b < 0) || (f.names.length < 8 && f.id !== "player" ? a - b : (n.get(b) || 0) - (n.get(a) || 0)));
+  const top = el("div", { className: "top" });
+  const list = el("div", { className: "opts" });
+  const fill = (word) => list.replaceChildren(...all.filter((v) => !word || nameOf(f, v).toLowerCase().includes(word)).map((v) => {
+    const b = el("button", { type: "button", className: "opt" }, el("b", { textContent: nameOf(f, v) }), el("small", { textContent: n.get(v) || 0 }));
+    b.setAttribute("aria-pressed", state[f.id].has(v));
+    b.onclick = () => { state[f.id].has(v) ? state[f.id].delete(v) : state[f.id].add(v); draw(); };
+    return b;
+  }));
+  if (f.id === "weapon") top.append(seg([["自己拿着", !state.crew, () => { state.crew = false; draw(); }], ["四人里有人拿着", state.crew, () => { state.crew = true; draw(); }]]));
+  if (f.id === "more") top.append(
+    seg([["不算故意跳水的局", !state.dives, () => { state.dives = false; draw(); }], ["都算", state.dives, () => { state.dives = true; draw(); }]]),
+    seg([["全部", !state.buttons, () => { state.buttons = false; draw(); }], ["只看有按键标注的", state.buttons, () => { state.buttons = true; draw(); }]]));
+  if (f.search) {
+    const box = el("input", { type: "search", placeholder: "找武器", value: panel.word || "" });
+    box.setAttribute("aria-label", "找武器");
+    box.oninput = () => { panel.word = box.value.trim().toLowerCase(); fill(panel.word); };
+    top.append(box);
+  }
+  if (state[f.id].size) { const b = el("button", { type: "button", className: "btn", textContent: "清掉这一项" }); b.onclick = () => { state[f.id].clear(); draw(); }; top.append(b); }
+  fill(f.search ? panel.word : "");
+  p.replaceChildren(...(top.childNodes.length ? [top] : []), list);
+}
+
+const QUICK = [
+  ["自己拿斯普拉射击枪", () => { state.weapon.add(D.weapons.indexOf("斯普拉射击枪")); }],
+  ["鲑坝，满潮，白天", () => { state.stage.add(D.stages.indexOf("鲑坝")); state.tide.add(D.tides.indexOf("满潮")); state.event.add(D.events.indexOf("白天")); }],
+  ["清掉所有条件", () => {}],
+];
+function clear() { for (const f of FIELDS) state[f.id].clear(); state.crew = state.dives = state.buttons = false; open = null; }
+$("quick").replaceChildren(...QUICK.map(([text, act]) => { const b = el("button", { type: "button", textContent: text }); b.onclick = () => { clear(); act(); draw(); }; return b; }));
+
+function count() {
+  const s = found.reduce((a, w) => a + w[LEN], 0);
+  const jobs = new Set(found.map((w) => w[V] + "/" + (w[FLAGS] >> 5 & 0x1ffffff))).size, videos = new Set(found.map((w) => w[V])).size;
+  $("count").replaceChildren(el("div", {}, el("strong", { textContent: found.length.toLocaleString() }), " 波"),
+    el("span", { textContent: `${(s / 3600).toFixed(s < 36000 ? 2 : 0)} 小时，在 ${videos} 个录像的 ${jobs.toLocaleString()} 局里` }));
+}
+
+function grid() {
+  const order = [D.tides.indexOf("满潮"), D.tides.indexOf("普通"), D.tides.indexOf("干潮"), -1];
+  const base = D.waves.filter((w) => passes(w, "stage"));
+  const n = new Map();
+  for (const w of base) if (!state.tide.size || state.tide.has(w[TIDE])) { const k = w[STAGE] + "," + w[TIDE]; n.set(k, (n.get(k) || 0) + 1); }
+  const total = (s) => order.reduce((a, t) => a + (n.get(s + "," + t) || 0), 0);
+  const rows = [...D.stages.keys(), -1].filter((s) => total(s) && (!state.stage.size || state.stage.has(s))).sort((a, b) => (a < 0) - (b < 0) || total(b) - total(a));
+  const cell = (v, act) => { const b = el("button", { type: "button", className: "cell", textContent: v.toLocaleString(), disabled: !v }); b.onclick = act; return el("td", { className: "r" }, b); };
+  const pick = (s, t) => () => { state.stage = new Set([s]); if (t !== null) state.tide = new Set([t]); open = null; draw(); $("count").scrollIntoView({ block: "start" }); };
+  $("grid").replaceChildren(el("table", {},
+    el("thead", {}, el("tr", {}, el("th", { textContent: "地图" }), ...["满潮", "普通", "干潮", "头目波等", "合计"].map((t) => el("th", { className: "r", textContent: t })))),
+    el("tbody", {}, ...rows.map((s) => el("tr", {}, el("td", { className: "m", textContent: s < 0 ? "没读出" : D.stages[s] }),
+      ...order.map((t) => cell(n.get(s + "," + t) || 0, pick(s, t))), cell(total(s), pick(s, null)))))));
+}
+
+function rows() {
+  $("rows").replaceChildren(...found.slice(0, shown).map((w) => {
+    const v = D.videos[w[V]], td = (c, t, cls = "") => el("td", { className: (c + " " + cls).trim(), textContent: t });
+    const tide = nameOf(field.tide, w[TIDE]), ev = nameOf(field.event, w[EVENT]), res = w[RESULT] < 0 ? "没读出" : D.results[w[RESULT]];
+    const king = w[FLAGS] & 1 << 30;
+    const a = el("a", { href: `https://youtu.be/${v[0]}?t=${Math.floor(w[START])}`, target: "_blank", rel: "noopener", textContent: clock(w[START]) });
+    a.setAttribute("aria-label", `在 YouTube 上从 ${clock(w[START])} 看`);
+    return el("tr", {}, td("date", v[2]), td("who", D.players[v[1]]), td("wn", king ? "头目" : `第 ${w[WAVE]} 波`), td("map", nameOf(field.stage, w[STAGE]), w[STAGE] < 0 ? "none" : ""),
+      td("w", nameOf(field.weapon, w[WEAPON]), w[WEAPON] < 0 ? "none" : ""),
+      td("tide", king ? "没有潮位" : tide, king || w[TIDE] < 0 ? "none" : { 满潮: "high", 干潮: "low" }[tide] || ""),
+      td("ev", ev, w[EVENT] < 0 || ev === "白天" ? "none" : "night"),
+      td("egg r", king ? "" : `${w[EGGS] < 0 ? "?" : w[EGGS]} / ${w[QUOTA] < 0 ? "?" : w[QUOTA]}`),
+      td("res", king ? "" : res, w[RESULT] < 0 ? "none" : res === "通关" ? "" : "bad"), el("td", { className: "go r" }, a));
+  }));
+  $("more").hidden = found.length <= shown;
+}
+$("more").onclick = () => { shown += 60; rows(); };
+
+function draw() { shown = 60; found = D.waves.filter((w) => passes(w)); filters(); panel(); count(); grid(); rows(); }
+
+function want() {
+  const box = $("want"), W = D.want;
+  const table = (items) => el("div", { className: "box" }, el("table", { className: "want" },
+    el("thead", {}, el("tr", {}, el("th", { textContent: "录像" }), el("th", { textContent: "玩家" }), el("th", { textContent: "日期" }), el("th", { className: "r", textContent: "全长" }), el("th", { className: "r", textContent: "估计拿枪" }))),
+    el("tbody", {}, ...items.map((x) => el("tr", {},
+      el("td", { className: "t" }, el("a", { href: `https://youtu.be/${x.id}`, target: "_blank", rel: "noopener", textContent: x.title }), el("small", { textContent: x.why })),
+      el("td", { textContent: x.player }), el("td", { className: "date", textContent: x.date || "日期不明" }), el("td", { className: "r long", textContent: `${x.hours.toFixed(1)} 小时` }), el("td", { className: "r gun", textContent: `约 ${Math.round(x.gun * 60)} 分钟` }))))));
+  box.replaceChildren(el("p", { className: "note", textContent: W.lead }), ...W.groups.flatMap((g) => [el("h2", { textContent: g.name }), el("p", { className: "note", textContent: g.note }), table(g.items)]));
+}
+for (const b of document.querySelectorAll("[data-tab]")) b.onclick = () => {
+  for (const o of document.querySelectorAll("[data-tab]")) { o.setAttribute("aria-selected", o === b); $(o.dataset.tab).hidden = o !== b; }
+};
+$("lead").textContent = D.lead;
+if (matchMedia("(max-width: 820px)").matches) $("gridbox").open = false;
+want();
+draw();
+</script>
+</body>
+</html>

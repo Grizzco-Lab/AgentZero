@@ -191,3 +191,31 @@ and `intros read --only own-` then `waves table` add its waves to
 corpora: add `OwnArchive` beside `TopPlayers`, with `v6-own` and
 `.cache/corpus-own/v4` beside the other features and caches, to train on
 it.
+
+## The catalog (`agentzero.catalog`)
+
+Every wave of the top players' corpus in one SQLite file, by stage, weapon
+(the player's and the crew's), tide, event, mode, eggs and result, each read
+with its confidence and source, with the movement tricks found on Spawning
+Grounds, and the pages to look through it. Grizzco Lab's app Catalog shows
+them from `~/.local/share/grizzco-lab/catalog/`; the `README.md` there (kept
+in `src/agentzero/catalog/`) tells the player what it is, how far to trust it
+and how to ask it from the shell. One command makes all of it again:
+
+```bash
+bash src/agentzero/catalog/make.sh             # new videos of the corpus are read first
+bash src/agentzero/catalog/make.sh FOLDER ...  # and what another agent left in its folder (gather.py says which files)
+python -m agentzero.catalog.moves              # the movement tricks again (then make.sh)
+```
+
+A new video's frames go into the cache of `agentzero.state.waves` and
+`intros` (`~/.cache/nosnap/waves`), and the labels of its jobs into the
+label files there; `runs/scores/waves.json` is left alone. What is the
+catalog's own is in `runs/catalog/`: `labels/` (the labels of the 66 videos
+read on 2026-12-29, whose frames are not in the cache), `extra.json` and
+`extrawave.json` (the crew's tiles, the hazard, the King Salmonid's wave),
+`more.json` (names read by our own examples), `eggs.json`, `api/` (the public
+schedule's answers) and `moves/` with its inputs. It is made of hours of
+reading: keep it. A page follows the lab's light or dark by the lines of
+`THEME` (`src/agentzero/catalog/__init__.py`), put in place of its template's
+`/*THEME*/`.

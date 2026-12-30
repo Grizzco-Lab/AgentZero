@@ -117,7 +117,7 @@ along the way:
 |---|---|
 | [Data](doc/data.md) | Sessions and their alignment frame by frame, the video delay, controllable frames and practice sessions, clips, and the labels format |
 | [IDM](doc/idm.md) | The inverse dynamics model: its design, the steps from recordings to labels, its loss and training, its scores |
-| [Corpus](doc/corpus.md) | Top players' jobs collected from YouTube, checked by the HUD, cut and marked for dives, and the player's own archive |
+| [Corpus](doc/corpus.md) | Top players' jobs collected from YouTube, checked by the HUD, cut and marked for dives, the player's own archive, and the catalog of every wave |
 | [Detector](doc/detector.md) | The Salmon Run detector and its services, and the pseudo-boxes and checks of the perception gate |
 | [State encoder](doc/state-encoder.md) | The game's state learnt from what the screen shows, and every wave's stage, weapon, mode, tide and event |
 | [Playing](doc/playing.md) | `agentzero-play`, and how a policy's probabilities become presses and stick pushes |

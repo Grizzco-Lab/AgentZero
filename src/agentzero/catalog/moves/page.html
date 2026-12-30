@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>鲑坝的走位招式</title>
+<style>
+:root {
+  --bg: #fbf4e4; --panel: #fffaf0; --ink: #3a2c1e; --soft: #7d6a54; --rule: #e6d8bd; --hover: #f5e9d0;
+  --accent: #b8501f; --on: #b8501f; --on-ink: #fffaf0; --water: #a1bdce; --quiet: #5f4b38; --map: none;
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  --bg: #221b15; --panel: #2a221b; --ink: #f0e4d2; --soft: #b39f86; --rule: #44382c; --hover: #352b22;
+  --accent: #f09a63; --on: #d9773f; --on-ink: #1d1611; --water: #a1bdce; --quiet: #5f4b38; --map: brightness(.74) saturate(.85);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.65 "Noto Sans SC", "PingFang SC", "Noto Sans CJK SC", "Hiragino Sans GB", sans-serif; }
+button { font: inherit; color: inherit; cursor: pointer; }
+a { color: var(--accent); }
+.wrap { max-width: 1180px; margin: 0 auto; padding: 0 16px 56px; }
+header { display: flex; align-items: center; gap: 12px; padding: 18px 0 2px; }
+h1 { font-size: 23px; line-height: 1.3; margin: 0; flex: 1; }
+.btn { height: 40px; padding: 0 14px; border: 1px solid var(--rule); background: var(--panel); border-radius: 8px; }
+.btn:hover { background: var(--hover); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.lead { margin: 4px 0 14px; color: var(--soft); max-width: 44em; }
+.map { position: sticky; top: 0; z-index: 2; margin: 0 -16px; padding: 6px 16px 8px; background: var(--bg); }
+.map svg { display: block; width: 100%; border-radius: 10px; background: var(--water); filter: var(--map); }
+.map p { margin: 6px 0 0; font-size: 14px; line-height: 1.5; color: var(--soft); }
+ol { list-style: none; margin: 8px 0 0; padding: 0; }
+li { border-top: 1px solid var(--rule); }
+li:last-child { border-bottom: 1px solid var(--rule); }
+.head { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 60px; padding: 8px 0; border: 0; background: none; text-align: left; }
+.head:hover b { color: var(--accent); }
+.no { flex: none; width: 30px; height: 30px; border-radius: 50%; border: 1.5px solid var(--soft); display: grid; place-items: center; font-weight: 700; font-size: 15px; line-height: 1; }
+.head b { display: block; font-size: 17px; line-height: 1.4; }
+.head small { display: block; font-size: 14px; line-height: 1.5; color: var(--soft); }
+.open .no { background: var(--on); border-color: var(--on); color: var(--on-ink); }
+.body { padding: 0 0 18px 42px; }
+.body p { margin: 0 0 10px; max-width: 40em; }
+.facts { color: var(--soft); font-size: 15px; font-variant-numeric: tabular-nums; }
+.clip { display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px; border-radius: 8px; background: var(--on); color: var(--on-ink); font-weight: 700; text-decoration: none; }
+.by { margin-left: 12px; color: var(--soft); font-size: 14px; }
+h2 { font-size: 18px; margin: 32px 0 6px; }
+.notes p { margin: 0 0 10px; max-width: 44em; }
+svg .hit { cursor: pointer; }
+@media (min-width: 900px) {
+  .two { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 32px; align-items: start; }
+  .map { margin: 0; padding: 12px 0; }
+  ol { margin-top: 12px; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header><h1>鲑坝的走位招式</h1><button class="btn" id="theme"></button></header>
+<p class="lead" id="lead"></p>
+<div class="two">
+<div class="map">
+<svg id="map" viewBox="-41 -17.5 44 30.5" role="img" aria-label="鲑坝满潮时的俯视图，标着十二处招式"><image href="GROUND" x="-54" y="-24" width="60" height="46"/><rect x="-26.2" y="1.8" width="1.4" height="1.4" rx=".2" fill="#f2752b" stroke="#fffaf0" stroke-width=".16"/>
+<g font-size="1.55" font-weight="700" fill="#6b563f" text-anchor="middle"><text x="-13.5" y="-14">低层</text><text x="-15.5" y="0.6">中层</text><text x="-30.8" y="-3.2">高台</text><text x="-4.2" y="-11.2">右滩</text><text x="-9.3" y="10.4" font-size="1.35">右侧高堤</text></g>
+<g id="draw"></g></svg>
+<p>俯视图，橙色方块是蛋筐。细线是高手的每一次，圆点是起点，粗箭头是最常见的走法。</p>
+</div>
+<ol id="list"></ol>
+</div>
+<div class="notes" id="notes"></div>
+</div>
+<script>
+const D = /*DATA*/;
+const $ = (id) => document.getElementById(id);
+const recall = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+const remember = (k, v) => { try { localStorage.setItem(k, v); } catch { /* a private window */ } };
+let open = 0;
+function setTheme(t) { document.documentElement.dataset.theme = t; $("theme").textContent = t === "dark" ? "浅色" : "深色"; }
+/*THEME*/
+$("theme").onclick = () => { const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark"; setTheme(t); remember("catalog-theme", t); };
+$("lead").textContent = `满潮时，高手在这 ${D.spots.length} 处反复用同样的走位。点地图上的数字或下面的条目，看怎么做、为什么，再点进视频看一次。`;
+$("notes").innerHTML = `<h2>这些数字怎么来的</h2>
+<p>从高手的 ${D.waves} 波鲑坝录像里找出来，一共 ${D.minutes} 分钟，几乎全是满潮，三分之二是 Azu 的，所以更像 Azu 的习惯。“你”是你自己在模拟器里的 ${D.own} 分钟满潮。</p>
+<p>高手的位置是从画面推算的，会差一两步，大约一半的动作位置不够准，没有算进来。高手的鱿鱼滚行也会漏掉一些。所以高手的次数只会偏少，不要拿两边的次数直接比快慢。</p>
+<p>用副武器取消惯性、雷神步和跳起来扔炸弹也找过，但从高手的画面里认不准，看了几个例子多半不对，所以没有放上来。</p>`;
+function arrow([a, b], on) {
+  const dx = b[0] - a[0], dz = b[1] - a[1], n = Math.hypot(dx, dz) || 1, ux = dx / n, uz = dz / n, long = Math.max(n, 2.2);
+  const sx = b[0] - ux * long, sz = b[1] - uz * long, w = on ? 0.5 : 0.24, h = on ? 1.35 : 0.8;
+  const line = `M${sx} ${sz}L${b[0] - ux * h * 0.8} ${b[1] - uz * h * 0.8}`;
+  const head = `M${b[0]} ${b[1]}L${b[0] - ux * h - uz * h * 0.55} ${b[1] - uz * h + ux * h * 0.55}L${b[0] - ux * h + uz * h * 0.55} ${b[1] - uz * h - ux * h * 0.55}Z`;
+  return `${on ? `<path d="${line}" stroke="#fffaf0" stroke-width="${w + 0.36}" stroke-linecap="round"/><path d="${head}" stroke="#fffaf0" stroke-width=".36" stroke-linejoin="round"/>` : ""}
+    <path d="${line}" stroke="${on ? "#b8501f" : "#5f4b38"}" stroke-width="${w}" stroke-linecap="round" opacity="${on ? 1 : 0.75}"/><path d="${head}" fill="${on ? "#b8501f" : "#5f4b38"}" opacity="${on ? 1 : 0.75}"/>`;
+}
+function draw() {
+  let out = "";
+  if (open < 0) D.spots.forEach((s) => { out += s.ways.map((w) => arrow(w, false)).join(""); });
+  if (open >= 0) {
+    const s = D.spots[open];
+    out += s.lines.map((l) => `<path d="M${l[0]} ${l[1]}L${l[2]} ${l[3]}" stroke="#b8501f" stroke-width=".16" opacity=".55"/><circle cx="${l[0]}" cy="${l[1]}" r=".22" fill="#b8501f" opacity=".55"/>`).join("");
+    out += s.ways.map((w) => arrow(w, true)).join("");
+  }
+  D.spots.forEach((s, i) => {
+    const on = i === open, [x, z] = s.badge;
+    out += `<g class="hit" data-i="${i}"><circle cx="${x}" cy="${z}" r="2.4" fill="transparent"/><circle cx="${x}" cy="${z}" r="1.25" fill="${on ? "#b8501f" : "#fffaf0"}" stroke="${on ? "#fffaf0" : "#5f4b38"}" stroke-width=".16"/>
+      <text x="${x}" y="${z + 0.54}" text-anchor="middle" font-size="1.55" font-weight="700" fill="${on ? "#fffaf0" : "#3a2c1e"}">${i + 1}</text></g>`;
+  });
+  $("draw").innerHTML = out;
+  $("list").innerHTML = D.spots.map((s, i) => `<li class="${i === open ? "open" : ""}"><button class="head" data-i="${i}" aria-expanded="${i === open}"><span class="no">${i + 1}</span><span><b>${s.title}</b><small>${s.trick}</small></span></button>${i === open ? `
+    <div class="body"><p>${s.why}</p><p class="facts">高手 ${s.waves} 波里 ${s.n} 次，你 ${s.own} 次。高手的${s.for.filter((f) => f[1] > 1).slice(0, 3).map(([k, n]) => `${k} ${n} 次`).join("，")}。</p>
+    <a class="clip" href="${s.url}" target="_blank" rel="noopener">看视频</a><span class="by">${s.who}，${s.gun}</span></div>` : ""}</li>`).join("");
+}
+function choose(i, fromMap) {
+  open = i === open && !fromMap ? -1 : i;
+  draw();
+  const head = document.querySelectorAll(".head")[i], top = matchMedia("(min-width: 900px)").matches ? 12 : document.querySelector(".map").offsetHeight + 4;
+  if (fromMap) scrollTo({ top: head.getBoundingClientRect().top + scrollY - top });
+  else head.focus({ preventScroll: true });
+}
+$("map").onclick = (e) => { const g = e.target.closest(".hit"); if (g) choose(+g.dataset.i, true); };
+$("list").onclick = (e) => { const b = e.target.closest(".head"); if (b) choose(+b.dataset.i, false); };
+draw();
+</script>
+</body>
+</html>
