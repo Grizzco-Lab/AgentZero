@@ -236,13 +236,25 @@ def errors(stderr: bytes) -> str:
     return "\n".join(line for line in lines if not any(n in line for n in NOISE))
 
 
-def remote(command: str, stdin: bytes | None = None, check: bool = True) -> str:
-    """Run ``command`` on the VM (cmd.exe) and give its output."""
+# A status query takes two seconds; one that hung on the shared connection on
+# 2026-12-30 held the runner, and with it every start, under the hour a job's
+# commands may take
+STATUS_WITHIN = 30
+
+
+def remote(
+    command: str,
+    stdin: bytes | None = None,
+    check: bool = True,
+    within: float = 3600,
+) -> str:
+    """Run ``command`` on the VM (cmd.exe) and give its output; ended when it
+    takes more than ``within`` seconds (``subprocess.TimeoutExpired``)."""
     result = subprocess.run(
         ssh_command() + [command],
         input=stdin,
         capture_output=True,
-        timeout=3600,
+        timeout=within,
         check=False,
     )
     if check and result.returncode:
@@ -692,7 +704,7 @@ def gpu_status() -> dict:
         " [string]$o.TotalVisibleMemorySize + ' ' + [string]$o.FreePhysicalMemory\""
     )
     try:
-        doc = parse_gpu(remote(query))
+        doc = parse_gpu(remote(query, within=STATUS_WITHIN))
     except (RemoteError, subprocess.SubprocessError, IndexError) as e:
         return {"host": NAME, "at": now(), "ok": False, "error": str(e)[:300]}
     return {"host": NAME, "at": now(), "ok": True} | doc

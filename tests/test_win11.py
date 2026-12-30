@@ -157,3 +157,12 @@ def test_the_vm_is_named_by_a_variable(tmp_path):
     assert win11.host({}, env) == "user@vm"
     with pytest.raises(RuntimeError, match="AGENTZERO_WIN11_HOST"):
         win11.host({}, tmp_path / "none")
+
+
+def test_a_status_query_that_hangs_is_given_up(tmp_path, monkeypatch):
+    monkeypatch.setattr(win11, "ssh_command", lambda: ["sleep"])
+    monkeypatch.setattr(win11, "STATUS_WITHIN", 0.2)
+    real = win11.remote
+    monkeypatch.setattr(win11, "remote", lambda _, within: real("30", within=within))
+    status = win11.gpu_status()
+    assert not status["ok"] and "timed out" in status["error"]
