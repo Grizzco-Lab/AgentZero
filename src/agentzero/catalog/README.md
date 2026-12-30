@@ -40,7 +40,7 @@ python3 -I catalog.py sql "SELECT n.zh, COUNT(*), ROUND(AVG(eggs), 1) FROM every
 
 ## 新录像怎么进来
 
-先由 AgentZero 的 `agentzero-corpus` 把录像下载、切好，放进高手录像的文件夹，然后运行下面这一条。它会找出还没读过的录像，读完重做整个目录，再放到这里。读一个新录像要十几分钟到半小时，没有新录像时一两分钟就好。
+先由 AgentZero 的 `agentzero-corpus` 把录像下载、切好，放进高手录像的文件夹，然后运行下面这一条。它会找出还没读过的录像，读完重做整个目录，再放到这里。读一个新录像要十几分钟到半小时，没有新录像时几分钟就好。
 
 ```
 bash ~/Developing/AgentZero/src/agentzero/catalog/make.sh
