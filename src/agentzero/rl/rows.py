@@ -68,16 +68,35 @@ SPAWNING_GROUNDS = 11
 SOCKEYE_STATION = 10
 """``Cop_Shakespiral``."""
 
+LESSONS = 13
+"""``Cop_Tutorial``: the game's own lessons, on Sockeye Station at normal tide's water,
+whatever tide the rows say."""
+
+GONE_FISSION_HYDROPLANT = 5
+"""``Cop_Shakedent``."""
+
+BONERATTLE_ARENA = 8
+"""``Cop_Shakerail``."""
+
 BASKETS = {
     SPAWNING_GROUNDS: ((-25.5, 18.1, 2.5), (27.0, 8.5, 19.5)),
     SOCKEYE_STATION: ((41.0, 15.5, 41.5), (-5.368, 5.5, 1.812)),
+    LESSONS: ((41.0, 15.5, 41.5), (-5.368, 5.5, 1.812)),
+    GONE_FISSION_HYDROPLANT: ((2.5, 9.0, 40.0), (0.0, 1.5, -24.0)),
+    BONERATTLE_ARENA: ((0.0, 14.5, 0.0), (-62.5, 2.0, -37.0)),
 }
 """A stage's baskets, at normal tide and on its low tide's layer, from its placement
 file; the format has them all (``gameplay_data::state::baskets``)."""
 
-WATER_LINES = {SPAWNING_GROUNDS: (6.5, 9.0, 15.0), SOCKEYE_STATION: (None, None, 11.95)}
-"""A stage's water at low, normal and high tide (``stage-fixed.json``), None where nobody
-has looked yet."""
+WATER_LINES = {
+    SPAWNING_GROUNDS: (6.5, 9.0, 15.0),
+    SOCKEYE_STATION: (1.0, 5.8, 11.95),
+    LESSONS: (5.8, 5.8, 5.8),
+    GONE_FISSION_HYDROPLANT: (-1.0, 3.75, 7.0),
+    BONERATTLE_ARENA: (-2.5, 3.5, 7.0),
+}
+"""A stage's water at low, normal and high tide, from its own files (Spawning Grounds'
+and the lessons' seen in play)."""
 
 TIDE_LOW = 0
 
