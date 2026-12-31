@@ -10,7 +10,8 @@ was a dive, from the HUD reader's wave table and its track (every second's
 reading):
 
 - **How the job ended** (:func:`ending`). Its last wave's countdown ran to
-  0: ``quota`` if the egg counter (cleaned as the eggs files are, read up
+  0 (followed there, or the timer stood at 0 when its time was up):
+  ``quota`` if the egg counter (cleaned as the eggs files are, read up
   to :data:`agentzero.corpus.eggs.AFTER_S` past the end, which the last
   eggs reach) fell short of the quota; ``wipe`` of the
   next wave if that wave's number, egg counter and waiting timer showed
@@ -47,7 +48,7 @@ real: ``dive_at_s`` marks where the throw begins (the end of the last
 wave played, or the job's start when wave 1 is thrown).
 """
 
-from agentzero.corpus.eggs import AFTER_S, fit_wave
+from agentzero.corpus.eggs import AFTER_S, UNSEEN_S, fit_wave
 
 WIPE_QUIET_S = 10.0
 """Seconds without a timer on the HUD after a countdown breaks off that make
@@ -75,7 +76,8 @@ Work's fifth wave read as a third, has them all)."""
 
 RAN_OUT_S = 5.0
 """A countdown followed to within this of 0 ran out (its last seconds are
-often not read: the timer then shows 0 for a while)."""
+often not read: the timer then shows 0 for a while). One that broke off
+earlier ran out if the timer shows that 0 (:func:`_stood_at_zero`)."""
 
 NO_EGGS_S = 10.0
 """The first seconds of a wave, which bring no golden eggs."""
@@ -120,6 +122,24 @@ def _quiet(readings: list[dict], t: float) -> bool:
         t + 1.5 < r["t"] <= t + WIPE_QUIET_S and r["timer"] not in (None, 0, 100)
         for r in readings
     )
+
+
+def _stood_at_zero(readings: list[dict], end: float, time_up: float) -> bool:
+    """Whether a countdown last followed to ``end`` went on to 0: the timer
+    shows 0 twice or more when its ``time_up`` has come (it stays until the
+    clear's banner is gone; a lost wave has none), and was never gone for more
+    than :data:`~agentzero.corpus.eggs.UNSEEN_S` before (a light over the HUD's
+    corner in the last seconds hides it for 5 to 9 s; the 0 of another wave
+    comes after the results)."""
+    zeros = 0
+    for r in readings:
+        if r["timer"] is None or not end < r["t"] <= time_up + AFTER_S + 1.5:
+            continue
+        if r["t"] - end > UNSEEN_S:
+            return False
+        end = r["t"]
+        zeros += r["timer"] == 0 and r["t"] >= time_up - 1.5
+    return zeros >= 2
 
 
 def _next_wave_lost(
@@ -180,10 +200,15 @@ def ending(
     )
     begun = WAVE_SECONDS - table.get("timer_at_start", WAVE_SECONDS)
     after_s = round(begun + last["end_s"] - last["start_s"], 1)
-    ran_out = last["to_zero"] or after_s >= WAVE_SECONDS - RAN_OUT_S
+    time_up = last["start_s"] - begun + WAVE_SECONDS
+    ran_out = (
+        last["to_zero"]
+        or after_s >= WAVE_SECONDS - RAN_OUT_S
+        or _stood_at_zero(readings, last["end_s"], time_up)
+    )
     # The last eggs of a wave that ran out are counted in its last second
     # and after it (up to 5 s): the counter stays up until the clear
-    counted = last["end_s"] + (AFTER_S if ran_out else 0.0)
+    counted = max(last["end_s"], time_up) + AFTER_S if ran_out else last["end_s"]
     counter = _eggs(readings, last["start_s"], counted)
     out = {
         "wave": last["wave"],

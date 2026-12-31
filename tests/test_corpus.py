@@ -619,6 +619,40 @@ def test_dives():
     assert dives.ending(job, [], [], 1000)["kind"] == "clear"
 
 
+def test_ran_out_with_its_last_seconds_unseen():
+    """Fourteen waves of the corpus whose HUD was hidden from 6 to 9 s before
+    0 on (``ran_out_unseen.json``: the readings from then on as runs ``[t, how
+    many, timer, eggs, wave]``, one a second). The 0 stood there afterwards:
+    they were cleared, none was wiped; seven crews were lost in the pause
+    after, the next wave's waiting count on the HUD."""
+    path = Path(__file__).with_name("ran_out_unseen.json")
+    waves = json.loads(path.read_text())
+    assert len(waves) == 14
+    for w in waves:
+        rows = [
+            reading(t + k, timer, wave, eggs_)
+            for t, n, timer, eggs_, wave in w["readings"]
+            for k in range(n)
+        ]
+        start, end = w["start_s"], w["end_s"]
+        job = job_of((w["number"], start, end, False))
+        table = [{"start_video_s": start, "timer_at_start": w["timer_at_start"]}]
+        got = dives.ending(job, table, rows, 100000)
+        if w["lost_next"]:
+            assert (got["kind"], got["wave"]) == ("wipe", w["number"] + 1), w["wave"]
+        else:
+            assert (got["kind"], got["wave"]) == ("clear", w["number"]), w["wave"]
+            assert got["eggs"] > got["quota"]
+        # The same waves with the HUD gone for good were wiped
+        gone = [r for r in rows if r["t"] <= end]
+        got = dives.ending(job, table, gone, 100000)
+        assert (got["kind"], got["wave"]) == ("wipe", w["number"])
+    # Thrown 5 s in; the 0 of something else shows when its time would be up
+    rows = countdown(100, 105) + [reading(200.0 + k, 0, 3, [0, 30]) for k in range(5)]
+    job = job_of((3, 100.0, 105.5, False))
+    assert dives.ending(job, [], rows, 1000)["kind"] == "wipe"
+
+
 def test_egg_misreads():
     # The count rises to 90; a stray stroke reads 183, the clear's sparkles
     # 9 (for the last, 90) and the quota 23 once: the count read last is 89
