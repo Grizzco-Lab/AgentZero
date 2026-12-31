@@ -218,7 +218,7 @@ def main() -> None:
         here = LOCAL / mine[0][1]["video"]
         labels = D / "labels/v4" / video
         plates = teams.plates(video)
-        whole = teams.video(m["title"], m["description"] or "", plates)
+        whole = teams.video(m["title"], m.get("description") or "", plates)
         V.append({
             "id": video, "player": mine[0][1]["channel"], "folder": m["folder"], "title": m["title"], "date": m["date"],
             "date_exact": int(not m["date_approx"]), "duration_s": m["duration_s"], "gb": round(path.stat().st_size / 1e9, 2),
