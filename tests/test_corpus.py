@@ -756,6 +756,56 @@ def test_egg_counter_starts():
     assert eggs.fit_wave(times + [4.95, 4.96], readings)[-1] == (5, 23)
 
 
+def test_wave_window_with_its_last_seconds_unseen():
+    """Four waves of 2026-12-30's streams whose HUD was hidden in their last
+    seconds, so that the index ends them at the last timer read: the index's
+    times (the next wave's, if the job has one), the counter's readings ``(t,
+    count, quota)`` once a second to the next wave's waiting count, and the
+    count that stood when the time was up."""
+
+    def held(first, n, count, quota):
+        return [(first + k, count, quota) for k in range(n)]
+
+    waves = [
+        (4341.5, 4436.0, 4461.5, 50, 28,
+         held(4433.0, 2, 44, 28) + held(4435.0, 2, 5, 28)
+         + held(4442.0, 5, 50, 28) + held(4452.0, 10, 0, 30)),
+        (4063.5, 4160.0, 4185.5, 80, 31,
+         [(4154.0, 53, 31), (4157.0, 55, 31), (4160.0, 65, 31), (4165.0, 79, 31)]
+         + held(4166.0, 5, 80, 31) + held(4176.0, 10, 0, 34)),
+        (2284.5, 2382.0, 2404.5, 84, 29,
+         held(2375.0, 7, 73, 29) + [(2382.0, 75, 29)]
+         + held(2387.0, 3, 84, 29) + held(2397.0, 8, 0, 31)),
+        (12258.5, 12356.0, None, 73, 30,
+         [(12350.0, 58, 30), (12353.0, 63, 30), (12355.0, 66, 30)]
+         + held(12361.0, 4, 73, 30) + [(12370.0, 0, 32)]),
+    ]  # fmt: skip
+    for start, end, following, stood, quota, readings in waves:
+        job = {"waves": [{"start_s": start, "end_s": end, "to_zero": False}]}
+        if following is not None:
+            job["waves"].append(
+                {"start_s": following, "end_s": following + 100, "to_zero": True}
+            )
+        a, b = eggs.wave_windows(job)[0]
+        inside = [r for r in readings if a <= r[0] < b]
+        assert {r[2] for r in inside} == {quota}  # nothing of the next wave
+        fitted = eggs.fit_wave([r[0] for r in inside], inside, confirm=False)
+        assert fitted[-1] == (stood, quota)
+
+    def window(end, to_zero):
+        wave = {"wave": 1, "start_s": 0.0, "end_s": end, "to_zero": to_zero}
+        return {"waves": [wave]}
+
+    # Followed to 0, or broken off long before it: the window stays
+    assert eggs.wave_windows(window(100.0, True)) == [(-12.0, 106.0)]
+    assert eggs.wave_windows(window(60.0, False)) == [(-12.0, 66.0)]
+    assert eggs.wave_windows(window(94.5, False)) == [(-12.0, 106.0)]
+    # Rows made with the shorter window have no count in the longer one's end
+    rows = [{"t": 100.0, "delivered": 40, "quota": 30}]
+    rows += [{"t": 105.0, "delivered": None, "quota": None}]
+    assert eggs.wave_totals(window(94.5, False), rows) == [(1, 40, 30)]
+
+
 def test_team_icons():
     core = np.zeros((26, 24, 3), np.uint8)
     core[:] = (250, 110, 20)  # the team's ink

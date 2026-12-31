@@ -96,6 +96,13 @@ AFTER_S = 6.0
 """... and ends this long after its countdown (the count stays up until the
 clear's banner)."""
 
+WAVE_S = 100.0
+"""A wave's countdown."""
+
+UNSEEN_S = 10.0
+"""A countdown last read within this of 0 ran out: the HUD is often hidden in
+the last seconds, and the last eggs come then."""
+
 CONFIRM_S = 1.0
 """A counter reading counts once the same value is read again this close."""
 
@@ -345,18 +352,28 @@ def fit_wave(
     return [(d, first_quota if q is None else q) for d, q in zip(delivered, quota)]
 
 
+def countdown_end(wave: dict) -> float:
+    """When a wave's countdown ended: the index's ``end_s``, the last timer
+    read. One not followed ``to_zero`` but to within :data:`UNSEEN_S` of it
+    ran out with the HUD hidden: 100 s after its start."""
+    seen = wave["end_s"] - wave["start_s"]
+    if not wave.get("to_zero", True) and seen >= WAVE_S - UNSEEN_S:
+        return max(wave["end_s"], wave["start_s"] + WAVE_S)
+    return wave["end_s"]
+
+
 def wave_windows(job: dict) -> list[tuple[float, float]]:
     """Each wave's window ``[start, end)``: from :data:`WAIT_S` before its
-    countdown to :data:`AFTER_S` after it, not past the middle of the pause
-    to a neighbour."""
+    countdown to :data:`AFTER_S` after it (:func:`countdown_end`), not past
+    the middle of the pause to a neighbour."""
     waves = job["waves"]
     windows = []
     for i, w in enumerate(waves):
-        start, end = w["start_s"] - WAIT_S, w["end_s"] + AFTER_S
+        start, end = w["start_s"] - WAIT_S, countdown_end(w) + AFTER_S
         if i > 0:
-            start = max(start, (waves[i - 1]["end_s"] + w["start_s"]) / 2)
+            start = max(start, (countdown_end(waves[i - 1]) + w["start_s"]) / 2)
         if i + 1 < len(waves):
-            end = min(end, (w["end_s"] + waves[i + 1]["start_s"]) / 2)
+            end = min(end, (countdown_end(w) + waves[i + 1]["start_s"]) / 2)
         windows.append((start, end))
     return windows
 
@@ -407,11 +424,15 @@ def wave_totals(
     job: dict, rows: list[dict]
 ) -> list[tuple[int, int | None, int | None]]:
     """Each wave's ``(wave, delivered, quota)`` at its window's end (None in
-    the King Salmonid's wave)."""
+    the King Salmonid's wave): the last row with a count, as a file made when
+    the window was shorter (before :func:`countdown_end`) has none in its last
+    rows."""
     out = []
     for wave, (start, end) in zip(job["waves"], wave_windows(job)):
-        last = [r for r in rows if start <= r["t"] < end]
-        final = last[-1] if last else {}
+        counted = [
+            r for r in rows if start <= r["t"] < end and r["delivered"] is not None
+        ]
+        final = counted[-1] if counted else {}
         out.append((wave["wave"], final.get("delivered"), final.get("quota")))
     return out
 
