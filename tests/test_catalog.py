@@ -90,6 +90,20 @@ def test_a_wave_in_several_films_counts_once(db, tmp_path, monkeypatch):
     assert catalog.condition(db, "together=1-2,1-3") == ("together_job IN (?,?)", ["1-2", "1-3"], [])
 
 
+def test_films_of_one_wave_agree():
+    def film(eggs, result, same="a#1"):
+        return {"same_wave": same} | {k: v for f, x in (("quota", 32), ("eggs", eggs), ("result", result), ("tide", None), ("event", None)) for k, v in ((f, x), (f"{f}_conf", 0.9), (f"{f}_source", "read"))}
+
+    W = [film(17, None), film(71, "cleared"), film(71, "cleared"), film(5, None, None), film(50, "cleared", "b#1"), film(60, "cleared", "b#1")]
+    ends = [("cut", 0, "1-2"), ("wipe", 1, "1-2"), ("wipe", 1, "1-2"), ("clear", 0, None)]
+    J = [{"together_job": n, "dive": d, "dive_reason": e, "ending": e, "ending_wave": 3, "ending_after_s": 0.0, "ending_source": "read"} for e, d, n in ends]
+    assert build.settle(J, W) == 3
+    assert [(j["ending"], j["dive"]) for j in J] == [("wipe", 1)] * 3 + [("clear", 0)]
+    assert (W[0]["eggs"], W[0]["result"], W[0]["eggs_source"]) == (71, "cleared", "2 other films of the same wave")
+    # a wave with one film, and two films against one another, stay as they were read
+    assert [w["eggs"] for w in W[3:]] == [5, 50, 60]
+
+
 def plates(random=0, fixed=0, unknown=0):
     kinds = ["random"] * random + ["fixed"] * fixed + ["unknown"] * unknown
     return {n: {"team": kind, "jobs": 3} for n, kind in enumerate(kinds)}

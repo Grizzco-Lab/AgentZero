@@ -201,6 +201,40 @@ def together() -> tuple[dict, dict]:
     return jobs, same
 
 
+def settle(J: list[dict], W: list[dict]) -> int:
+    """The films of one wave show the same game: where one reads its quota, eggs, result, tide or event otherwise than most of
+    them (two at least), or not at all, it takes theirs; so with how their shift ended and whether it was a dive. Returns how
+    many values were set."""
+    groups, n = {}, 0
+    for w in W:
+        if w["same_wave"]:
+            groups.setdefault(w["same_wave"], []).append(w)
+    for films in groups.values():
+        for f in ("quota", "eggs", "result", "tide", "event"):
+            (value, votes), *_ = Counter(w[f] for w in films if w[f] is not None).most_common() or [(None, 0)]
+            if votes < 2 or 2 * votes <= sum(w[f] is not None for w in films):
+                continue
+            sure = max(w[f"{f}_conf"] for w in films if w[f] == value)
+            for w in films:
+                if w[f] != value:
+                    add(w, f, value, sure, f"{votes} other films of the same wave")
+                    n += 1
+    shifts = {}
+    for j in J:
+        if j["together_job"]:
+            shifts.setdefault(j["together_job"], []).append(j)
+    for films in shifts.values():
+        dive, votes = Counter(j["dive"] for j in films).most_common(1)[0]
+        if votes < 2 or 2 * votes <= len(films):
+            continue
+        told = next(j for j in films if j["dive"] == dive)
+        for j in films:
+            if j["dive"] != dive:
+                j |= {f: told[f] for f in ("dive", "dive_reason", "ending", "ending_wave", "ending_after_s")} | {"ending_source": f"{votes} other films of the same shift"}
+                n += 1
+    return n
+
+
 def add(table: dict, field: str, value, conf, source) -> None:
     table[field] = value
     table[field + "_conf"] = round(float(conf), 3) if value is not None else 0.0
@@ -305,6 +339,7 @@ def main() -> None:
                 place = PLACES / f"{video}_{job['job']:02d}_{wave['wave']}" / "table.json"
                 w["places"] = str(place) if place.is_file() else None
                 W.append(w)
+    print("set by the other films of the same wave:", settle(J, W), "values")
     print("crew:", dict(shift_fours(J, W)), "jobs cut short of a contest:", contest_pieces(J, W))
     target = WORK / "catalog.new.sqlite"
     target.unlink(missing_ok=True)

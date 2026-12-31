@@ -165,7 +165,7 @@ def main() -> None:
     events = [e for e in json.loads((waves.KNOWLEDGE / "corpus/eggstra_events.json").read_text())["events"] if "Splattershot" in e["weapons"]]
     for m in man:
         r, title = reads[m["id"]], m["title"] or ""
-        if m["filter"]["status"] != "candidate" or not m["duration_s"]:
+        if m.get("filter", {}).get("status") != "candidate" or not m["duration_s"]:
             continue
         date = r["date"] or (None if m["date_approx"] else m["date"])
         if date and date < START:
@@ -226,7 +226,7 @@ def open_days() -> dict:
         m = json.loads(line)
         r = read_title(m["title"] or "")
         date = r["date"] or (None if m["date_approx"] else m["date"])
-        if m["id"] in have or m["filter"]["status"] != "candidate" or not date or date < START or r["stage"] != "Cop_Shakeup":
+        if m["id"] in have or m.get("filter", {}).get("status") != "candidate" or not date or date < START or r["stage"] != "Cop_Shakeup":
             continue
         if not r["weapons"] and (date, r["stage"]) not in told and "シナリオ" not in m["title"]:
             out[dt.date.fromisoformat(date)] += (m["duration_s"] or 0) / 3600
