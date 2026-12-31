@@ -5,6 +5,7 @@ First what other hands left in their folders (nothing there is changed):
                                                into AgentZero's cache (extrawave: the work folder), what is there kept
   FOLDER/cache/teams, plates-old/*.json         who each job is played with, by its name plates (teams.py)
   FOLDER/moves*.html, spots*.json              pages and places of movement tricks
+  FOLDER/together*.json                        shifts filmed by more than one of their players (build.together)
   FOLDER/catalog.sqlite                        its tables `moves` and `spots`
 Then every job of the corpus without labels: its frames are read from the video where they are not there yet (slow: some 20 s
 a job, over Dropbox), and AgentZero's label steps run over those jobs alone, then ours. When every job has its labels
@@ -43,6 +44,9 @@ def take(folder: Path) -> None:
         print(folder.name, path.name, "taken")
     for path in folder.glob("moves*.html"):
         shutil.copy2(path, moves / path.name)
+        print(folder.name, path.name, "taken")
+    for path in folder.glob("together*.json"):
+        shutil.copy2(path, WORK / path.name)
         print(folder.name, path.name, "taken")
     if (folder / "catalog.sqlite").is_file():
         db = sqlite3.connect(f"file:{moves / 'moves.sqlite'}", uri=True)

@@ -20,7 +20,8 @@ TIDES = {"high": "满潮", "normal": "普通", "low": "干潮"}  # the game's wo
 TEAMS = {"random": ("freelance", "野工", "野良"), "fixed": ("fixed team", "车队", "固定"), "mixed": ("mixed", "混合", None)}
 MODES = {"normal": "普通打工", "big_run": "大型跑", "eggstra": "团队打工竞赛", "private": "私人打工"}
 UNREAD = "HUD counter not read"
-EGGS = {"HUD counter, twice a second": 0.99, "HUD counter, once a second": 0.95, UNREAD: 0.0}
+ENDING = "HUD counter at the countdown's end (the job's ending)"
+EGGS = {"HUD counter, twice a second": 0.99, "HUD counter, once a second": 0.95, ENDING: 0.95, UNREAD: 0.0}
 HAZARD_MATCH = 0.6
 CREW = ((0.75, 0.01, 0.97), (0.45, 0.12, 0.98), (0.45, 0.08, 0.95))
 """A crew tile's weapon is taken at a score with a lead over the second, with a confidence: the first line that holds.
@@ -30,6 +31,17 @@ third in 146 of 148; under them two in five are wrong."""
 
 def lines(path):
     return [json.loads(x) for x in Path(path).read_text().splitlines() if x.strip()]
+
+
+def end_count(job: dict, readings: list[dict], home: int | None) -> list | None:
+    """The eggs of a cleared job's last wave from the job's ending, where the wave table lost its countdown before 0 (a jump or a
+    dark stretch in the video) and so its window stops short: only a count the HUD showed while the timer stood at 0, and no
+    lower than the window's ``home``."""
+    wave, end = job["waves"][-1], job["ending"]
+    if end["kind"] != "clear" or end["wave"] != wave["wave"] or wave.get("extra") or wave.get("to_zero", True) or end["eggs"] is None:
+        return None
+    stood = any(r["timer"] == 0 and r["eggs"] == [end["eggs"], end["quota"]] for r in readings if wave["end_s"] < r["t"] <= job["end_s"])
+    return [end["eggs"], end["quota"], ENDING] if stood and end["eggs"] > (home or 0) else None
 
 
 def wave_eggs(jobs: dict) -> dict:
@@ -48,9 +60,7 @@ def wave_eggs(jobs: dict) -> dict:
             if fine.is_file():
                 for wave, (_, home, quota) in zip(job["waves"], eggs_reader.wave_totals(job, lines(fine))):
                     row.append([home, quota, "HUD counter, twice a second"] if None not in (home, quota) else [None, None, UNREAD])
-                kept[name] = row
-                continue
-            for wave, (a, b) in zip(job["waves"], eggs_reader.wave_windows(job)):
+            for wave, (a, b) in zip(job["waves"], [] if row else eggs_reader.wave_windows(job)):
                 inside = [r for r in readings if a <= r["t"] < b]
                 counted = [(r["t"], *r["eggs"]) for r in inside if r["eggs"]]
                 if wave.get("extra") or not counted:
@@ -58,6 +68,7 @@ def wave_eggs(jobs: dict) -> dict:
                     continue
                 known = [x for x in eggs_reader.fit_wave([r["t"] for r in inside], counted, confirm=False) if None not in x]
                 row.append([*known[-1], "HUD counter, once a second"] if known else [None, None, UNREAD])
+            row[-1] = end_count(job, readings, row[-1][0]) or row[-1]
             kept[name] = row
     path.write_text(json.dumps(kept) + "\n")
     return kept
@@ -179,6 +190,17 @@ def quota_hazard(job: dict, row: list, mode: str | None) -> tuple:
     return ("below max", 0.9) if all(q < top[n] for n, q in known) else (None, 0)
 
 
+def together() -> tuple[dict, dict]:
+    """Shifts filmed by more than one of their players: {job: (who, "session-shift")} and {wave: the one id all of its films'
+    rows share}, from the work folder's together*.json."""
+    jobs, same = {}, {}
+    for path in sorted(WORK.glob("together*.json")):
+        told = json.loads(path.read_text())
+        jobs |= {job: (told["who"], number) for job, number in told["jobs"].items()}
+        same |= told["waves"]
+    return jobs, same
+
+
 def add(table: dict, field: str, value, conf, source) -> None:
     table[field] = value
     table[field + "_conf"] = round(float(conf), 3) if value is not None else 0.0
@@ -205,6 +227,7 @@ def main() -> None:
     stage = waves.stages()
     events = {k: json.loads(LANG.read_text())["CommonMsg/Glossary"][k] for k in intros.EVENTS}
     eggs = wave_eggs(segs)
+    shared, same = together()
     names_out = []
     names_out += [("weapon", k, v["en"], v["zh"], v["ja"]) for k, v in items.items()]
     names_out += [("stage", k, v["en"], v["zh"], v["ja"]) for k, v in stage.items()]
@@ -240,6 +263,7 @@ def main() -> None:
             *team, by = teams.job(whole, plates.get(job["job"]))
             add(j, "team", *team)
             j["team_by"] = by if team[0] else None
+            j["together"], j["together_job"] = shared.get(name, (None, None))
             hz = more.get("hazard") or {}
             told = (hz.get("score") or 0) >= HAZARD_MATCH
             add(j, "hazard", "max" if told else None, 0.99, "title card: hazard level MAX" if told else (unread if not first else "the quotas say neither" if hz.get("cards") else "no title card seen"))
@@ -254,7 +278,7 @@ def main() -> None:
             for i, (wave, res, egg) in enumerate(zip(job["waves"], results(job), eggs[name])):
                 r = rows.get((name, wave["start_s"]))
                 w = {"id": f"{name}#{i + 1}", "job": name, "video": video, "wave": wave["wave"], "extra": int(bool(wave.get("extra"))),
-                     "start_s": wave["start_s"], "end_s": wave["end_s"]}
+                     "start_s": wave["start_s"], "end_s": wave["end_s"], "same_wave": same.get(f"{name}#{i + 1}")}
                 empty = {"key": None, "confidence": 0, "source": unread}
                 for f in ("weapon", "tide", "event"):
                     x = r[f] if r else empty
@@ -293,7 +317,7 @@ def main() -> None:
     db.execute("CREATE TABLE names (kind TEXT, key TEXT, en TEXT, zh TEXT, ja TEXT)")
     db.executemany("INSERT INTO names VALUES (?,?,?,?,?)", names_out)
     db.execute("""CREATE VIEW everything AS SELECT w.*, j.job AS job_number, j.stage, j.stage_conf, j.stage_source, j.mode, j.mode_conf,
-        j.mode_source, j.team, j.team_conf, j.team_source, j.team_by, j.hazard, j.hazard_conf, j.dive, j.ending, j.buttons, v.player, v.title, v.date, v.url, v.file, v.local, v.read
+        j.mode_source, j.team, j.team_conf, j.team_source, j.team_by, j.together, j.together_job, j.hazard, j.hazard_conf, j.dive, j.ending, j.buttons, v.player, v.title, v.date, v.url, v.file, v.local, v.read
         FROM waves w JOIN jobs j ON w.job = j.id JOIN videos v ON w.video = v.id""")
     for c in ("job", "video", "weapon", "tide", "event"):
         db.execute(f"CREATE INDEX waves_{c} ON waves({c})")
@@ -309,6 +333,8 @@ def main() -> None:
     db.close()
     target.replace(WORK / "catalog.sqlite")
     print(len(V), "videos", len(J), "jobs", len(W), "waves; read:", sum(v["read"] for v in V), "videos")
+    here = [w["same_wave"] for w in W if w["same_wave"]]
+    print(len(here), "rows are", len(set(here)), "waves in several films; of the lists not in the catalog:", len(shared.keys() - {j["id"] for j in J}), "jobs", len(same) - len(here), "waves")
 
 
 if __name__ == "__main__":

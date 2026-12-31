@@ -18,8 +18,13 @@ the game's keys, in any case. Fields:
   team     random (freelance, teammates the game matched), fixed (a team), mixed (the video has both, this job's is not known)
   eggs  quota  date                           also with >= and <= (eggs>=80, date>=2026-01-01)
   dive  buttons  local  places  extra  random     yes or no
+  together yes or no: a shift filmed by several of its four players; together=1-12 is shift 12 of session 1
   FIELD=unknown finds what was not read; sure=0.9 leaves out reads of the named fields under that confidence.
-Dives (jobs thrown on purpose) are left out unless dive= is named.
+Dives (jobs thrown on purpose) are left out unless dive= is named. A wave that several of its players filmed is found once,
+in the first film that fits; views=all lists every film.
+
+The same for sql: the rows of one wave share same_wave (NULL where there is one film), so averages of eggs want
+WHERE same_wave IS NULL OR same_wave = id. together says who played, together_job the session and the shift.
 
 Who the team is told by, for sql: team_by is 'job' where the job's own name plates tell, 'video' where the title or the
 video's other jobs do; team_source says which words. Random means that no same four stay together for three jobs of the
@@ -46,7 +51,7 @@ from pathlib import Path
 
 DB = Path(__file__).resolve().parent / "catalog.sqlite"
 NAMED = ("weapon", "stage", "tide", "event", "mode", "team")
-FLAGS = {"dive": "dive = 1", "buttons": "buttons = 1", "extra": "extra = 1", "random": "random = 1", "local": "local IS NOT NULL", "places": "places IS NOT NULL"}
+FLAGS = {"dive": "dive = 1", "buttons": "buttons = 1", "extra": "extra = 1", "random": "random = 1", "local": "local IS NOT NULL", "together": "together IS NOT NULL", "places": "places IS NOT NULL"}
 CREW = ("crew1", "crew2", "crew3", "crew4")
 
 
@@ -82,6 +87,9 @@ def condition(db, text: str) -> tuple[str, list, list[str]]:
         return sql, got, [field] if field in ("eggs", "quota") else []
     if op != "=":
         stop(f"{field} takes = only")
+    if field == "together" and re.fullmatch(r"\d+-\d+(,\d+-\d+)*", value):
+        got = value.split(",")
+        return f"together_job IN ({','.join('?' * len(got))})", got, []
     if field in FLAGS:
         if value not in ("yes", "no"):
             stop(f"{field}= takes yes or no")
@@ -119,9 +127,18 @@ def clock(s: float) -> str:
     return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}"
 
 
+def once(rows: list[dict]) -> list[dict]:
+    """The rows with each wave once: of a wave in several films the first."""
+    seen: set = set()
+    return [r for r in rows if not r["same_wave"] or not (r["same_wave"] in seen or seen.add(r["same_wave"]))]
+
+
 def find(db, args) -> None:
-    where, params, sure, floor = [], [], [], None
+    where, params, sure, floor, films = [], [], [], None, False
     for text in args.conditions:
+        if text.startswith("views="):
+            films = text == "views=all" or stop("views= takes all")
+            continue
         if text.startswith("sure="):
             floor = float(text[5:])
             continue
@@ -136,9 +153,12 @@ def find(db, args) -> None:
     clause = " AND ".join(where)
     db.row_factory = sqlite3.Row
     rows = [dict(r) for r in db.execute(f"SELECT * FROM everything WHERE {clause} ORDER BY date DESC, video, start_s", params)]
+    every, rows = len(rows), rows if films else once(rows)
     names = {(k, key): en for k, key, en in db.execute("SELECT kind, key, en FROM names")}
     hours = sum(r["end_s"] - r["start_s"] for r in rows) / 3600
     print(f"{len(rows)} waves, {hours:.2f} hours, in {len({r['job'] for r in rows})} jobs of {len({r['video'] for r in rows})} videos")
+    if every > len(rows):
+        print(f"({every - len(rows)} more films of the same waves left out; views=all lists them)")
     for r in db.execute("SELECT COUNT(*) AS n, SUM(jobs) AS j FROM videos WHERE NOT read"):
         if r["n"]:
             print(f"({r['n']} videos with {r['j']} jobs are cut but not read yet: their weapon, stage, tide and event are unknown)")

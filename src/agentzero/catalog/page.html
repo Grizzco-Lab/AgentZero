@@ -149,7 +149,7 @@ details[open] summary::after { transform: translateY(2px) rotate(225deg); }
 const D = JSON.parse(document.getElementById("data").textContent);
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
-const [V, START, WAVE, STAGE, WEAPON, TIDE, EVENT, EGGS, QUOTA, RESULT, FLAGS, CREW, LEN, TEAM, BYJOB] = D.cols.map((_, i) => i);
+const [V, START, WAVE, STAGE, WEAPON, TIDE, EVENT, EGGS, QUOTA, RESULT, FLAGS, CREW, LEN, TEAM, BYJOB, SAME, TOGETHER] = D.cols.map((_, i) => i);
 const FIELDS = [
   { id: "stage", name: "地图", of: (w) => [w[STAGE]], names: D.stages },
   { id: "weapon", name: "武器", names: D.weapons, search: true },
@@ -161,7 +161,7 @@ const FIELDS = [
   { id: "more", name: "更多", of: (w) => [w[RESULT]], names: D.results },
 ];
 const field = Object.fromEntries(FIELDS.map((f) => [f.id, f]));
-const state = { ...Object.fromEntries(FIELDS.map((f) => [f.id, new Set()])), crew: false, dives: false, buttons: false, byjob: false };
+const state = { ...Object.fromEntries(FIELDS.map((f) => [f.id, new Set()])), crew: false, dives: false, buttons: false, byjob: false, films: false, together: false };
 field.weapon.of = (w) => (state.crew ? w[CREW] : [w[WEAPON]]);
 let open = null, shown = 60, found = [];
 
@@ -171,14 +171,20 @@ function setTheme(t) { document.documentElement.dataset.theme = t; $("theme").te
 /*THEME*/
 $("theme").onclick = () => { const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark"; setTheme(t); remember("catalog-theme", t); };
 
-const passes = (w, skip) => (state.dives || !(w[FLAGS] & 8)) && (!state.buttons || w[FLAGS] & 16) && (!state.byjob || w[BYJOB]) &&
+const passes = (w, skip) => (state.dives || !(w[FLAGS] & 8)) && (!state.buttons || w[FLAGS] & 16) && (!state.byjob || w[BYJOB]) && (!state.together || w[TOGETHER] >= 0) &&
   FIELDS.every((f) => f.id === skip || !state[f.id].size || f.of(w).some((v) => state[f.id].has(v)));
+// a wave that several of its players filmed counts once, in the first film that fits, unless every film is asked for
+function once(waves) {
+  if (state.films) return waves;
+  const seen = new Set();
+  return waves.filter((w) => w[SAME] < 0 || (!seen.has(w[SAME]) && seen.add(w[SAME])));
+}
 const clock = (s) => { const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return `${h}:${String(m).padStart(2, "0")}:${String(Math.floor(s % 60)).padStart(2, "0")}`; };
 const nameOf = (f, v) => (v < 0 ? "没读出" : f.names[v]);
 
 function filters() {
   $("filters").replaceChildren(...FIELDS.map((f) => {
-    const on = [...state[f.id]], extra = f.id === "more" ? state.dives || state.buttons : f.id === "team" && state.byjob;
+    const on = [...state[f.id]], extra = f.id === "more" ? state.dives || state.buttons || state.films || state.together : f.id === "team" && state.byjob;
     const text = on.length === 0 ? f.name : on.length === 1 ? nameOf(f, on[0]) : `${f.name} ${on.length} 项`;
     const b = el("button", { type: "button", className: "btn" + (on.length || extra ? " set" : "") }, el("span", { textContent: text }), el("i"));
     b.setAttribute("aria-expanded", open === f.id);
@@ -200,8 +206,9 @@ function panel() {
   const p = $("panel");
   p.hidden = !open;
   if (!open) return;
-  const f = field[open], n = new Map();
-  for (const w of D.waves) if (passes(w, f.id)) for (const v of new Set(f.of(w))) n.set(v, (n.get(v) || 0) + 1);
+  const f = field[open], n = new Map(), fit = new Map();
+  for (const w of D.waves) if (passes(w, f.id)) for (const v of new Set(f.of(w))) fit.has(v) ? fit.get(v).push(w) : fit.set(v, [w]);
+  for (const [v, waves] of fit) n.set(v, once(waves).length);
   const all = [...new Set([...n.keys(), ...state[f.id]])];
   all.sort((a, b) => (a < 0) - (b < 0) || (f.names.length < 8 && f.id !== "player" ? a - b : (n.get(b) || 0) - (n.get(a) || 0)));
   const top = el("div", { className: "top" });
@@ -214,13 +221,14 @@ function panel() {
   }));
   if (f.id === "weapon") top.append(seg([["自己拿着", !state.crew, () => { state.crew = false; draw(); }], ["四人里有人拿着", state.crew, () => { state.crew = true; draw(); }]]));
   if (f.id === "team") {
-    const known = D.waves.filter((w) => passes(w, "team") && w[TEAM] >= 0), told = known.filter((w) => w[BYJOB]).length;
+    const known = once(D.waves.filter((w) => passes(w, "team") && w[TEAM] >= 0)), told = known.filter((w) => w[BYJOB]).length;
     top.append(seg([["全部", !state.byjob, () => { state.byjob = false; draw(); }], ["只看逐局认出来的", state.byjob, () => { state.byjob = true; draw(); }]]),
       el("p", { textContent: `${told.toLocaleString()} 波是逐局认的，看开场四个人的名牌；${(known.length - told).toLocaleString()} 波跟着整个录像算，看标题、简介和别的局，列表里写着“按录像”。混合是两种都有的录像里认不出的局。` }));
   }
   if (f.id === "more") top.append(
     seg([["不算故意跳水的局", !state.dives, () => { state.dives = false; draw(); }], ["都算", state.dives, () => { state.dives = true; draw(); }]]),
-    seg([["全部", !state.buttons, () => { state.buttons = false; draw(); }], ["只看有按键标注的", state.buttons, () => { state.buttons = true; draw(); }]]));
+    seg([["全部", !state.buttons, () => { state.buttons = false; draw(); }], ["只看有按键标注的", state.buttons, () => { state.buttons = true; draw(); }]]),
+    seg([["同一波只算一次", !state.films, () => { state.films = false; draw(); }], ["每个人的录像都算", state.films, () => { state.films = true; draw(); }]]));
   if (f.search) {
     const box = el("input", { type: "search", placeholder: "找武器", value: panel.word || "" });
     box.setAttribute("aria-label", "找武器");
@@ -236,9 +244,10 @@ const QUICK = [
   ["只看野工", () => { state.team.add(D.teams.indexOf("野工")); }],
   ["自己拿斯普拉射击枪", () => { state.weapon.add(D.weapons.indexOf("斯普拉射击枪")); }],
   ["鲑坝，满潮，白天", () => { state.stage.add(D.stages.indexOf("鲑坝")); state.tide.add(D.tides.indexOf("满潮")); state.event.add(D.events.indexOf("白天")); }],
+  ...(D.together.length ? [["Azu、らんど、+7、ガンジー 一起打的", () => { state.together = true; }]] : []),
   ["清掉所有条件", () => {}],
 ];
-function clear() { for (const f of FIELDS) state[f.id].clear(); state.crew = state.dives = state.buttons = state.byjob = false; open = null; }
+function clear() { for (const f of FIELDS) state[f.id].clear(); state.crew = state.dives = state.buttons = state.byjob = state.films = state.together = false; open = null; }
 $("quick").replaceChildren(...QUICK.map(([text, act]) => { const b = el("button", { type: "button", textContent: text }); b.onclick = () => { clear(); act(); draw(); }; return b; }));
 
 function count() {
@@ -250,7 +259,7 @@ function count() {
 
 function grid() {
   const order = [D.tides.indexOf("满潮"), D.tides.indexOf("普通"), D.tides.indexOf("干潮"), -1];
-  const base = D.waves.filter((w) => passes(w, "stage"));
+  const base = once(D.waves.filter((w) => passes(w, "stage")));
   const n = new Map();
   for (const w of base) if (!state.tide.size || state.tide.has(w[TIDE])) { const k = w[STAGE] + "," + w[TIDE]; n.set(k, (n.get(k) || 0) + 1); }
   const total = (s) => order.reduce((a, t) => a + (n.get(s + "," + t) || 0), 0);
@@ -272,7 +281,7 @@ function rows() {
     a.setAttribute("aria-label", `在 YouTube 上从 ${clock(w[START])} 看`);
     return el("tr", {}, td("date", v[2]), td("who", D.players[v[1]]), td("wn", king ? "头目" : `第 ${w[WAVE]} 波`), td("map", nameOf(field.stage, w[STAGE]), w[STAGE] < 0 ? "none" : ""),
       td("w", nameOf(field.weapon, w[WEAPON]), w[WEAPON] < 0 ? "none" : ""),
-      el("td", { className: ("team " + (w[TEAM] < 0 ? "none" : "")).trim() }, nameOf(field.team, w[TEAM]), ...(w[TEAM] < 0 || w[BYJOB] ? [] : [el("small", { textContent: " 按录像" })])),
+      el("td", { className: ("team " + (w[TEAM] < 0 ? "none" : "")).trim() }, nameOf(field.team, w[TEAM]), ...(w[TOGETHER] >= 0 ? [el("small", { textContent: " 四人 " + D.together[w[TOGETHER]] })] : w[TEAM] < 0 || w[BYJOB] ? [] : [el("small", { textContent: " 按录像" })])),
       td("tide", king ? "没有潮位" : tide, king || w[TIDE] < 0 ? "none" : { 满潮: "high", 干潮: "low" }[tide] || ""),
       td("ev", ev, w[EVENT] < 0 || ev === "白天" ? "none" : "night"),
       td("egg r", king ? "" : `${w[EGGS] < 0 ? "?" : w[EGGS]} / ${w[QUOTA] < 0 ? "?" : w[QUOTA]}`),
@@ -282,7 +291,7 @@ function rows() {
 }
 $("more").onclick = () => { shown += 60; rows(); };
 
-function draw() { shown = 60; found = D.waves.filter((w) => passes(w)); filters(); panel(); count(); grid(); rows(); }
+function draw() { shown = 60; found = once(D.waves.filter((w) => passes(w))); filters(); panel(); count(); grid(); rows(); }
 
 function want() {
   const box = $("want"), W = D.want;

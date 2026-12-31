@@ -4,7 +4,7 @@ import sqlite3
 
 import pytest
 
-from agentzero.catalog import HERE, THEME, catalog, teams
+from agentzero.catalog import HERE, THEME, build, catalog, teams
 from agentzero.catalog.build import copy_tables
 from agentzero.catalog.moves import climbs
 from agentzero.catalog.moves.stages import STAGES, V
@@ -51,6 +51,43 @@ def test_the_movement_tables_are_replaced_whole(tmp_path):
     copy_tables(db, "theirs", "main")
     assert db.execute("SELECT * FROM main.moves").fetchall() == [(0, "theirs"), (1, "theirs")]
     assert db.execute("SELECT stage FROM main.spots").fetchall() == [("theirs",)]
+
+
+def broken_off(**other):
+    """A last wave whose countdown the table lost with 20 s left, and the HUD after it."""
+    wave = {"wave": 3, "start_s": 0.0, "end_s": 80.0, "extra": False, "to_zero": False} | other
+    ending = {"kind": "clear", "wave": 3, "eggs": 70, "quota": 35}
+    rows = [(80.0, 20, [41, 35]), (99.0, 1, [67, 35]), (101.0, 0, [70, 35]), (102.0, 0, [70, 35])]
+    readings = [{"t": t, "timer": timer, "eggs": eggs} for t, timer, eggs in rows]
+    return {"end_s": 106.0, "waves": [wave], "ending": ending}, readings
+
+
+def test_eggs_come_from_the_ending_where_the_table_broke_off():
+    job, readings = broken_off()
+    assert build.end_count(job, readings, 41) == [70, 35, build.ENDING]
+    assert build.end_count(job, readings, None) == [70, 35, build.ENDING]
+    assert build.EGGS[build.ENDING] > 0
+    # never less than was read, and only a count that stood while the timer showed 0
+    assert build.end_count(job, readings, 72) is None
+    assert build.end_count(job, readings[:2], 41) is None
+    job["ending"]["eggs"] = 67
+    assert build.end_count(job, readings, 41) is None
+    # a countdown followed to 0 has its whole window; a wipe has no such count
+    assert build.end_count(*broken_off(to_zero=True), 41) is None
+    job, readings = broken_off()
+    job["ending"]["kind"] = "wipe"
+    assert build.end_count(job, readings, 41) is None
+
+
+def test_a_wave_in_several_films_counts_once(db, tmp_path, monkeypatch):
+    (tmp_path / "together-four.json").write_text('{"who": "A, B", "jobs": {"a/job-00": "1-2", "b/job-04": "1-2"}, "waves": {"a/job-00#1": "a/job-00#1", "b/job-04#1": "a/job-00#1"}}')
+    monkeypatch.setattr(build, "WORK", tmp_path)
+    jobs, same = build.together()
+    assert jobs["b/job-04"] == ("A, B", "1-2") and same["b/job-04#1"] == same["a/job-00#1"]
+    rows = [{"id": i, "same_wave": same.get(i)} for i in ("c/job-01#1", "b/job-04#1", "a/job-00#1", "c/job-01#2")]
+    assert [r["id"] for r in catalog.once(rows)] == ["c/job-01#1", "b/job-04#1", "c/job-01#2"]
+    assert catalog.condition(db, "together=yes")[0] == "together IS NOT NULL"
+    assert catalog.condition(db, "together=1-2,1-3") == ("together_job IN (?,?)", ["1-2", "1-3"], [])
 
 
 def plates(random=0, fixed=0, unknown=0):

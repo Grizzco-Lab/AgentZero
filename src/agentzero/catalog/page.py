@@ -44,7 +44,7 @@ for key in ("random", "fixed", "mixed"):
     team(key)
 weapon("Shooter_Normal_Coop")
 results = list(RESULTS.values())
-players, videos, at, waves = [], [], {}, []
+players, videos, at, waves, shared, played = [], [], {}, [], {}, []
 for v in db.execute("SELECT * FROM videos WHERE read ORDER BY date DESC, id"):
     name = PLAYERS.get(v["player"], v["player"])
     if name not in players:
@@ -58,7 +58,9 @@ for r in db.execute("SELECT * FROM everything WHERE read AND stage_source != 'no
     waves.append([at[r["video"]], round(r["start_s"]), r["wave"], stage(r["stage"]), weapon(r["weapon"]), tide(r["tide"]), event(r["event"]),
                   -1 if r["eggs"] is None else r["eggs"], -1 if r["quota"] is None else r["quota"],
                   list(RESULTS).index(r["result"]) if r["result"] else -1, flags, crew, round(r["end_s"] - r["start_s"]),
-                  team(r["team"]), int(r["team_by"] == "job")])
+                  team(r["team"]), int(r["team_by"] == "job"),
+                  shared.setdefault(r["same_wave"], len(shared)) if r["same_wave"] else -1,
+                  -1 if not r["together_job"] else played.index(r["together_job"]) if r["together_job"] in played else played.append(r["together_job"]) or len(played) - 1])
 
 WHY = [(r"the title names it among", "标题写了这一班的四把武器，里面有它"), (r"the title: seen from", "标题写明是拿斯普拉射击枪的视角，整局都是"),
        (r"the title names it$", "标题里提到了它"), (r"its day and stage", "日期和地图都对得上一班有它的打工"), (r"this player holds it", "拿枪的就是这位玩家，一局五波都是它")]
@@ -86,8 +88,8 @@ unread = total[0] - total[1]
 lead = f"十四位高手的 {total[0]} 个录像都切成了一局一局、一波一波" + (
     f"。其中 {total[1]} 个已经认出地图、武器、潮位和特殊夜，剩下 {unread} 个还在读，读完会补进来。" if unread else "，每一波认出了地图、武器、潮位和特殊夜。") + "点时间会跳到 YouTube 上那一波开始的地方。"
 data = {
-    "cols": ["video", "start", "wave", "stage", "weapon", "tide", "event", "eggs", "quota", "result", "flags", "crew", "length", "team", "by_job"],
-    "stages": stages, "weapons": weapons, "tides": tides, "events": events, "modes": modes, "teams": teams, "players": players, "results": results,
+    "cols": ["video", "start", "wave", "stage", "weapon", "tide", "event", "eggs", "quota", "result", "flags", "crew", "length", "team", "by_job", "same", "together"],
+    "stages": stages, "weapons": weapons, "tides": tides, "events": events, "modes": modes, "teams": teams, "players": players, "results": results, "together": played,
     "videos": videos, "waves": waves, "lead": lead,
     "want": {
         "lead": "这些录像我们还没有，一个都没下载。它们是从各频道的录像标题和日期里找出来的，肯定或者几乎肯定用到斯普拉射击枪。拿枪的时间是估计：平常打工时一人一波换一把，大约四分之一的波轮到它。",
