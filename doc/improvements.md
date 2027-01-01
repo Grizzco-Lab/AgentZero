@@ -37,6 +37,10 @@ A mend here often costs eggs offline, because the world had been too kind. It is
 
 | Date | What was changed | What it brought, and on which measure | Seen in a real game? | Where |
 |---|---|---|---|---|
+| 12-31 | **Lessers that stood still for good after a Drizzler's death.** A dead Drizzler's rain bomb was kept as a boss without a place (`GB_SHELL_STRAYS=1`, since 13:12), and the lessers' crowding took it for a body in everybody's way (`GB_JAMS=1`) | 16 of 64 lives of the net alone (16% of all the time), 8 of 16 with looks (32%), none of 48 real games; mended, none of 64. Every number with looks of that afternoon and evening is void | The looks of the real games had it for the length of one look | `src104sting` (354af8e4, eef3b82b) |
+| 12-31 | **A second Steel Eel is sent, and seen.** Offline only the first ever came, and the live looks made one body of both (`GB_EELS_ALL=1`) | Offline −.29 ± .02 eggs over 4,096 waves, −1.34 ± .12 in the 595 that have two at a time | Yes: the two waves that seven real rounds lost seven times each (14 games: .43 ± .20 eggs, 38 s) brought 3.50 ± 1.28 eggs, 63 s in 8 games, 4 of them with more than 2 eggs. Other changes of the evening were in too | `two-eels` (735cd548), `coachask/live/nt8e100` |
+| 12-31 | **A Stinger fires again.** Ours fired one salvo and never another, so one that had fired looked harmless (`GB_STINGER_AGAIN=1`) | 12 of 12 that lived on fire again after 532 frames (real: 18 of 18, 533) | Not yet | `src104sting` (3e0e6126, 4bbc5bdc) |
+| 12-31 | Deaths beside a Flyfish, held against the game once more | No gap: dead within 8 s 22.5 ± 3.7% with looks offline, 24.8 ± 3.7% really, 32.4 ± 4.1% by the net alone (129 moments) | Yes | `gap/104-source` |
 | 12-31 | Who comes, how fast bosses die and what a salvo costs, held against the game's own rows | No fault but one. Sixteen waves: the same bosses in the same order, to within a second; kills a minute of a boss's presence 1.51 ± .08 offline, 1.49 ± .10 real (the owner 3.06 ± .32); HP a salvo of missiles 369 ± 26 offline, 412 ± 22 and 387 ± 25 real. The one gap: a second Steel Eel never comes offline (7 of 64 real waves have one); being mended | Measured on real rounds | `gap/104-source`, GLAB-108 |
 | 12-31 | Flyfish missiles fall up to 4 units beside the player and are aimed 31 frames plus 1.9 a unit of distance after launch (before: exactly on the feet, always 95); kid and squid have their true hit boxes | Agrees with 841 real missiles. Net alone, 2,048 waves: both together +.11 ± .04 eggs, +.7 ± .4 s | In the evening round, not separable | branch `src104`, `gap/104-source`, GLAB-108 |
 | 12-31 | The eggs of a killed boss fall for 1.7 s before they can be taken, and the net is told so | Player within 4 units as they land: 38% to 49% of kills. Cause of eggs left lying by the basket | Measured on real rounds; no egg gain shown by itself | `GB_EGG_FALLS`, branch `egg-falls` (95228574), GLAB-97 |
@@ -221,6 +225,10 @@ A bad game (at most 2 eggs) is mostly a bad wave, not bad luck. Of 4,096 offline
 
 Two thirds of what the looks bring (3 of 4.6 eggs) come from choosing well among the net's own moves, so they can be taught to the net; one third comes from the written acts.
 
+These counts with looks are from the void afternoon of 12-31 and are being made again.
+
+**The first blunder with a place (12-31, agent 76).** One opening played four times in the real game: twice dead at 22 s with no egg, twice through to the end of the wave with 6 eggs. All four stood at the same corner of sea west of the basket (-33.5, 5.4), where the look walks across and the hands, whose brake knows the sea, stand still, while a Maws came up under the feet. 2.2 units from its middle lived, 1.7 and 1.4 did not. Of 21 such stands in the last rounds 20 are at this corner.
+
 ### Measured ceilings, not gains
 
 What a perfect mend would bring the net alone, so that work goes where the eggs are: any shot kills a lesser, 3.9 to 8.5 eggs; the floor within 8 units always ours, +2.42 ± .14; one boss at a time, 5.9; the last Flyfish gone, +1.0 to +1.7 eggs and 10 to 20 s of life.
@@ -231,11 +239,13 @@ Do not quote these.
 
 | What was said | Why it fell |
 |---|---|
+| Every number with looks of 12-31 between 13:12 and 21:46: 9.0 eggs a wave, +.3 for three times the worlds, −1.6 without the written acts, −2.0 for looks of 30 frames, no change from the mind's painting at the hands' pace | In 8 of 16 such lives the lessers stood still from a Drizzler's death to the wave's end. They are played again in the mended world |
+| The two always lost waves are worth 4 to 5 eggs with looks offline | Our world never sent their second Steel Eel; with it the net alone makes .8 and 1.0 there |
 | The evening round of 12-31 brought 6.2 ± 1.4 eggs | 7 of its 16 games were void; played again 6.94 ± 1.27 |
 | Quick stops came to 2.9 a minute in that round | The frames lost in the void games had looked like stops; .3 a minute over whole games |
 | The new critic costs the look three eggs (12-31, 15:23), and two earlier exams of a learned judge (−2.1 and −1.1) | The exam machine had played the old critic |
 | The learned scores bring +.34 eggs | 1,024 waves; 4,096 say +.25 ± .06 |
-| The look saves lives offline and none in real games | Two prices of a death had been compared; true only beside a Flyfish |
+| The look saves lives offline and none in real games | Two prices of a death had been compared; and beside a Flyfish there is no gap either once the offline world is true (129 moments) |
 | A memory brings +.4 eggs | Not seen again on 4,096 waves |
 | Two to three eggs from a Fish Stick's top, nearly always | The old egg world |
 | +.53 eggs from fetching unguarded eggs on the Arena | Eight starts counted many times; 152 different waves say +.35 ± .16, undecided |
