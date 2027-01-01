@@ -1,6 +1,6 @@
 # What helped, and what did not
 
-Every change from 2026-10-09 to 2026-12-31 that has a number, one line each. The first part is [findings.md](findings.md): the policies that learned from videos, up to 2026-10-08. Linear GLAB-114 asks for this table; add a line whenever something lands.
+Every change from 2026-10-09 to 2027-01-01 that has a number, one line each. The first part is [findings.md](findings.md): the policies that learned from videos, up to 2026-10-08. Linear GLAB-114 asks for this table; add a line whenever something lands.
 
 ## The ten lines
 
@@ -64,6 +64,7 @@ A mend here often costs eggs offline, because the world had been too kind. It is
 
 | Date | What was changed | What it brought, and on which measure | Seen in a real game? | Where |
 |---|---|---|---|---|
+| 01-01 | **The practice learns from lessons** (`c116`): at one move in six all the net's own tries are run for a second in two worlds and judged, and the net learns from the last six rounds of them, where the plain practice learnt from what its waves brought | Net alone, 4,096 waves: 3.41 to 3.68 eggs (+.27 ± .05), at most two eggs 40% to 35%, in 13 rounds of 2.5 minutes; the plain practice brought +.06 in its last 30 rounds. Flat from the eighth round on; the mean of four rounds' nets +.29. A lesson holds the net's five likeliest moves of some three hundred: what it never does it cannot learn the worth of | Not yet | `gap/98-around/learner` |
 | 12-31 | New plain pay, true to the whole wave: an egg home 1, a boss killed .5 to .7, alive at the end about a fresh wave's eggs (6.5), lessers nothing; all layers of the net learn | Net alone, 4,096 waves: **3.79 to 4.43 ± .05 eggs**. 3.79 is the net of 11:25, before the new pay; a later reading of the same night puts the start at 3.97. Life 56.4 to 60.0 s, bosses 3.84 to 3.73 | Its net alone was not seen better at 14:00 (4.88 ± 1.09 eggs against 6.0 ± 1.1); with its critic as judge in the evening round, yes | `coachask/ppo/s98a`, `gap/98-around`, GLAB-106 |
 | 12-31 | The same pay, only the last layer learning | +.25 ± .06 eggs after 70 rounds, then flat (4,096 waves). The earlier +.34 is withdrawn | No | `coachask/ppo`, GLAB-106 |
 | 12-31 | Spawning Grounds back to 70% of the practice, and an egg worth twice as much | Net alone, 1,024 waves, ± .1: 2.80 eggs (round 4600), 3.10 (4800), 3.89 (5000). The price alone: +8% eggs a minute in 37 rounds, no kill lost | Not by itself | GLAB-97 |
@@ -108,6 +109,7 @@ A mend here often costs eggs offline, because the world had been too kind. It is
 | 12-31 | The share of a Flipper-Flopper's ring that catches it told right (.64) | 26 of 26 real strikes above it caught, none of 56 below | Measured on real rows | `GB_RING_TOLD`, GLAB-104 |
 | 12-31 | Bombs at a Flyfish arrive when its lids are truly open (frame 116, not 100) | Nothing lost offline: +.01 ± .03 eggs, −.02 ± .03 bosses (1,024 waves) | Four real bombs had bounced off; the mend is not counted yet | `GB_LIDS_LATE`, GLAB-103 |
 | 12-31 | The thunder step: tap the next stretch, swim it, tap again | .125 to .139 units a frame, walking .096 | On a course 92 of 95; in a fight 11 of 18 | branch `thunder` |
+| 01-01 | The thunder step as the net's own choice, not by order | With looks, 64 equal waves in the mended world: 7.22 ± .61 eggs chosen, 6.17 ± .52 by order, 7.02 ± .48 without. Chosen against without it +.20 ± .57: not told apart; by order −.84 ± .54 | By order in `nt8h100`: kills a minute 3.84 to 3.25, no gain | word `GB_THUNDER_STEP=2n` |
 | 12-31 | The middle step of Spawning Grounds taken by a squid jump | 31.1 ± .8 frames instead of 42 (the owner 26) | On a course, 8 of 8 | `gap/75-opening` |
 | 12-30 | A calm camera | Kills the same | Yes: 10,700 to 6,600 degrees a minute, swings 93 to 53 (the owner 3,300 and 6) | `GB_CALM`, branch `calm76`, GLAB-92 |
 | 12-30 | The gun aims higher at a Drizzler (3.05 units over its foot, not 2.35) | See real | Yes: shots that take HP 64% to 91% and 97% in two rounds; eggs not shown | `GB_RAIN_AIM`, GLAB-87 |
@@ -182,6 +184,8 @@ Offline unless a line says real. Most were tried as fixed rules, or under the ol
 | 12-31 | Fixed rules "free eggs first" | No gain. In the last 40 s +.18 ± .06 eggs in the old egg world; on new waves +.07 ± .02, and at hazard 40 two to three more waves in a hundred lost |
 | 12-31 | Hold the feet at the heap until the eggs are down, five forms | No egg, −.3 to −.7 bosses; going back to a heap −.05 ± .10 eggs |
 | 12-31 | Keep off the grates by rule | First form −1.08 to −1.5 eggs, −15 to −18 s (two faults); mended −.04 ± .03 eggs, and it hardly ever acts |
+| 01-01 | No run from solid ground onto a grate (`GB_GRATES_SHUT=1`), with the jump as a try | −.72 ± .49 eggs with looks (64 waves), and the owner wants no ban: the net is to learn what a grate costs. Never in a real game |
+| 01-01 | The jump from the terrace to the box by order, in place of every walk over the grates, its lane painted first | −.40 ± .03 eggs and −6 s for the net alone (4,096 waves). Read move by move, two in three never left the ground, for faults of ours: the run strayed past where the code let it jump, the lane was painted from the feet on, so that the camera took 18 of 60 frames, it was begun with a lesser too near, it ran along the blot's rim. Mended 57% come up (30% before) and it costs −.13 ± .08 eggs, −2.3 ± .8 s (256 waves); the rest are hit on the way, a matter of when. Since 02:00 it is a choice of the net's own in the practice, no order and no ban |
 | 12-31 | Stand and paint the floor | 1 s −.24 ± .11 eggs, 2 s −.51 ± .12, the first 5 s −.70 ± .12 |
 | 12-31 | Paint beside the swum ways | −.58 ± .10 eggs. Lay a lane before wading: −.06 and −.12, ± .12 |
 | 12-31 | A brake at every edge over the sea | −1.30 ± .48 s |
@@ -228,6 +232,10 @@ Two thirds of what the looks bring (3 of 4.6 eggs) come from choosing well among
 These counts with looks are from the void afternoon of 12-31 and are being made again.
 
 **The first blunder with a place (12-31, agent 76).** One opening played four times in the real game: twice dead at 22 s with no egg, twice through to the end of the wave with 6 eggs. All four stood at the same corner of sea west of the basket (-33.5, 5.4), where the look walks across and the hands, whose brake knows the sea, stand still, while a Maws came up under the feet. 2.2 units from its middle lived, 1.7 and 1.4 did not. Of 21 such stands in the last rounds 20 are at this corner.
+
+**The same waves fail every time (01-01).** On the sixteen equal seeds of three real rounds four waves brought 0 to 6 eggs, 2 on average, the others about 7. The offline world foretells it at the GO: .5 to 1.8 eggs for those four, 2.5 to 7.3 for the rest (every second of sixteen real games played on 64 times by the net alone). What makes an opening hard is a Flyfish, then a Steel Eel, among the bosses of the first 15 seconds. Over 2,048 offline waves of the net alone (the openings are the world's draw): with an early Flyfish 2.20 eggs, without one 4.35, and at most 2 eggs in 55% against 28%; with an early Steel Eel 3.05 against 4.04. No other boss costs half an egg; an early Steelhead or Maws brings more than an egg (4.66 against 3.46, 4.62 against 3.47). Six single seconds of the sixteen games cost 2 to 5 eggs each.
+
+**The Flyfish stands as tries of the look change nothing** (64 waves with an early one): launchers gone .61 to .59 a wave, 1.56 Flyfish come and .20 die, 72% of lives end within 8 seconds of a salvo.
 
 ### Measured ceilings, not gains
 
