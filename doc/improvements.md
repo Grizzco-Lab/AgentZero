@@ -1,0 +1,236 @@
+# What helped, and what did not
+
+Every change from 2026-10-09 to 2026-12-31 that has a number, one line each. The first part is [findings.md](findings.md): the policies that learned from videos, up to 2026-10-08. Linear GLAB-114 asks for this table; add a line whenever something lands.
+
+## The ten lines
+
+Golden eggs brought home in a first wave at hazard 100 is the measure, the most by real games first. Gains measured in different worlds do not add up.
+
+1. **Learning in an offline copy of the game** instead of on the console: real first waves went from 0 eggs and 22 s (the net before it) to 2.6 eggs and 66 s (12-28), then 6.94 ± 1.27 eggs and 74 s (12-31 evening). The first two are whole games on ten seeds, the last first waves on sixteen.
+2. **A special weapon pressed by a rule:** 6.6 to 11.5 eggs offline with the Wave Breaker (64 waves, ± .7). Reported apart, because the goal is set without specials.
+3. **Looking ahead before each move:** 3.0–3.3 to 5.7 eggs offline for the same net; in eight real waves 2.0 to 4.1 eggs, about two errors.
+4. **The evening of 12-31 in real games** (new judge, new acts, truer world together): +2.06 ± 1.48 eggs and +13 ± 8 s on the same 16 seeds. The parts cannot be told apart there.
+5. **The evening's list of new acts, chosen by the look:** +1.55 ± .79 eggs offline. The same list gives the net alone .00 ± .08.
+6. **The learner's own critic as judge of the look,** with its plain pay: +.96 ± .41 eggs offline, and twice as many waves lived through.
+7. **Plain pay learned from whole waves:** the net alone from 3.79 to 4.43 ± .05 eggs offline.
+8. **Two wrong laws of the offline world mended:** lessers that die of the shots they really die of (+.59 ± .14 eggs), a tank that fills as soon as it really does (+.47 ± .10).
+9. **The largest open gap is the Flyfish.** Within 8 s of a moment beside one the player is dead in 31% of real moments with the look, 16% offline; away from one the look's lives do arrive (5.2 ± 1.8% real, 3.9 ± 1.9% offline).
+10. **After it the floor and the walking:** 36% of the living time is spent on foot without shooting (the owner 15%), and 15% of it on the grates (the owner 4%). A floor that were ours for nothing would be worth +2.42 ± .14 eggs to the net alone.
+
+## How to read it
+
+- **The task:** Salmon Run alone, Splattershot, Spawning Grounds at high tide, first wave (100 s), hazard 100, no special, unless a line says otherwise. November's and most of early December's work was at the lowest hazard. Dates are of 2026.
+- **Real:** the game itself, on the software console. Nothing here was won on a Switch.
+- **Offline:** a fast copy of the game's rules in which the net practises and is examined (`grizzco-bot`'s `gym`). **Net alone:** the policy plays by itself. **With looks:** before each move some ten tries are played about two seconds ahead in several offline worlds, and a critic judges where they end.
+- **Course:** a prepared scene in the real game, not a normal wave.
+- **Errors** are one standard error, as the source gives it; no error written means the source has none. Sixteen real games carry ± 1.1 to 1.4 eggs and ± 6 to 7 s, so a gain of half an egg cannot show in one round. Offline, 1,024 waves of the net alone carry about ± .1 egg, 4,096 about ± .05, 64 waves with looks ± .4 to .8.
+- **"Old egg world":** until the morning of 12-31 the offline world gave a killed boss's eggs at once instead of after 1.7 s. Egg numbers from before it cannot be laid beside later ones.
+- **Partly void round:** 7 of the 16 games of the evening round as first played were void (17 to 20% of the frames never reached the bot). Its eggs were played again and replaced; counts of single acts that still rest on the first play say so.
+- **The owner:** the person whose own recorded games are the yardstick.
+- **Where:** `GB_…` is a switch of the offline world and the bot, in procon-rs' local branch `coach-ask` unless another branch is named. `gap/…`, `coachask/…` and `specials/…` are folders of the project's scratch space on the lab's machine, not in git. GLAB numbers are Linear issues.
+
+## What helped
+
+### The offline world's truth
+
+A mend here often costs eggs offline, because the world had been too kind. It is listed when it makes the world agree with the game.
+
+| Date | What was changed | What it brought, and on which measure | Seen in a real game? | Where |
+|---|---|---|---|---|
+| 12-31 | Flyfish missiles fall up to 4 units beside the player and are aimed 31 frames plus 1.9 a unit of distance after launch (before: exactly on the feet, always 95); kid and squid have their true hit boxes | Agrees with 841 real missiles. Net alone, 2,048 waves: both together +.11 ± .04 eggs, +.7 ± .4 s | In the evening round, not separable | branch `src104`, `gap/104-source`, GLAB-108 |
+| 12-31 | The eggs of a killed boss fall for 1.7 s before they can be taken, and the net is told so | Player within 4 units as they land: 38% to 49% of kills. Cause of eggs left lying by the basket | Measured on real rounds; no egg gain shown by itself | `GB_EGG_FALLS`, branch `egg-falls` (95228574), GLAB-97 |
+| 12-31 | A Fish Stick out of the gun's reach can be walked to and shot in the look (before: no such try existed) | Dead in 82% instead of 42% of the same 78 offline runs; 79% instead of 69% in 19 hard scenes | Not by itself | `GB_FISH_STANDS`, GLAB-104 |
+| 12-31 | Starting moments cut from real games no longer carry the paint of one to two seconds later | Enemy ink under the feet read right in 71% instead of 36% | Not applicable | `GB_CUT_NOW`, GLAB-102 |
+| 12-31 | A classifier that tells real from offline seconds, run after each round; it named the random shove of the feet as 1.6 times too large | Shove .3 to .15. The classifier still tells the two apart in .83 to .87, so the work is not done | Not applicable | `gap/89-foes`, GLAB-102 |
+| 12-31 | The tank also fills while a squid is in the air | Agrees with 2,070 frames of the owner's jumps; opens the hops from patch to patch | On a course | `GB_AIR_FILLS`, GLAB-105 |
+| 12-31 | A hovering Slammin' Lid's ring stops shots | Truth, no gain: the world had been .28 eggs a wave too kind | Not applicable | branch `curtain51` |
+| 12-31 | Shots lobbed at a Scrapper from behind end in its roof and count for nothing | Truth, no gain: 184 real spells of such fire took no HP, offline they had counted. Older offline Scrapper numbers are void | Measured on 104 real games | `GB_SCRAP_COURSE`, GLAB-98 |
+| 12-30 | A lesser dies of as many shots as in the game (a Chum had needed four) | +.59 ± .14 eggs and +.32 ± .11 bosses a wave offline (old egg world) | Not by itself | `GB_WORLD_SHARE`, GLAB-87 |
+| 12-30 | The tank begins to fill 20 frames after a shot, not 30 | +.47 ± .10 eggs a wave offline (old egg world) | Not by itself | `GB_STEP_FIX=tank` |
+| 12-30 | The ramps by the basket are walked up, not jumped like steps | +.2 eggs a wave offline (old egg world) | Yes for the act: 8.2 to 1.0 jumps a minute (8 games each); eggs not shown | `GB_RAMPS`, GLAB-87 |
+| 12-30 | Shots already in the air are not counted twice in the look | Kills the look foretold that came true: 63% to 94% | Yes: a Steelhead hit during its raise died in it 4 of 4 times, before 11 of 27 | `GB_SPENT_SHOTS`, GLAB-87 |
+| 12-29 | Bosses walk the ways they really walk, read from 1,608 bosses in 269 games | One-round kills from 86 real moments: 49% to 55% offline, real 57% | Measured against real games | `rollout/realways.rs` |
+| 12-27 | Five kinds of bosses attack at their real rates, and danger is told in HP | Real and offline agree better; no single gain given | Not applicable | `GB_FIVE`, `GB_TOLL` |
+| 12-23 | Lessers find their way by the game's own search (Coach Grizz, the hand-written bot) | Bites foretold within 3 frames: 69% to 81%; missed 25% to 9% | Measured on real rows | branches `bot2-stack…` |
+| 12-17 | The bot's foresight corrected on the owner's games | Deaths foreseen that did not come: 89 to 48; deaths in the sea not foreseen: 24 to 1 | Measured on real rows | branches `bot2-stack7-mind…` |
+| 11-25 | The Steel Eel's head moves by the game's own law | Middle error .13 units instead of .35 | Measured on real rows | branch `bot2-eel…` |
+
+### Practice and pay
+
+| Date | What was changed | What it brought, and on which measure | Seen in a real game? | Where |
+|---|---|---|---|---|
+| 12-31 | New plain pay, true to the whole wave: an egg home 1, a boss killed .5 to .7, alive at the end about a fresh wave's eggs (6.5), lessers nothing; all layers of the net learn | Net alone, 4,096 waves: **3.79 to 4.43 ± .05 eggs**. 3.79 is the net of 11:25, before the new pay; a later reading of the same night puts the start at 3.97. Life 56.4 to 60.0 s, bosses 3.84 to 3.73 | Its net alone was not seen better at 14:00 (4.88 ± 1.09 eggs against 6.0 ± 1.1); with its critic as judge in the evening round, yes | `coachask/ppo/s98a`, `gap/98-around`, GLAB-106 |
+| 12-31 | The same pay, only the last layer learning | +.25 ± .06 eggs after 70 rounds, then flat (4,096 waves). The earlier +.34 is withdrawn | No | `coachask/ppo`, GLAB-106 |
+| 12-31 | Spawning Grounds back to 70% of the practice, and an egg worth twice as much | Net alone, 1,024 waves, ± .1: 2.80 eggs (round 4600), 3.10 (4800), 3.89 (5000). The price alone: +8% eggs a minute in 37 rounds, no kill lost | Not by itself | GLAB-97 |
+| 12-31 | A death costs 3 points in the practice | Deaths a minute .383 to .361 ± .004, kills 3.240 to 3.273, eggs level, over 60 rounds; part of the fall had begun before | Not by itself | GLAB-100 |
+| 12-30 | A whole night of learning with walls among the things the net is told | Net alone 3.0–3.3 eggs (round 1751) to 3.8 (1800) on 12-29, and 3.7 to 5.1 (1860 to 3400) on 12-30 (old egg world) | Not by itself | `m1`, GLAB-73 |
+| 12-29 | Less weight on far-off rewards (lambda .95 to .7), after counting how noisy the signal was | Moves needed to see an effect: 41 million to 6 million | Not applicable | `m1`, [rl.md](rl.md) |
+| 12-29 | A rule walks the player to the Flyfish's launcher in a share of the practice, then lets go | First launcher bombed in 80 to 90% of waves that begin with a Flyfish, before 2%. Offline only; see GLAB-103 for how little of it arrives | No: 3 of 71 Flyfish died in five real rounds | `gym/guide.rs` |
+| 12-29 | Two nets of one descent mixed (a quarter and three quarters of their weights) | The mix beats both (no number kept) | Not by itself | `m1` |
+| 12-29 | Practice made like the exam: whole first waves from the go at hazard 60 to 100 | +.22 ± .04 eggs, +1.7 ± .7 points of waves cleared in 47 rounds, three times as fast as before | Not by itself | `rl.waves` |
+| 12-28 | A charge for standing far in the west, where the net hid on the grates | It had spent 38% of its time there; charged until it stays at home (no number after it) | Not counted | [rl.md](rl.md) |
+| 12-27 | A small net that teaches itself in the offline world | Better defaults: 47 s and 1.2 eggs to 55 s and 1.7 | Yes, at the lowest hazard: 75 s, .7 bosses, 1.6 eggs | c7bbf12, b56c414 |
+
+### The looks ahead
+
+| Date | What was changed | What it brought, and on which measure | Seen in a real game? | Where |
+|---|---|---|---|---|
+| 12-31 | The evening round: new judge, all new acts, truer world | **6.94 ± 1.27 eggs, 74 s, 4 of 16 alive at the end**, against the afternoon's 4.88 ± 1.09, 61 s, 1 of 16. By equal seeds +2.06 ± 1.48 eggs, +13 ± 8 s | Yes, 16 games each; 1.4 errors, so likely and not proven | `coachask/live/nt7whole` against `nt6h100` |
+| 12-31 | The evening's whole list of acts, picked by the look | 8.89 ± .78 against 7.34 eggs, 45% against 33% alive, paired +1.55 ± .79 (64 waves with looks) | In the evening round | `gap/104-source`, [acts below](#acts-of-the-hands) |
+| 12-31 | The look is judged by the learner's own critic and its plain pay, all on one scale (times four), not by the hand-made table and the old critic | 96 unseen waves with looks: 7.26 ± .42 against 6.30 eggs, 75.6 against 67.5 s, 33% against 16% alive; paired +.96 ± .41 eggs, −.29 ± .24 bosses, +8.1 ± 2.8 s. A second set of 64 waves: +.31 ± .56 eggs, +4.5 ± 4.1 s | In the evening round | `coachask/bot-price4`, GLAB-106 |
+| 12-31 | A death costs 3 points in the look | Dead within 8 s from 87 moments before real deaths: 32.2% to 24.7% (−7.5 ± 3.1); 128 whole waves: +3.9 ± 1.7 s, +.30 ± .16 bosses, +.25 ± .23 eggs (old egg world) | Mixed: the first round with it was worse (1.81 against 3.94 eggs). At equal price the lives are saved, except beside a Flyfish | GLAB-100, GLAB-104 |
+| 12-31 | The critic counts a kill as near the basket by where the boss fell | 67 of 354 kills had been given half their worth or twice it | Not by itself | `gap/71-critic` |
+| 12-30 | Another plan must lead by .25 before the running one is dropped | Calmer play at the same kills | Yes: sharp turns 37 to 21 a minute, changes of the gun's target 104 to 66 | `gap/76-camera`, GLAB-92 |
+| 12-30 | The looks pay for a kill what the critic expects for it (1.5 before, 2.5 to 5.3 expected) | The look no longer talks the net out of finishing a boss | Kills near the basket 2.28 ± .39 to 2.50 ± .48 a minute (8 games each): not proven | `GB_LOOK_PAY`, GLAB-87 |
+| 12-30 | Looks on against looks off, in the real game, same eight waves | Real: 4.75 against 2.50 bosses, 4.1 against 2.0 eggs, 66 against 43 s, about two errors | Yes, 8 games each | `coachask/live` |
+| 12-30 | A look every 6 frames instead of 8, its worlds begun early | A sixth less delay, 48 to 60 ms a look | Yes, measured live | `gap/82-latency` |
+| 12-29 | The press of a special is decided by playing on with and without it | With looks, 64 waves, ± .7: none 6.6, Wave Breaker **11.5**, Killer Wail 11.3, Splashdown 10.7, Inkjet 7.3 eggs. Net alone, 256 waves, ± .2: 3.6 to 6.6 and 5.9 (old egg world) | Yes: six uses in 8 games, each worth it; mean 6.5 eggs, but the console ran at .58 to .97 of its speed | `specials/`, branches `coach-specials…`, GLAB-77 |
+| 12-29 | The looks with the eggs' net of that evening | 3.0–3.3 eggs alone, 5.7 with looks (round 1751), 6.6 (round 1773) (old egg world) | See 12-30 | GLAB-72 |
+| 12-28 | The looks at hazard 100 | Waves cleared .20 to .61 (64 waves, an easier world than today's) | See 12-30 | [rl.md](rl.md) |
+| 12-27 | The first look ahead of the small net | See real | Yes, 10 games at the lowest hazard: 75 to 124 s, .7 to 1.6 bosses, 1.6 to 2.9 eggs | branch `coach-look` |
+| 12-24 | Coach Grizz: bringing an egg home and a silent swim are beginnings of every look | Eggs home from the same moments .62 to 1.15 in 7 s, HP and kills the same (offline) | Not counted apart | `GB_TREE_HOME`, `GB_PURE_SWIM` |
+
+### Acts of the hands
+
+| Date | What was changed | What it brought, and on which measure | Seen in a real game? | Where |
+|---|---|---|---|---|
+| 12-31 | Quick stop: the inertia is cancelled with the opposite stick | The slide 1.0 instead of 1.9 units | Yes: 2.9 a minute, before .2 (partly void round) | GLAB-111 |
+| 12-31 | The Drizzler's rain shell is shot back | Costs the net alone .148 ± .034 eggs offline; rain's HP loss 89 to 48 a wave | Yes: 5% of shells in reach (28 of 585) to 57% (25 of 44), then 69% (34 of 49, partly void round); four Drizzlers died of their own | branch `shell94`, GLAB-105 |
+| 12-31 | A live squid keeps swimming instead of standing up when the gun is silent | See real | Yes: squid soon after the gun falls silent 43% to 68%; time as a squid on own ink 18.1 to 21.7 ± 1.3% | branch `swim93` |
+| 12-31 | Less wading in the enemy's ink | See real | Yes: 643 to 483 HP a minute lost to it (partly void round); the owner loses 205 | GLAB-107 |
+| 12-31 | Jump between the terrace and the box by the basket, in place of the way round by the grates | 60 and about 50 frames instead of 484, no HP lost | On a course, 13 of 13; never yet in a normal game | branch `twohigh`, GLAB-105 |
+| 12-31 | Squid hops from patch to patch of broken ink | Offline search: tank .91 and 802 HP after 3 s, standing to refill .56 and 464 | On a course: 8 hops, 7 landed on own ink; not in a fight | branch `patch-hop`, GLAB-105 |
+| 12-31 | The share of a Flipper-Flopper's ring that catches it told right (.64) | 26 of 26 real strikes above it caught, none of 56 below | Measured on real rows | `GB_RING_TOLD`, GLAB-104 |
+| 12-31 | Bombs at a Flyfish arrive when its lids are truly open (frame 116, not 100) | Nothing lost offline: +.01 ± .03 eggs, −.02 ± .03 bosses (1,024 waves) | Four real bombs had bounced off; the mend is not counted yet | `GB_LIDS_LATE`, GLAB-103 |
+| 12-31 | The thunder step: tap the next stretch, swim it, tap again | .125 to .139 units a frame, walking .096 | On a course 92 of 95; in a fight 11 of 18 | branch `thunder` |
+| 12-31 | The middle step of Spawning Grounds taken by a squid jump | 31.1 ± .8 frames instead of 42 (the owner 26) | On a course, 8 of 8 | `gap/75-opening` |
+| 12-30 | A calm camera | Kills the same | Yes: 10,700 to 6,600 degrees a minute, swings 93 to 53 (the owner 3,300 and 6) | `GB_CALM`, branch `calm76`, GLAB-92 |
+| 12-30 | The gun aims higher at a Drizzler (3.05 units over its foot, not 2.35) | See real | Yes: shots that take HP 64% to 91% and 97% in two rounds; eggs not shown | `GB_RAIN_AIM`, GLAB-87 |
+| 12-30 | The gun aims higher at a caught Flipper-Flopper | See real | Yes: 4 of 4 caught ones dead, before 3 of 8 | `GB_RING_OVER`, GLAB-87 |
+| 12-30 | Low shots at a fallen Scrapper, under its roof | No loss offline (512 waves). Shots under 2 units count, those above do so in 3 to 9% | Kills not shown (1 of 7 in the next round) | `GB_SCRAP_LOW`, GLAB-87 |
+| 12-30 | Walls are climbed by painting and swimming in one go (Bonerattle Arena) | 39 frames to the lip (the owner 40), before 170 to 258 for the whole climb | On a course | branches `climb74…`, GLAB-89 |
+| 12-29 | The ground round the basket is painted in the countdown | +.3 eggs a wave offline (old egg world) | Not counted | branches `opening…` |
+| 12-28 | Hands tuned on an offline practice ground, one act at a time: gun on a lesser 40 frames early; no stopping to heal; no dodging of single bites; a table of camera pitch | +10, +14.5, +5.6 and +4.5 s of life offline | No: 66 ± 14 s in ten games, no better than before | `hands-practice-ground` notes |
+| 12-28 | The same ground, by boss: a plan for the Steel Eel; own bombs at a Maws; the Steelhead's window held | Life in waves that begin with an Eel 21.7 to 63.0 ± 4.1 s (all waves +2.9 ± 1.7); Maws 1 of 24 to 13 of 23; +18.5 ± 3.3 in the Steelhead's lessons, all offline | No, as above | the same |
+| 12-27 | The net's hands get an aim of their own for each boss, then errands to bosses and eggs | See real | Yes, ten games each at the lowest hazard: 52.5 to 80.7 s and .1 to .7 bosses; with errands 87.3 s, 1.0 bosses, 2.0 eggs | `pageplay.py`, [pixel-policy.md](pixel-policy.md) |
+| 12-23 | Coach Grizz: each look begins with the gun already warm | Boss HP dealt a minute 34.6k to 61.6k on 80 openings (offline) | Coach's first cleared wave at hazard 100 the same day | branch `bot2-stack7` |
+| 12-16 | Coach Grizz: the odds of living to the end weigh in every plan, with each kind of boss counted as far as its planned kills come true | See real | Yes, 88 jobs at hazard 100: 29.0 against 26.5 s, p = .027 | `b611solo` |
+| 11-24 | Coach Grizz at hazard 100: the build of that day against the one before, about 100 jobs each | See real | Yes: 27.4 against 23.6 s | `b420` |
+| 11-05 | The hand-written bot redesigned: bombs for the Maws and the Flyfish, climbing the Fish Stick | See real | Yes, lowest hazard: 7 of 12 seeds cleared (26 of 42 over its versions) | `b41`, GLAB-64 |
+
+### The eye and the videos
+
+"Eye" is the network that reads the picture. None of it plays in the real rounds above, which read the game's state.
+
+| Date | What was changed | What it brought, and on which measure | Seen in a real game? | Where |
+|---|---|---|---|---|
+| 12-31 | Player and bot laid side by side from the same event (a boss dies, a Lid lies), frame by frame | Found in hours what averages a minute had hidden: the falling eggs, the late swim | A method | `gap/93-events` |
+| 12-31 | The experts' catalog: 20 more videos read | 173 videos, 17,782 waves, each with stage, tide, weapon and event; 60 waves checked by hand on 12-29 had none wrong | Not applicable | `src/agentzero/catalog` (6a6162a), GLAB-90 |
+| 12-31 | The eye learns six more things | Held-back pictures: Maws about to bite 94%, on its way 44%, missiles' targets 57%, a Flipper's ring 76%, a Snatcher 77%; falling eggs 80% found, 89% of finds right | Not live | branch `six-in-eye`, `runs/eye4-six2` |
+| 12-30 | The bot wins the game's own Steelhead lesson by the picture alone; what was wrong was a tilt reckoned from lines never sent | Gun on the bomb in 21.2% and 11.3% of the open frames, before 1.9% and 3.8% | Yes: first win at 14:52, later 6 of 9 takes. The one try on a real Switch 2 was lost | `gap/47-switch`, GLAB-84 |
+| 12-30 | A rule counts since when a boss does what it does, for a player that only sees | Wins back the whole 1.1 eggs lost without that clock (offline, hazard 40); a recurrent memory won back 4% | Not live | `GB_EYE_CLOCK`, GLAB-88 |
+| 12-30 | A larger eye | Misses 16% to 13%; what a boss is doing read right in 92% | Not counted | `gap/44-eye` |
+| 12-29 | The eye before it, trained longer | Mean average precision .66 to .80 on unseen games | Not counted | GLAB-79 |
+| 12-27 | Training pictures held back by seed, from 160 seeds, not by film | On unseen seeds: bosses within 5 units .57 to .72, missiles .20 to .63, bombs 0 to .50 | Not by itself | [pixel-policy.md](pixel-policy.md) |
+| 12-26 | Labels matched to the right frame and shape; the map drawn from the camera's geometry | Average precision of bosses .25 to .53, lessers .50 to .61; water .58 to .88 (AUC) | Lowest hazard: drowned in 2 of 10 games, later 0, before 6; life 14.1 to 24.0–27.3 s, with the game's true map 44.0 s | [pixel-policy.md](pixel-policy.md) |
+| 12-25 | The policies' freeze explained: the practice mode shows no clock, so to them no wave runs | The same pictures with a wave's display pasted on: chance of pushing the stick .25 to .63 | Yes: with fair draws of the keys it moved 59% of the time, before 32% | ev13, `--hud-hide` |
+| 12-25 | ev13's past reader revived, and 62 h of recordings more (144 to 206 h) | Validation loss 10.756 to 10.656, its score for stops 7.533 to 7.437 | Drowned in 6 of 10 games, before 9 | branch `ev13-reader` |
+| 10-11 | The policy commits to a plan instead of choosing anew each frame | Wavering .809 to .297 at an equal score (7.901 and 7.881) | No | branch `chunks2` |
+
+### The console and the tools
+
+| Date | What was changed | What it brought, and on which measure | Seen in a real game? | Where |
+|---|---|---|---|---|
+| 12-31 | The exam machine names a player by policy and critic together | Ended a fault that had voided three exams of the new judge | Led to the +.96 above | `gap/45-mac`, GLAB-106 |
+| 12-31 | Nets are examined on the same 4,096 waves, every 20 rounds | Error ± .05 eggs in half a minute; 1,024 waves had overstated a gain (.34 for .25) | Not applicable | `gap/83-ruler` |
+| 12-30 | A sleeping Switch 2 is woken by the Raspberry Pi over Bluetooth, also from the Studio | A live try needs nobody at the console | Yes, seen on the console; the Studio's button not proven | procon-rs 921dbfe3, 17a39841, GLAB-85 |
+| 12-30 | Orders to the bot in words, and its reward table by hand, in the Studio | A person can set what comes first while it plays | Not counted | procon-rs 28233497, GLAB-67 |
+| 12-29 | Other work on the machine is held while a real game runs | The console's speed .58–.77 to .98–.99 | Yes; the rounds before ran slow, which helps the bot | `hush.sh` |
+| 12-29 | agentzero.ink, a public read-only view of the games | Live since 00:05 | Not applicable | GLAB-66 |
+| 12-26 | The test controller's tilt follows its gyro | The camera turns as it does with a real pad | Used since | 847d48c |
+| 12-25 | The experiment queue caps memory and guards the disk | No more runs that take the whole machine down | Not applicable | 70c08bf |
+| 12-23 | The graphics card is kept out of its low-power state | Seconds under 55 frames a second: 24.6% to .5% over 8 jobs, and none of 418 in the next 12 | Yes, used since | procon-rs 055abb5c |
+| 11-06 | Two consoles in one job, a bot at each | 29 and 38 to 46 and 53 frames a second | Yes: three waves cleared together with 13 eggs, once | GLAB-65 |
+| 11-04 | The game on a software console, its state read each frame, its seed, hazard and weapon set for each job | The same wave can be played again, which every paired comparison here rests on; 60 frames a second | Yes | `tools/emulator`, procon-rs f99486b |
+
+### Speed
+
+| Date | What was changed | What it brought, and on which measure | Seen in a real game? | Where |
+|---|---|---|---|---|
+| 12-31 | Processors 1 to 7 are kept clear for the look while a game runs | A look takes 47 ms in the middle, before 97 to 119 | Yes, game 4 against games 1 to 3 of the evening as first played | `gap/82-latency` |
+| 12-31 | A practice round plays 3,919 jobs and 910,000 moves | 55 to 59 s a round | Not applicable | `gap/98-around` |
+| 12-30 | The bot's Linux programs are built on the Mac mini | 50 to 75 s a build, and the lab's machine stays free | Not applicable | `gap/45-mac` |
+| 12-29 | The Mac mini plays a third of every practice round | A round 52 to 30 s, about 20,000 moves a second; the same games to the last digit | Not applicable | GLAB-83 |
+| 10-11 | ev13, the policy that plays from the picture, decides in one pass on the graphics card | 7.5 ms a decision with the best plan, 9.5 ms with the slower way of choosing (on a recording) | No | [pixel-policy.md](pixel-policy.md) |
+
+## What brought nothing or did harm
+
+Offline unless a line says real. Most were tried as fixed rules, or under the old judge of the look. A move that good players make is not closed by its number here (GLAB-98): it may win once the look picks its moment, as the evening's list did. Before trying one again, say what is different this time.
+
+| Date | What was tried | What came of it |
+|---|---|---|
+| 12-31 | Fetch an egg as a whole plan when 16 worlds say it pays | Net alone +.93 ± .21 eggs for −.33 ± .15 bosses (192 waves), but with looks −.30 ± .47 eggs, −1.68 ± .31 bosses, −14.2 ± 3.3 s. With a guard on dangers still −.23 ± .41 eggs, −5.3 ± 3.0 s. (GLAB-97 has 5.11 against 5.61 eggs on 60 waves for the form without the guard) |
+| 12-31 | Fixed rules "free eggs first" | No gain. In the last 40 s +.18 ± .06 eggs in the old egg world; on new waves +.07 ± .02, and at hazard 40 two to three more waves in a hundred lost |
+| 12-31 | Hold the feet at the heap until the eggs are down, five forms | No egg, −.3 to −.7 bosses; going back to a heap −.05 ± .10 eggs |
+| 12-31 | Keep off the grates by rule | First form −1.08 to −1.5 eggs, −15 to −18 s (two faults); mended −.04 ± .03 eggs, and it hardly ever acts |
+| 12-31 | Stand and paint the floor | 1 s −.24 ± .11 eggs, 2 s −.51 ± .12, the first 5 s −.70 ± .12 |
+| 12-31 | Paint beside the swum ways | −.58 ± .10 eggs. Lay a lane before wading: −.06 and −.12, ± .12 |
+| 12-31 | A brake at every edge over the sea | −1.30 ± .48 s |
+| 12-31 | Step into reach of a rain shell to send it back | −.137 ± .031 eggs |
+| 12-31 | A memory in the net | Wiped at every move −.14 ± .06 eggs; another wave's memory in its place −.03 ± .06. On a page with the true state the past adds nothing, and with hidden faults it wins back almost none of what they cost |
+| 12-31 | A learned model of the lessers in place of the rules | A Chum's place after 1 s .72 units off, the rules .23; strikes foretold 43%, the rules 83% |
+| 12-31 | Written acts for both launchers of a Flyfish | Three forms: 11 to 60 points more deaths. One led by the salvo's clock: 1.70 launchers, the net itself 1.89 |
+| 12-31 | Hold a place in the west against the Flyfish | −.58 ± .14 eggs and −.20 ± .06 near bosses a minute |
+| 12-31 | A written course round a fallen Scrapper | Kills 37% instead of 20% in the lone case, but 5.6 ± 1.4 points more deaths; over whole waves no more bosses (−.02 ± .03) |
+| 12-31 | A Slammin' Lid pressed down by rule | More deaths: +.03 ± .01, and +.16 ± .07 in the runs it changes |
+| 12-31 | The eggs on top of a living Fish Stick | +1.2 eggs but −.8 near bosses, and dead 62% instead of 28% |
+| 12-31 | No fire while an egg is in hand | −1.6 eggs |
+| 12-31 | Ways past a crowd over bare floor | Through 20%, dead 71%; the net's own way 25% and 66% |
+| 12-31 | Errands to bosses offered more often | Chosen in 47% instead of 22% of the looks, kills −.06 ± .02, eggs 0 |
+| 12-31 | The player told of one boss only for 5 to 15 s | Nothing. A wrong choice of target is not what the crowd costs |
+| 12-31 | More worlds in a look, or a longer one | More worlds nothing; 240 frames ahead −1.12 ± .58 eggs |
+| 12-31 | Eggs worth four times as much in the look | +1.19 ± .33 eggs over 128 waves in the old egg world; the real round with it, 2.44 eggs, showed no gain |
+| 12-31 | More than 3 points for a death | 5 points save no more than 3 |
+| 12-31 | The opening spent on walls | 3.26 ± .19 eggs against 3.75 ± .21 (256 waves); the walls were never used in 16 real games |
+| 12-31 | Practice mostly on Bonerattle Arena | Spawning Grounds fell from 3.59 to 2.80 eggs; part of it from 47 rounds in which a restart had left the main stage out |
+| 12-31 | The missiles' live clock mended | No gain seen in the real round |
+| 12-30 | Two changes at one restart: a head that shifts the aim, and a doubled learning rate for the body | The learner ran away (its policy moved .09 KL a round) and was rolled back. One change a restart since |
+| 12-30 | Copy the owner's acts beside the learning | Near kills −.28 ± .11, eggs −.57 ± .20 a wave (256 waves) |
+| 12-30 | Constant weights for the reward table fitted to the owner's choices | Their act comes first in 15.5%, with the hand-set table in 15.7% |
+| 12-30 | A bot's plan held to its end, for a Scrapper | 4 ± 4 points fewer kills, 8 ± 6 points more deaths |
+| 12-30 | Circling a crowd near the kill; leaving to refill by force | Both lose |
+| 12-29 | Copy the looks' choices into the net; average nets; double the learning rate; compare twins of one moment | No gain |
+| 12-29 | A second learner on the Mac | Its steps point elsewhere (cosine .02): no gain from adding them |
+| 12-29 | Lessons with one kind of boss | That kind's marks rise, the exam's do not |
+| 12-26 | The picture policy taught for 2,000 steps on the lessons alone, without recordings | 11.4 s of life against 14.1 (real, lowest hazard): it forgets the recordings and hardly fires |
+| 12-23 | A tree of looks twice as wide, or longer, for Coach Grizz | Nothing |
+| 11-26 | Coach Grizz leaves a fight by a way out | 13.3 s of life instead of 21.5, p < .0001 |
+| 11-24 | Coach Grizz told far more exact laws of the Eel, the lessers, the gun and the Stinger | Foretells better, lives no longer than the build before |
+| 11-17 | Coach Grizz held to a plan once chosen | 8 full clears, without it 13 |
+| 11-07 | Reinforcement learning straight on the console | 2,165 jobs, no egg, no wave cleared (GLAB-62, GLAB-63) |
+| 11-04 | The video policies as players, 15 checkpoints | None can play: median life 0 to 14.4 s, lowest hazard |
+
+### Measured ceilings, not gains
+
+What a perfect mend would bring the net alone, so that work goes where the eggs are: any shot kills a lesser, 3.9 to 8.5 eggs; the floor within 8 units always ours, +2.42 ± .14; one boss at a time, 5.9; the last Flyfish gone, +1.0 to +1.7 eggs and 10 to 20 s of life.
+
+### Withdrawn or void
+
+Do not quote these.
+
+| What was said | Why it fell |
+|---|---|
+| The evening round of 12-31 brought 6.2 ± 1.4 eggs | 7 of its 16 games were void; played again 6.94 ± 1.27 |
+| The new critic costs the look three eggs (12-31, 15:23), and two earlier exams of a learned judge (−2.1 and −1.1) | The exam machine had played the old critic |
+| The learned scores bring +.34 eggs | 1,024 waves; 4,096 say +.25 ± .06 |
+| The look saves lives offline and none in real games | Two prices of a death had been compared; true only beside a Flyfish |
+| A memory brings +.4 eggs | Not seen again on 4,096 waves |
+| Two to three eggs from a Fish Stick's top, nearly always | The old egg world |
+| +.53 eggs from fetching unguarded eggs on the Arena | Eight starts counted many times; 152 different waves say +.35 ± .16, undecided |
+| How plans that get past a crowd differ from those that fail | Winners and losers had come from different moments |
+| The Steelhead's, Scrapper's and other courses "begun and never finished" as the common cause of lost kills | Holding them was worse |
+| Lessers in offline numbers from 12-24 to 12-30 16:23 | They took a shot too many |
+
+## Built, no result yet
+
+Feet, gun and length of a move as one coupled choice (GLAB-110); Gone Fission Hydroplant as the third practice stage (GLAB-109); two branches that should take the delay from pad to picture on a Switch 2 from 132 to about 112 ms (`pad-latency`, `picture-as-it-arrives`, GLAB-96).

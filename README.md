@@ -143,6 +143,8 @@ HTML pages open in a browser from a checkout.
   [Gate 1: perception](src/agentone/perception.md).
 - [Findings](doc/findings.md): one row per experiment from ev3 to ev8, with its
   verdict.
+- [Improvements](doc/improvements.md): what helped since 9 October and what
+  did not, one line each with its number.
 - [Video and text](doc/vtext.md): whether a model can tell which moment of a
   video a review comment is about; on the data there was, the text added
   nothing measurable.
