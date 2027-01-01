@@ -37,6 +37,7 @@ A mend here often costs eggs offline, because the world had been too kind. It is
 
 | Date | What was changed | What it brought, and on which measure | Seen in a real game? | Where |
 |---|---|---|---|---|
+| 12-31 | Who comes, how fast bosses die and what a salvo costs, held against the game's own rows | No fault but one. Sixteen waves: the same bosses in the same order, to within a second; kills a minute of a boss's presence 1.51 ± .08 offline, 1.49 ± .10 real (the owner 3.06 ± .32); HP a salvo of missiles 369 ± 26 offline, 412 ± 22 and 387 ± 25 real. The one gap: a second Steel Eel never comes offline (7 of 64 real waves have one); being mended | Measured on real rounds | `gap/104-source`, GLAB-108 |
 | 12-31 | Flyfish missiles fall up to 4 units beside the player and are aimed 31 frames plus 1.9 a unit of distance after launch (before: exactly on the feet, always 95); kid and squid have their true hit boxes | Agrees with 841 real missiles. Net alone, 2,048 waves: both together +.11 ± .04 eggs, +.7 ± .4 s | In the evening round, not separable | branch `src104`, `gap/104-source`, GLAB-108 |
 | 12-31 | The eggs of a killed boss fall for 1.7 s before they can be taken, and the net is told so | Player within 4 units as they land: 38% to 49% of kills. Cause of eggs left lying by the basket | Measured on real rounds; no egg gain shown by itself | `GB_EGG_FALLS`, branch `egg-falls` (95228574), GLAB-97 |
 | 12-31 | A Fish Stick out of the gun's reach can be walked to and shot in the look (before: no such try existed) | Dead in 82% instead of 42% of the same 78 offline runs; 79% instead of 69% in 19 hard scenes | Not by itself | `GB_FISH_STANDS`, GLAB-104 |
@@ -157,6 +158,7 @@ A mend here often costs eggs offline, because the world had been too kind. It is
 
 | Date | What was changed | What it brought, and on which measure | Seen in a real game? | Where |
 |---|---|---|---|---|
+| 12-31 | The practice's program no longer works the same things out twice (second round) | A move at home .325 to .287 ms (−12%), Arena −8%, Hydroplant −17%; the same games to the byte | Not applicable | branch `one1231` (e70d689c) |
 | 12-31 | Processors 1 to 7 are kept clear for the look while a game runs | A look takes 47 ms in the middle, before 97 to 119 | Yes, game 4 against games 1 to 3 of the evening as first played | `gap/82-latency` |
 | 12-31 | A practice round plays 3,919 jobs and 910,000 moves | 55 to 59 s a round | Not applicable | `gap/98-around` |
 | 12-30 | The bot's Linux programs are built on the Mac mini | 50 to 75 s a build, and the lab's machine stays free | Not applicable | `gap/45-mac` |
@@ -169,6 +171,9 @@ Offline unless a line says real. Most were tried as fixed rules, or under the ol
 
 | Date | What was tried | What came of it |
 |---|---|---|
+| 12-31 | Three times the worlds in every look | +.30 ± .77 eggs, 52% against 45% alive at the end (64 waves): not told apart from nothing. The looks lack options, not time |
+| 12-31 | Back off from a crowd, paint, come back, as a try of the look | +.31 ± .43 eggs, but chosen only .7 times a wave, and in the seconds after it no better than the other tries |
+| 12-31 | Both launchers of a Flyfish in one go, as a try of the look | −.17 ± .26 eggs, −3.5 ± 1.6 s (64 waves); in the two waves the real games always lose 4.1 ± .4 eggs against 4.5 ± .4. Its walk has a fault that is being mended |
 | 12-31 | Fetch an egg as a whole plan when 16 worlds say it pays | Net alone +.93 ± .21 eggs for −.33 ± .15 bosses (192 waves), but with looks −.30 ± .47 eggs, −1.68 ± .31 bosses, −14.2 ± 3.3 s. With a guard on dangers still −.23 ± .41 eggs, −5.3 ± 3.0 s. (GLAB-97 has 5.11 against 5.61 eggs on 60 waves for the form without the guard) |
 | 12-31 | Fixed rules "free eggs first" | No gain. In the last 40 s +.18 ± .06 eggs in the old egg world; on new waves +.07 ± .02, and at hazard 40 two to three more waves in a hundred lost |
 | 12-31 | Hold the feet at the heap until the eggs are down, five forms | No egg, −.3 to −.7 bosses; going back to a heap −.05 ± .10 eggs |
@@ -209,6 +214,12 @@ Offline unless a line says real. Most were tried as fixed rules, or under the ol
 | 11-17 | Coach Grizz held to a plan once chosen | 8 full clears, without it 13 |
 | 11-07 | Reinforcement learning straight on the console | 2,165 jobs, no egg, no wave cleared (GLAB-62, GLAB-63) |
 | 11-04 | The video policies as players, 15 checkpoints | None can play: median life 0 to 14.4 s, lowest hazard |
+
+### Where the bad games come from
+
+A bad game (at most 2 eggs) is mostly a bad wave, not bad luck. Of 4,096 offline waves played three times by nearly the same net, 19% are bad every time, where luck alone would give 5%; with looks 4 of 64 are bad in three or four of four arms (luck .2); in the real game the same 2 of 16 seeds were lost seven times out of seven. A Flyfish within the first 15 s makes a wave always bad in 40%, without one it is 12%; a Flyfish and a Steel Eel together in 50% (GLAB-115).
+
+Two thirds of what the looks bring (3 of 4.6 eggs) come from choosing well among the net's own moves, so they can be taught to the net; one third comes from the written acts.
 
 ### Measured ceilings, not gains
 
