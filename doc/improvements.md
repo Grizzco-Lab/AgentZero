@@ -25,7 +25,7 @@ Golden eggs brought home in a first wave at hazard 100 is the measure, the most 
 - **Course:** a prepared scene in the real game, not a normal wave.
 - **Errors** are one standard error, as the source gives it; no error written means the source has none. Sixteen real games carry ± 1.1 to 1.4 eggs and ± 6 to 7 s, so a gain of half an egg cannot show in one round. Offline, 1,024 waves of the net alone carry about ± .1 egg, 4,096 about ± .05, 64 waves with looks ± .4 to .8.
 - **"Old egg world":** until the morning of 12-31 the offline world gave a killed boss's eggs at once instead of after 1.7 s. Egg numbers from before it cannot be laid beside later ones.
-- **Partly void round:** 7 of the 16 games of the evening round as first played were void (17 to 20% of the frames never reached the bot). Its eggs were played again and replaced; counts of single acts that still rest on the first play say so.
+- **Partly void round:** 7 of the 16 games of the evening round as first played were void (17 to 20% of the frames never reached the bot). They were played again, and every number of that round here is counted over the sixteen whole games.
 - **The owner:** the person whose own recorded games are the yardstick.
 - **Where:** `GB_…` is a switch of the offline world and the bot, in procon-rs' local branch `coach-ask` unless another branch is named. `gap/…`, `coachask/…` and `specials/…` are folders of the project's scratch space on the lab's machine, not in git. GLAB numbers are Linear issues.
 
@@ -94,10 +94,10 @@ A mend here often costs eggs offline, because the world had been too kind. It is
 
 | Date | What was changed | What it brought, and on which measure | Seen in a real game? | Where |
 |---|---|---|---|---|
-| 12-31 | Quick stop: the inertia is cancelled with the opposite stick | The slide 1.0 instead of 1.9 units | Yes: 2.9 a minute, before .2 (partly void round) | GLAB-111 |
-| 12-31 | The Drizzler's rain shell is shot back | Costs the net alone .148 ± .034 eggs offline; rain's HP loss 89 to 48 a wave | Yes: 5% of shells in reach (28 of 585) to 57% (25 of 44), then 69% (34 of 49, partly void round); four Drizzlers died of their own | branch `shell94`, GLAB-105 |
+| 12-31 | Quick stop: the inertia is cancelled with the opposite stick | The slide 1.0 instead of 1.9 units | In part: 5 of 14 fast stops, before 0 of 9; the aim is every one | GLAB-111 |
+| 12-31 | The Drizzler's rain shell is shot back | Costs the net alone .148 ± .034 eggs offline; rain's HP loss 89 to 48 a wave | Yes: 5% of shells in reach (28 of 585) to 57% (25 of 44), then 78% (42 of 54); six Drizzlers died of their own, one the round before | branch `shell94`, GLAB-105 |
 | 12-31 | A live squid keeps swimming instead of standing up when the gun is silent | See real | Yes: squid soon after the gun falls silent 43% to 68%; time as a squid on own ink 18.1 to 21.7 ± 1.3% | branch `swim93` |
-| 12-31 | Less wading in the enemy's ink | See real | Yes: 643 to 483 HP a minute lost to it (partly void round); the owner loses 205 | GLAB-107 |
+| 12-31 | Less wading in the enemy's ink | See real | Yes: 643 to 486 HP a minute lost to it; the owner loses 205 | GLAB-107 |
 | 12-31 | Jump between the terrace and the box by the basket, in place of the way round by the grates | 60 and about 50 frames instead of 484, no HP lost | On a course, 13 of 13; never yet in a normal game | branch `twohigh`, GLAB-105 |
 | 12-31 | Squid hops from patch to patch of broken ink | Offline search: tank .91 and 802 HP after 3 s, standing to refill .56 and 464 | On a course: 8 hops, 7 landed on own ink; not in a fight | branch `patch-hop`, GLAB-105 |
 | 12-31 | The share of a Flipper-Flopper's ring that catches it told right (.64) | 26 of 26 real strikes above it caught, none of 56 below | Measured on real rows | `GB_RING_TOLD`, GLAB-104 |
@@ -221,6 +221,7 @@ Do not quote these.
 | What was said | Why it fell |
 |---|---|
 | The evening round of 12-31 brought 6.2 ± 1.4 eggs | 7 of its 16 games were void; played again 6.94 ± 1.27 |
+| Quick stops came to 2.9 a minute in that round | The frames lost in the void games had looked like stops; .3 a minute over whole games |
 | The new critic costs the look three eggs (12-31, 15:23), and two earlier exams of a learned judge (−2.1 and −1.1) | The exam machine had played the old critic |
 | The learned scores bring +.34 eggs | 1,024 waves; 4,096 say +.25 ± .06 |
 | The look saves lives offline and none in real games | Two prices of a death had been compared; true only beside a Flyfish |
